@@ -165,6 +165,14 @@ static UBYTE contour_idx, flag_frame, bright_land;
 static ULONG t_idle, t_heroes, t_flags, t_contour, t_cycle, cycle_step;
 static UBYTE grid_colour, bolt_colour[3];
 static char status_top[96], status_bottom[96];
+static int pressed_button = -1;   /* BGFX_BUTTON_* drawn pressed */
+static BRect hero_area[2];        /* where the heroes were drawn last (empty: none) */
+static struct {                   /* bgfx_overlay: a picture over everything */
+    BOOL on;
+    UBYTE *plane[8];
+    UWORD bpr;
+    BRect r;
+} overlay;
 
 /* missile in flight */
 static struct {
@@ -837,11 +845,14 @@ static void draw_status(void)
     /* Interface constructor: auto and settings buttons on the left, skip on the right,
      * the two status lines between them. */
     sx = (WORD)b_textbar.img[6].w;
-    draw_img(bg, &b_textbar.img[4], 0, (WORD)(BGFX_H - b_textbar.img[6].h - b_textbar.img[4].h), FALSE, -1, &r);
-    draw_img(bg, &b_textbar.img[6], 0, (WORD)(BGFX_H - b_textbar.img[6].h), FALSE, -1, &r);
+    draw_img(bg, &b_textbar.img[4 + (pressed_button == BGFX_BUTTON_AUTO)], 0,
+             (WORD)(BGFX_H - b_textbar.img[6].h - b_textbar.img[4].h), FALSE, -1, &r);
+    draw_img(bg, &b_textbar.img[6 + (pressed_button == BGFX_BUTTON_SETTINGS)], 0, (WORD)(BGFX_H - b_textbar.img[6].h),
+             FALSE, -1, &r);
     draw_img(bg, up, sx, BGFX_FIELD_H, FALSE, -1, &r);
     draw_img(bg, lo, sx, (WORD)(BGFX_FIELD_H + up->h), FALSE, -1, &r);
-    draw_img(bg, &b_textbar.img[0], (WORD)(BGFX_W - b_textbar.img[0].w), (WORD)(BGFX_H - b_textbar.img[0].h), FALSE, -1, &r);
+    draw_img(bg, &b_textbar.img[pressed_button == BGFX_BUTTON_SKIP], (WORD)(BGFX_W - b_textbar.img[0].w),
+             (WORD)(BGFX_H - b_textbar.img[0].h), FALSE, -1, &r);
     planes_of(bg, pl);
     {
         TextClip tc;
@@ -1400,6 +1411,27 @@ void bgfx_unit_remove(int ui)
     }
 }
 
+BOOL bgfx_unit_add(int ui, const BgfxUnitDesc *d)
+{
+    BUnit *u;
+    if (ui < 0 || ui >= BGFX_MAX_UNITS || ui > nunits || d->monster >= BATTLE_MONSTERS)
+        return FALSE;
+    if (!mons[d->monster].loaded && !mon_load(d->monster, FALSE))
+        return FALSE;
+    u = &units[ui];
+    memset(u, 0, sizeof *u);
+    u->head = d->head;
+    u->wide = d->wide;
+    u->reflect = d->reflect;
+    u->side = d->side;
+    u->count = d->count;
+    u->mon = &mons[d->monster];
+    stand(u, now_ms());
+    if (ui == nunits)
+        nunits++;
+    return TRUE;
+}
+
 BOOL bgfx_missile_flying(void) { return missile.on; }
 
 BOOL bgfx_busy(void)
@@ -1647,8 +1679,10 @@ static void add_hero(int side)
             x = (WORD)(cx + 30 + im->ox);
             y = (WORD)(cy + 183 + im->oy);
         }
-        if ((it = add_item(items, &nitems, K_HERO, side)))
+        if ((it = add_item(items, &nitems, K_HERO, side))) {
             item_img(it, im, x, y, side, -1);
+            hero_area[side] = it->r;
+        }
     }
     if (h->flag && h->flag->n) {
         /* RedrawOpponentsFlags */
@@ -1831,6 +1865,15 @@ static void compose(const BRect *r)
     for (i = 0; i < nitems; i++)
         if (rect_hit(&items[i].r, r))
             draw_item(&items[i], r);
+    if (overlay.on && rect_hit(&overlay.r, r)) {
+        WORD x0 = r->x0 > overlay.r.x0 ? r->x0 : overlay.r.x0, x1 = r->x1 < overlay.r.x1 ? r->x1 : overlay.r.x1;
+        WORD y0 = r->y0 > overlay.r.y0 ? r->y0 : overlay.r.y0, y1 = r->y1 < overlay.r.y1 ? r->y1 : overlay.r.y1, y;
+        int p;
+        for (y = y0; y < y1; y++)
+            for (p = 0; p < 8; p++)
+                CopyMem(overlay.plane[p] + (ULONG)(y - overlay.r.y0) * overlay.bpr + ((x0 - overlay.r.x0) >> 3),
+                        comp + (ULONG)y * LINE + p * PROW + (x0 >> 3), (ULONG)((x1 - x0) >> 3));
+    }
     stats.rects++;
     stats.pixels += (ULONG)(r->x1 - r->x0) * (r->y1 - r->y0);
 }
@@ -2108,6 +2151,9 @@ BOOL bgfx_set_scene(const BgfxScene *s, const BgfxUnitDesc *ud, int n)
                           s->terrain == BTERRAIN_DESERT || s->terrain == BTERRAIN_WASTELAND ||
                           s->terrain == BTERRAIN_BEACH);
     memset(shade, 0, sizeof shade);
+    memset(hero_area, 0, sizeof hero_area);
+    overlay.on = FALSE;
+    pressed_button = -1;
     cursor_cell = current_unit = -1;
     missile.on = FALSE;
     make_hex_shadow(shade_mask, bscene.grid ? 1 : 2); /* DrawHexagonShadow(4, grid ? 1 : 2) */
@@ -2234,6 +2280,98 @@ void bgfx_frame(UWORD budget_ms)
         stats.worst_us = us;
     if (us > budget_ms * 1000UL || display_frames() - f0 > (ULONG)(budget_ms / 20))
         stats.late++;
+}
+
+/* ---------------------------------------------------------------- controls, overlay */
+
+/* The status bar buttons, where Interface::Interface puts them. */
+static BOOL button_rect(int which, BRect *r)
+{
+    const Img *im;
+    if (b_textbar.n < 8)
+        return FALSE;
+    switch (which) {
+    case BGFX_BUTTON_AUTO:
+        im = &b_textbar.img[4];
+        r->x0 = 0, r->y0 = (WORD)(BGFX_H - b_textbar.img[6].h - im->h);
+        break;
+    case BGFX_BUTTON_SETTINGS:
+        im = &b_textbar.img[6];
+        r->x0 = 0, r->y0 = (WORD)(BGFX_H - im->h);
+        break;
+    case BGFX_BUTTON_SKIP:
+        im = &b_textbar.img[0];
+        r->x0 = (WORD)(BGFX_W - im->w), r->y0 = (WORD)(BGFX_H - im->h);
+        break;
+    default:
+        return FALSE;
+    }
+    r->x1 = (WORD)(r->x0 + im->w);
+    r->y1 = (WORD)(r->y0 + im->h);
+    return TRUE;
+}
+
+int bgfx_button_at(WORD x, WORD y)
+{
+    int b;
+    BRect r;
+    for (b = 0; b < BGFX_BUTTONS; b++)
+        if (button_rect(b, &r) && x >= r.x0 && x < r.x1 && y >= r.y0 && y < r.y1)
+            return b;
+    return -1;
+}
+
+void bgfx_button_press(int which)
+{
+    if (which == pressed_button)
+        return;
+    pressed_button = which;
+    bgfx_status(NULL, NULL); /* redraws the bar with the buttons */
+}
+
+int bgfx_hero_at(WORD x, WORD y)
+{
+    int side;
+    for (side = 0; side < 2; side++)
+        if (heroes[side].on && x >= hero_area[side].x0 && x < hero_area[side].x1 && y >= hero_area[side].y0 &&
+            y < hero_area[side].y1)
+            return side;
+    return -1;
+}
+
+void bgfx_grab(UBYTE *const plane[8], UWORD bpr, WORD x, WORD y, UWORD w, UWORD h)
+{
+    UWORD row;
+    int p;
+    for (row = 0; row < h; row++) {
+        WORD sy = (WORD)(y + row);
+        if (sy < 0 || sy >= BGFX_H)
+            continue;
+        for (p = 0; p < 8; p++)
+            CopyMem(comp + (ULONG)sy * LINE + p * PROW + (x >> 3), plane[p] + (ULONG)row * bpr, (ULONG)(w >> 3));
+    }
+}
+
+void bgfx_overlay(UBYTE *const plane[8], UWORD bpr, WORD x, WORD y, UWORD w, UWORD h)
+{
+    if (overlay.on)
+        mark(&overlay.r);
+    overlay.on = plane != NULL;
+    if (!plane)
+        return;
+    CopyMem((APTR)plane, overlay.plane, sizeof overlay.plane);
+    overlay.bpr = bpr;
+    overlay.r.x0 = (WORD)(x & ~7);
+    overlay.r.y0 = y;
+    overlay.r.x1 = (WORD)(overlay.r.x0 + w);
+    overlay.r.y1 = (WORD)(y + h);
+    if (overlay.r.x1 > BGFX_W)
+        overlay.r.x1 = BGFX_W;
+    if (overlay.r.y1 > BGFX_H)
+        overlay.r.y1 = BGFX_H;
+    if (overlay.r.y0 < 0)
+        overlay.r.y0 = 0;
+    mark(&overlay.r);
 }
 
 /* Debugging: compose the whole frame afresh and compare it with the incremental

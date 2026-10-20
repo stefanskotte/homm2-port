@@ -36,7 +36,7 @@
 /* Board geometry (fheroes2 Battle::Board, Battle::Cell). */
 #define BATTLE_COLS 11
 #define BATTLE_ROWS 9
-#define BATTLE_CELLS (BATTLE_COLS * BATTLE_ROWS)
+#define BATTLE_CELLS 99 /* BATTLE_COLS * BATTLE_ROWS, spelt as in battle.h */
 #define BATTLE_CELL_W 44
 #define BATTLE_CELL_H 52
 #define BATTLE_CELL_SIDE 32 /* height of a cell's vertical sides */

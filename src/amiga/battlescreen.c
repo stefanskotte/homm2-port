@@ -1,0 +1,1124 @@
+/* The battle screen (see battlescreen.h). Interaction ported from fheroes2 (GPL-2.0-or-later):
+ * battle/battle_interface.cpp (HumanBattleTurn, GetBattleCursor, RedrawActionAttackPart2's
+ * damage text, RedrawActionMorale / Luck / SkipStatus, ProcessingHeroDialogResult) and
+ * battle/battle_dialogs.cpp (GetSummaryParams, DialogBattleSummary's casualties). */
+#include "battlescreen.h"
+
+#include <devices/inputevent.h>
+#include <exec/memory.h>
+#include <intuition/intuition.h>
+#include <proto/dos.h>
+#include <proto/exec.h>
+#include <stdarg.h>
+#include <string.h>
+
+#include "../game/monster.h"
+#include "assets.h"
+#include "battlegfx.h"
+#include "dialog.h"
+#include "display.h"
+#include "pointer.h"
+
+/* battlegfx.c's allocations (keep in step with bgfx_open) */
+#define SCREEN_BYTES (704UL * 480 + 16)
+#define NEED_CHIP (2 * SCREEN_BYTES + 4 * 160 * 2 + 64)
+
+#define FRAME_MS 40      /* 25 fps: two vertical blanks per frame */
+#define MAX_WAIT 1500    /* frames: give up waiting for an animation */
+#define QUEUE 32
+
+/* raw key codes */
+#define K_Q 0x10
+#define K_R 0x13
+#define K_O 0x18
+#define K_A 0x20
+#define K_S 0x21
+#define K_C 0x33
+#define K_SPACE 0x40
+#define K_ENTER 0x43
+#define K_RETURN 0x44
+#define K_ESC 0x45
+
+static BattleScreenCtx *ctx;
+static Battle *bt;
+static BattleEvents events; /* 3 KB: not on the stack */
+
+/* what bgfx shows of each unit */
+static struct {
+    BYTE head;
+    UBYTE reflect, dead, present;
+    ULONG count;
+} vis[BATTLE_MAX_UNITS];
+static int nvis;
+
+/* input */
+static BsInput queue[QUEUE];
+static int q_head, q_tail;
+static WORD mx = 320, my = 240;
+static BOOL lmb;
+static BOOL auto_mode, quick;
+static int phase;
+
+static UWORD *blank_mem;
+
+static char top_text[96], bottom_text[96];
+
+/* ---------------------------------------------------------------- texts */
+
+static void lower_into(char *d, const char *s, int n)
+{
+    int i;
+    for (i = 0; s[i] && i < n - 1; i++)
+        d[i] = (char)(s[i] >= 'A' && s[i] <= 'Z' ? s[i] + 32 : s[i]);
+    d[i] = 0;
+}
+
+/* Troop::GetName / Monster::GetPluralName, lower case as StringReplaceWithLowercase */
+static const char *mname(int unit, ULONG count)
+{
+    static char buf[4][32];
+    static int k;
+    char *s = buf[k++ & 3];
+    const MonsterInfo *m = monster_info(bt->u[unit].monster);
+    lower_into(s, count == 1 ? m->name : m->plural, 32);
+    return s;
+}
+
+static const char *mname_plural(int unit)
+{
+    static char buf[2][32];
+    static int k;
+    char *s = buf[k++ & 1];
+    lower_into(s, monster_info(bt->u[unit].monster)->plural, 32);
+    return s;
+}
+
+/* a small sprintf for %s, %ld (ULONG/LONG); the first letter in upper case */
+static void fmt(char *out, int n, const char *f, ...)
+{
+    va_list ap;
+    int o = 0;
+    va_start(ap, f);
+    while (*f && o < n - 1) {
+        if (f[0] == '%' && f[1] == 's') {
+            const char *s = (const char *)va_arg(ap, ULONG);
+            while (*s && o < n - 1)
+                out[o++] = *s++;
+            f += 2;
+        } else if (f[0] == '%' && f[1] == 'l' && f[2] == 'd') {
+            char num[12];
+            int k = 0;
+            LONG v = (LONG)va_arg(ap, ULONG);
+            ULONG u = v < 0 ? (ULONG)-v : (ULONG)v;
+            do
+                num[k++] = (char)('0' + u % 10);
+            while ((u /= 10) && k < 11);
+            if (v < 0 && o < n - 1)
+                out[o++] = '-';
+            while (k && o < n - 1)
+                out[o++] = num[--k];
+            f += 3;
+        } else
+            out[o++] = *f++;
+    }
+    va_end(ap);
+    out[o] = 0;
+    if (out[0] >= 'a' && out[0] <= 'z')
+        out[0] = (char)(out[0] - 32);
+}
+
+/* Interface::setStatus(msg, true): the upper line; clears the lower one. */
+static void status_top(const char *s)
+{
+    strncpy(top_text, s, sizeof top_text - 1);
+    top_text[sizeof top_text - 1] = 0;
+    bgfx_status(top_text, "");
+}
+
+static void status_bottom(const char *s)
+{
+    if (!strcmp(s, bottom_text))
+        return;
+    strncpy(bottom_text, s, sizeof bottom_text - 1);
+    bottom_text[sizeof bottom_text - 1] = 0;
+    bgfx_status(NULL, bottom_text);
+}
+
+/* ---------------------------------------------------------------- frames and input */
+
+static void push(UBYTE kind, UWORD code, WORD x, WORD y)
+{
+    int n = (q_head + 1) % QUEUE;
+    if (n == q_tail)
+        return; /* full: drop */
+    queue[q_head].kind = kind;
+    queue[q_head].code = code;
+    queue[q_head].x = x;
+    queue[q_head].y = y;
+    q_head = n;
+}
+
+static BOOL pop(BsInput *in)
+{
+    if (q_tail == q_head)
+        return FALSE;
+    *in = queue[q_tail];
+    q_tail = (q_tail + 1) % QUEUE;
+    return TRUE;
+}
+
+static void set_mouse(WORD x, WORD y)
+{
+    mx = x < 0 ? 0 : x > 639 ? 639 : x;
+    my = y < 0 ? 0 : y > 479 ? 479 : y;
+    if (ctx->pointer)
+        pointer_move(mx, my);
+}
+
+/* Take what Intuition has for us; moves go straight to the pointer. */
+static void pump(void)
+{
+    struct Window *w = display_window();
+    struct IntuiMessage *m;
+    if (!w)
+        return;
+    while ((m = (struct IntuiMessage *)GetMsg(w->UserPort))) {
+        ULONG cls = m->Class;
+        UWORD code = m->Code;
+        WORD x = m->MouseX, y = m->MouseY;
+        ReplyMsg((struct Message *)m);
+        if (cls == IDCMP_MOUSEMOVE || cls == IDCMP_MOUSEBUTTONS)
+            set_mouse(x, y);
+        if (cls == IDCMP_MOUSEBUTTONS) {
+            if (code == SELECTDOWN)
+                lmb = TRUE, push(BS_IN_DOWN, 0, mx, my);
+            else if (code == SELECTUP)
+                lmb = FALSE, push(BS_IN_UP, 0, mx, my);
+            else if (code == MENUDOWN)
+                push(BS_IN_RIGHT, 0, mx, my);
+        } else if (cls == IDCMP_RAWKEY && !(code & IECODE_UP_PREFIX))
+            push(BS_IN_KEY, code, mx, my);
+    }
+}
+
+/* One displayed frame (25 fps), then input and the test hook. */
+static void frame(void)
+{
+    BsInput in;
+    bgfx_frame(FRAME_MS);
+    display_wait_frame();
+    pump();
+    if (ctx->hook) {
+        memset(&in, 0, sizeof in);
+        if (ctx->hook(ctx->hook_user, bt, phase, &in) && in.kind != BS_IN_NONE) {
+            if (in.kind != BS_IN_KEY)
+                set_mouse(in.x, in.y);
+            if (in.kind == BS_IN_DOWN)
+                lmb = TRUE;
+            else if (in.kind == BS_IN_UP)
+                lmb = FALSE;
+            if (in.kind != BS_IN_MOVE)
+                push(in.kind, in.code, mx, my);
+        }
+    }
+}
+
+/* Input during animations: only A (auto combat off) counts. */
+static void anim_input(void)
+{
+    BsInput in;
+    while (pop(&in))
+        if (in.kind == BS_IN_KEY && (in.code & 0x7F) == K_A && auto_mode) {
+            auto_mode = FALSE;
+            status_top("Auto combat is off.");
+        }
+}
+
+static void wait_idle(void)
+{
+    int n = 0;
+    int was = phase;
+    phase = BS_PHASE_ANIM;
+    while (bgfx_busy() && n++ < MAX_WAIT) {
+        frame();
+        anim_input();
+    }
+    phase = was;
+}
+
+static void frames(int n)
+{
+    int was = phase;
+    phase = BS_PHASE_ANIM;
+    while (n-- > 0) {
+        frame();
+        anim_input();
+    }
+    phase = was;
+}
+
+/* ---------------------------------------------------------------- dialogs */
+
+/* A message over the battlefield until a button is clicked (or Return / Esc). */
+static int run_dialog(const DlgSpec *spec, int ph)
+{
+    static Dialog d; /* 1.7 KB: not on the stack */
+    BsInput in;
+    int result = DLG_NONE, was = phase;
+    if (!dialog_layout(&d, spec, BGFX_FIELD_H))
+        return spec->buttons == DLG_YES_NO ? DLG_BUTTON_NO : DLG_BUTTON_OK;
+    bgfx_freeze(TRUE);
+    bgfx_grab(d.cv.plane, d.cv.bpr, d.x, d.y, d.cv.w, d.cv.h);
+    dialog_render(&d);
+    bgfx_overlay(d.cv.plane, d.cv.bpr, d.x, d.y, d.cv.w, d.cv.h);
+    bgfx_cursor(-1);
+    bgfx_status(NULL, "");
+    bottom_text[0] = 1; /* the turn loop writes its text again afterwards */
+    phase = ph;
+    q_tail = q_head; /* what was clicked before does not count */
+    while (result == DLG_NONE) {
+        frame();
+        while (result == DLG_NONE && pop(&in)) {
+            if (in.kind == BS_IN_DOWN && dialog_hit(&d, in.x, in.y) != DLG_NONE) {
+                dialog_press(&d, dialog_hit(&d, in.x, in.y));
+                bgfx_overlay(d.cv.plane, d.cv.bpr, d.x, d.y, d.cv.w, d.cv.h);
+            } else if (in.kind == BS_IN_UP && d.pressed != DLG_NONE) {
+                if (dialog_hit(&d, in.x, in.y) == d.pressed)
+                    result = d.pressed;
+                else {
+                    dialog_press(&d, DLG_NONE);
+                    bgfx_overlay(d.cv.plane, d.cv.bpr, d.x, d.y, d.cv.w, d.cv.h);
+                }
+            } else if (in.kind == BS_IN_KEY) {
+                UWORD k = in.code & 0x7F;
+                if (k == K_RETURN || k == K_ENTER)
+                    result = DLG_BUTTON_OK; /* OK / Yes */
+                else if (k == K_ESC)
+                    result = spec->buttons == DLG_YES_NO ? DLG_BUTTON_NO : DLG_BUTTON_OK;
+            }
+        }
+    }
+    bgfx_overlay(NULL, 0, 0, 0, 0, 0);
+    dialog_free(&d);
+    frame(); /* the battlefield comes back before anything else happens */
+    bgfx_freeze(FALSE);
+    phase = was;
+    return result;
+}
+
+static int ask(const char *title, const char *body, int buttons)
+{
+    DlgSpec s;
+    memset(&s, 0, sizeof s);
+    s.title = title;
+    s.body = body;
+    s.buttons = buttons;
+    return run_dialog(&s, BS_PHASE_DIALOG);
+}
+
+/* ---------------------------------------------------------------- the scene */
+
+static void desc_of(int i, BgfxUnitDesc *d)
+{
+    const BattleUnit *u = &bt->u[i];
+    memset(d, 0, sizeof *d);
+    d->monster = u->monster;
+    d->head = u->count ? u->head : (u->grave ? u->head : -1);
+    d->wide = (UBYTE)(monster_has(u->monster, MF_DOUBLE_HEX_SIZE) != 0);
+    d->reflect = u->reflect;
+    d->side = u->side;
+    d->dead = u->count == 0;
+    d->count = u->count;
+}
+
+static void vis_set(int i)
+{
+    const BattleUnit *u = &bt->u[i];
+    vis[i].head = u->head;
+    vis[i].reflect = u->reflect;
+    vis[i].dead = u->count == 0;
+    vis[i].present = u->head >= 0 && (u->count || u->grave);
+    vis[i].count = u->count;
+}
+
+static BOOL scene_set(void)
+{
+    static BgfxScene sc;
+    static BgfxUnitDesc ud[BATTLE_MAX_UNITS];
+    int i, s;
+    BOOL ok;
+    memset(&sc, 0, sizeof sc);
+    sc.terrain = (UBYTE)battle_terrain_of(bt->ground, ctx->trees);
+    sc.covr = bt->covr;
+    sc.grid = ctx->grid;
+    for (i = 0; i < BATTLE_CELLS; i++)
+        sc.cell_obj[i] = (UBYTE)(bt->obj[i] >= 0x80 ? bt->obj[i] : 0);
+    for (s = 0; s < 2; s++) {
+        const BattleForce *f = &bt->f[s];
+        sc.hero[s].race = (BYTE)(f->has_hero && f->hero.race < 6 ? f->hero.race : -1);
+        sc.hero[s].captain = 0; /* TODO: castle captains */
+        sc.hero[s].colour = f->color;
+    }
+    nvis = bt->nunits;
+    for (i = 0; i < nvis; i++) {
+        desc_of(i, &ud[i]);
+        vis_set(i);
+    }
+    ok = bgfx_set_scene(&sc, ud, nvis);
+    return ok;
+}
+
+/* Bring the picture in line with the rules state after a command's events. */
+static void sync(void)
+{
+    int i, killing = 0;
+    for (i = nvis; i < bt->nunits && i < BATTLE_MAX_UNITS; i++) {
+        BgfxUnitDesc d;
+        desc_of(i, &d);
+        bgfx_unit_add(i, &d);
+        vis_set(i);
+        nvis = i + 1;
+    }
+    for (i = 0; i < nvis; i++) {
+        const BattleUnit *u = &bt->u[i];
+        if (u->count && u->head >= 0) {
+            if (vis[i].dead || !vis[i].present || vis[i].head != u->head || vis[i].reflect != u->reflect)
+                bgfx_unit_place(i, u->head, u->reflect);
+            if (vis[i].count != u->count)
+                bgfx_unit_count(i, u->count);
+            vis_set(i);
+        } else if (vis[i].present && !vis[i].dead) {
+            bgfx_unit_kill(i);
+            vis[i].dead = 1;
+            killing = 1;
+        }
+    }
+    if (killing)
+        wait_idle();
+    /* no corpse: elementals, mirror images */
+    for (i = 0; i < nvis; i++)
+        if (vis[i].present && vis[i].dead && !bt->u[i].count && !bt->u[i].grave) {
+            bgfx_unit_remove(i);
+            vis[i].present = 0;
+        }
+}
+
+/* ---------------------------------------------------------------- animating events */
+
+static const char *force_name(int side)
+{
+    return bt->f[side].has_hero ? bt->f[side].hero.name : "The enemy";
+}
+
+/* RedrawActionAttackPart1/2 for the BE_ATTACK at ev->ev[i] and its BE_DAMAGE events;
+ * returns the index of the last event used. */
+static int animate_attack(const BattleEvents *ev, int i)
+{
+    const BattleEvent *a = &ev->ev[i];
+    BgfxHit hits[8];
+    int nh = 0, j, last = i, ai = a->unit, ranged = (a->flags & BEF_RANGED) != 0;
+    ULONG damage = 0, killed = 0, attackers = vis[ai].count ? vis[ai].count : bt->u[ai].count;
+    int victim = -1;
+    char msg[96];
+
+    for (j = i + 1; j < ev->n; j++) {
+        const BattleEvent *e = &ev->ev[j];
+        if (e->type == BE_HALVING || e->type == BE_DRAIN) {
+            last = j;
+            continue;
+        }
+        if (e->type != BE_DAMAGE || e->target != ai)
+            break;
+        last = j;
+        if (nh < 8 && e->unit >= 0) {
+            hits[nh].unit = e->unit;
+            hits[nh].result = (UBYTE)((e->flags & BEF_DIED) ? BGFX_HIT_KILL : BGFX_HIT_WINCE);
+            nh++;
+        }
+        if (victim < 0)
+            victim = e->unit;
+        damage += e->value;
+        killed += e->value2;
+    }
+    if (a->target >= 0) {
+        BOOL breath = !ranged && monster_has(bt->u[ai].monster, MF_TWO_CELL_MELEE_ATTACK);
+        bgfx_attack(ai, a->target, (BOOL)ranged, breath, hits, nh);
+        wait_idle();
+    }
+    /* counts after the blow, as fheroes2 updates them with the wince */
+    for (j = i + 1; j <= last; j++) {
+        const BattleEvent *e = &ev->ev[j];
+        if (e->type == BE_DAMAGE && e->unit >= 0) {
+            int u = e->unit;
+            vis[u].count = vis[u].count > e->value2 ? vis[u].count - e->value2 : 0;
+            if (e->flags & BEF_DIED) {
+                vis[u].count = 0;
+                vis[u].dead = 1;
+            }
+            bgfx_unit_count(u, vis[u].count);
+        }
+    }
+    if (nh) {
+        /* "%{attacker} do %{damage} damage. %{count} %{defender} perish." */
+        if (nh > 1) {
+            if (killed)
+                fmt(msg, sizeof msg, attackers == 1 ? "%s does %ld damage. %ld creatures perish." : "%s do %ld damage. %ld creatures perish.",
+                    (ULONG)mname(ai, attackers), damage, killed);
+            else
+                fmt(msg, sizeof msg, attackers == 1 ? "%s does %ld damage." : "%s do %ld damage.", (ULONG)mname(ai, attackers), damage);
+        } else if (killed)
+            fmt(msg, sizeof msg, attackers == 1 ? "%s does %ld damage. %ld %s perish." : "%s do %ld damage. %ld %s perish.",
+                (ULONG)mname(ai, attackers), damage, killed, (ULONG)mname(victim, killed));
+        else
+            fmt(msg, sizeof msg, attackers == 1 ? "%s does %ld damage." : "%s do %ld damage.", (ULONG)mname(ai, attackers), damage);
+        if (nh == 1 && killed == 1)
+            fmt(msg, sizeof msg, attackers == 1 ? "%s does %ld damage. 1 %s perishes." : "%s do %ld damage. 1 %s perishes.",
+                (ULONG)mname(ai, attackers), damage, (ULONG)mname(victim, 1));
+        status_top(msg);
+    }
+    return last;
+}
+
+/* Spell damage (BE_DAMAGE without an attacker) from ev->ev[i] on. */
+static int animate_spell_damage(const BattleEvents *ev, int i, int spell)
+{
+    ULONG damage = 0, killed = 0;
+    int j, last = i;
+    char msg[96];
+    for (j = i; j < ev->n; j++) {
+        const BattleEvent *e = &ev->ev[j];
+        if (e->type != BE_DAMAGE || e->target >= 0 || e->unit < 0)
+            break;
+        last = j;
+        damage += e->value;
+        killed += e->value2;
+        if (e->flags & BEF_DIED) {
+            bgfx_unit_kill(e->unit);
+            vis[e->unit].dead = 1;
+            vis[e->unit].count = 0;
+        } else {
+            bgfx_unit_wince(e->unit);
+            vis[e->unit].count = vis[e->unit].count > e->value2 ? vis[e->unit].count - e->value2 : 0;
+        }
+        bgfx_unit_count(e->unit, vis[e->unit].count);
+    }
+    wait_idle();
+    if (killed)
+        fmt(msg, sizeof msg, "The %s does %ld damage, %ld creatures perish.", (ULONG)(spell > 0 ? spell_info((unsigned)spell)->name : "spell"),
+            damage, killed);
+    else
+        fmt(msg, sizeof msg, "The %s does %ld damage.", (ULONG)(spell > 0 ? spell_info((unsigned)spell)->name : "spell"), damage);
+    status_top(msg);
+    return last;
+}
+
+static void animate(const BattleEvents *ev)
+{
+    int i, spell = -1;
+    char msg[96];
+    for (i = 0; i < ev->n; i++) {
+        const BattleEvent *e = &ev->ev[i];
+        int u = e->unit;
+        switch (e->type) {
+        case BE_MOVE: {
+            BYTE path[BATTLE_MAX_PATH];
+            int k;
+            for (k = 0; k < e->npath && k < BATTLE_MAX_PATH; k++)
+                path[k] = e->path[k];
+            bgfx_unit_move(u, path, e->npath);
+            wait_idle();
+            vis[u].head = (BYTE)e->a;
+            vis[u].reflect = bt->u[u].side; /* bgfx ends facing the unit's side */
+            break;
+        }
+        case BE_FLY:
+            bgfx_unit_fly(u, e->a);
+            wait_idle();
+            vis[u].head = (BYTE)e->a;
+            vis[u].reflect = 0xFF; /* placed again by sync() */
+            break;
+        case BE_FACE:
+            bgfx_unit_place(u, e->b, e->a);
+            vis[u].head = (BYTE)e->b;
+            vis[u].reflect = (UBYTE)e->a;
+            break;
+        case BE_ATTACK:
+            i = animate_attack(ev, i);
+            break;
+        case BE_DAMAGE:
+            if (e->target < 0)
+                i = animate_spell_damage(ev, i, spell);
+            break;
+        case BE_DIED:
+            if (u >= 0 && u < nvis && vis[u].present && !vis[u].dead) {
+                bgfx_unit_kill(u);
+                vis[u].dead = 1;
+                wait_idle();
+            }
+            break;
+        case BE_MORALE_GOOD:
+            fmt(msg, sizeof msg, "High morale enables the %s to attack again.", (ULONG)mname(u, bt->u[u].count));
+            status_top(msg);
+            frames(12); /* TODO: the MORALEG animation */
+            break;
+        case BE_MORALE_BAD:
+            fmt(msg, sizeof msg, "Low morale causes the %s to freeze in panic.", (ULONG)mname(u, bt->u[u].count));
+            status_top(msg);
+            bgfx_unit_wince(u); /* TODO: the MORALEB animation */
+            wait_idle();
+            break;
+        case BE_LUCK_GOOD:
+        case BE_LUCK_BAD:
+            fmt(msg, sizeof msg, e->type == BE_LUCK_GOOD ? "Good luck shines on the %s." : "Bad luck descends on the %s.",
+                (ULONG)mname(u, bt->u[u].count));
+            status_top(msg);
+            frames(8); /* TODO: the rainbow / cloud */
+            break;
+        case BE_SKIP:
+            fmt(msg, sizeof msg, bt->u[u].count == 1 ? "The %s skips their turn." : "The %s skip their turn.",
+                (ULONG)mname(u, bt->u[u].count));
+            status_top(msg);
+            break;
+        case BE_SPELL:
+            spell = e->a;
+            if (u < 0) {
+                fmt(msg, sizeof msg, "%s casts %s.", (ULONG)force_name(e->side), (ULONG)spell_info((unsigned)e->a)->name);
+                status_top(msg);
+                bgfx_hero_anim(e->side, BGFX_HERO_CAST_UP); /* TODO: the spell's own animation */
+                frames(15);
+                bgfx_hero_anim(e->side, BGFX_HERO_CAST_UP_RETURN);
+                frames(5);
+            } else {
+                fmt(msg, sizeof msg, "The %s cast %s.", (ULONG)mname_plural(u), (ULONG)spell_info((unsigned)e->a)->name);
+                status_top(msg);
+                frames(8);
+            }
+            break;
+        case BE_RESIST:
+            fmt(msg, sizeof msg, "The %s resist the spell!", (ULONG)mname_plural(u));
+            status_top(msg);
+            break;
+        case BE_SPELL_APPLY:
+            if (e->value2 && u >= 0 && u < nvis) {
+                bgfx_unit_place(u, bt->u[u].head, bt->u[u].reflect);
+                bgfx_unit_count(u, bt->u[u].count);
+                vis_set(u);
+            }
+            break;
+        case BE_TELEPORT:
+            bgfx_unit_place(u, e->a, bt->u[u].reflect);
+            vis[u].head = (BYTE)e->a;
+            vis[u].reflect = bt->u[u].reflect;
+            break;
+        case BE_SUMMON:
+            if (u >= 0 && u < BATTLE_MAX_UNITS) {
+                BgfxUnitDesc d;
+                desc_of(u, &d);
+                bgfx_unit_add(u, &d);
+                vis_set(u);
+                if (u >= nvis)
+                    nvis = u + 1;
+                frames(5);
+            }
+            break;
+        case BE_RETREAT:
+            fmt(msg, sizeof msg, "%s retreats.", (ULONG)force_name(e->side));
+            status_top(msg);
+            frames(10);
+            break;
+        case BE_SURRENDER:
+            fmt(msg, sizeof msg, "%s surrenders.", (ULONG)force_name(e->side));
+            status_top(msg);
+            frames(10);
+            break;
+        default: /* BE_ROUND, BE_TURN, BE_EXPIRE, BE_HALVING, BE_DRAIN, BE_OVER */
+            break;
+        }
+    }
+}
+
+/* ---------------------------------------------------------------- the human turn */
+
+enum { ACT_NONE, ACT_MOVE, ACT_ATTACK, ACT_SHOOT, ACT_INFO, ACT_BUTTON, ACT_HERO };
+
+typedef struct {
+    int kind, cell, dir, button, side;
+    char msg[96];
+} Action;
+
+static UBYTE reach[BATTLE_CELLS];
+
+/* fheroes2's nearest available attack direction: clockwise, then anticlockwise. */
+static unsigned pick_dir(unsigned avail, unsigned d)
+{
+    unsigned cw = d, acw = d;
+    int n;
+    if (d == BA_UNKNOWN)
+        d = cw = acw = BA_CENTER;
+    if (avail & d)
+        return d;
+    for (n = 0; n < 9; n++) {
+        cw = cw == BA_CENTER ? BA_TOP_LEFT : cw << 1;
+        if (avail & cw)
+            return cw;
+        acw = acw == BA_TOP_LEFT ? BA_CENTER : acw >> 1;
+        if (avail & acw)
+            return acw;
+    }
+    return 0;
+}
+
+/* Interface::GetBattleCursor and the button / hero areas of HumanBattleTurn. */
+static void evaluate(WORD x, WORD y, Action *a)
+{
+    int cur = bt->cur, cell, o, side = bt->u[cur].side;
+    UWORD dir;
+    memset(a, 0, sizeof *a);
+    a->cell = -1;
+    if ((a->button = bgfx_button_at(x, y)) >= 0) {
+        static const char *const txt[3] = { "Automatic combat modes", "Customize system options", "Skip this unit" };
+        a->kind = ACT_BUTTON;
+        strcpy(a->msg, txt[a->button]);
+        return;
+    }
+    if (y < BGFX_FIELD_H && (a->side = bgfx_hero_at(x, y)) >= 0) {
+        a->kind = ACT_HERO;
+        strcpy(a->msg, a->side == side ? "View Hero's options" : "View opposing Hero");
+        return;
+    }
+    cell = y < BGFX_FIELD_H ? bgfx_cell_at(x, y, &dir) : -1;
+    if (cell >= 0) {
+        o = bt->at[cell];
+        a->cell = cell;
+        if (o < 0 || o == cur) {
+            if (reach[cell] & BRC_SELF) {
+                a->kind = ACT_INFO;
+                fmt(a->msg, sizeof a->msg, "View %s info", (ULONG)mname_plural(cur));
+                return;
+            }
+            if ((reach[cell] & BRC_MOVE) && battle_move_head(bt, cell) >= 0) {
+                a->kind = ACT_MOVE;
+                fmt(a->msg, sizeof a->msg, battle_unit_flying(bt, cur) ? "Fly %s here" : "Move %s here",
+                    (ULONG)mname(cur, bt->u[cur].count));
+                return;
+            }
+        } else if (bt->u[o].side == side) {
+            a->kind = ACT_INFO;
+            fmt(a->msg, sizeof a->msg, "View %s info", (ULONG)mname_plural(o));
+            return;
+        } else if (battle_unit_can_shoot(bt, cur)) {
+            a->kind = ACT_SHOOT;
+            fmt(a->msg, sizeof a->msg, bt->u[cur].shots == 1 ? "Shoot %s (%ld shot left)" : "Shoot %s (%ld shots left)",
+                (ULONG)mname_plural(o), (ULONG)bt->u[cur].shots);
+            return;
+        } else {
+            unsigned avail = battle_attack_dirs(bt, cell);
+            if (avail) {
+                a->kind = ACT_ATTACK;
+                a->dir = (int)pick_dir(avail, dir);
+                fmt(a->msg, sizeof a->msg, "Attack %s", (ULONG)mname(o, bt->u[o].count));
+                return;
+            }
+        }
+    }
+    a->kind = ACT_NONE;
+    if (y < BGFX_FIELD_H)
+        fmt(a->msg, sizeof a->msg, "Turn %ld", (ULONG)bt->round);
+}
+
+/* The cell whose shading follows the mouse: where the unit would stand. */
+static int cursor_cell(const Action *a)
+{
+    if (a->kind == ACT_MOVE)
+        return battle_move_head(bt, a->cell);
+    if (a->kind == ACT_ATTACK) {
+        BattleCommand c;
+        if (battle_attack_command(bt, a->cell, (unsigned)a->dir, &c))
+            return c.cell >= 0 ? c.cell : bt->u[bt->cur].head;
+    }
+    if (a->kind == ACT_SHOOT || a->kind == ACT_INFO)
+        return a->cell;
+    return -1;
+}
+
+static BOOL retreat(BattleCommand *cmd)
+{
+    if (!battle_can_retreat(bt)) {
+        ask(NULL, "Retreat disabled", DLG_OK);
+        return FALSE;
+    }
+    if (ask(NULL, "Are you sure you want to retreat?", DLG_YES_NO) != DLG_BUTTON_YES)
+        return FALSE;
+    memset(cmd, 0, sizeof *cmd);
+    cmd->type = BC_RETREAT;
+    return TRUE;
+}
+
+static BOOL surrender(BattleCommand *cmd)
+{
+    ULONG cost = battle_surrender_cost(bt);
+    int side = bt->u[bt->cur].side;
+    char msg[160];
+    if (!cost || !bt->f[1 - side].has_hero) {
+        ask(NULL, "Surrender disabled", DLG_OK);
+        return FALSE;
+    }
+    if (cost > bt->f[side].gold) {
+        fmt(msg, sizeof msg, "Not enough gold (%ld)", cost);
+        ask(NULL, msg, DLG_OK);
+        return FALSE;
+    }
+    fmt(msg, sizeof msg,
+        "%s states:\n\"I will accept your surrender and grant you and your troops safe passage for the price of %ld gold.\"",
+        (ULONG)force_name(1 - side), cost);
+    if (ask(NULL, msg, DLG_YES_NO) != DLG_BUTTON_YES)
+        return FALSE;
+    memset(cmd, 0, sizeof *cmd);
+    cmd->type = BC_SURRENDER;
+    return TRUE;
+}
+
+static BOOL start_auto(void)
+{
+    if (ask(NULL, "Are you sure you want to enable the auto combat mode?", DLG_YES_NO) != DLG_BUTTON_YES)
+        return FALSE;
+    auto_mode = TRUE;
+    status_top("Auto combat is on (A turns it off).");
+    return TRUE;
+}
+
+/* Wait for the human player's command for the current unit. FALSE: the AI takes over
+ * (auto combat or quick combat was switched on). */
+static BOOL human_turn(BattleCommand *cmd)
+{
+    static UBYTE shade[BATTLE_CELLS];
+    int i, cur = bt->cur, last_cursor = -2;
+    Action a;
+    BsInput in;
+    BOOL done = FALSE, ai = FALSE;
+
+    battle_reachable(bt, reach);
+    for (i = 0; i < BATTLE_CELLS; i++)
+        shade[i] = (UBYTE)((reach[i] & BRC_MOVE) && !(reach[i] & BRC_SELF));
+    bgfx_shade(shade);
+    bgfx_current(cur);
+    phase = BS_PHASE_TURN;
+    q_tail = q_head; /* clicks made during the animations do not count */
+    bottom_text[0] = 1; /* force the first bottom text */
+    while (!done) {
+        frame();
+        evaluate(mx, my, &a);
+        status_bottom(a.msg);
+        i = cursor_cell(&a);
+        if (i != last_cursor)
+            bgfx_cursor(last_cursor = i);
+        bgfx_button_press(lmb && a.kind == ACT_BUTTON ? a.button : -1);
+        while (!done && pop(&in)) {
+            if (in.kind == BS_IN_KEY) {
+                switch (in.code & 0x7F) {
+                case K_SPACE:
+                    memset(cmd, 0, sizeof *cmd);
+                    cmd->type = BC_SKIP;
+                    done = TRUE;
+                    break;
+                case K_A:
+                    if (start_auto())
+                        done = ai = TRUE;
+                    break;
+                case K_Q:
+                    if (ask(NULL, "Are you sure you want to resolve the battle in the quick combat mode?", DLG_YES_NO) ==
+                        DLG_BUTTON_YES)
+                        quick = done = ai = TRUE;
+                    break;
+                case K_R:
+                    done = retreat(cmd);
+                    break;
+                case K_S:
+                    done = surrender(cmd);
+                    break;
+                case K_C:
+                    ask(NULL, "Spell casting in battle is not available yet.", DLG_OK); /* TODO: the spell book */
+                    break;
+                case K_O:
+                    ask(NULL, "Battle options are not available yet.", DLG_OK); /* TODO */
+                    break;
+                }
+            } else if (in.kind == BS_IN_UP) {
+                Action c;
+                evaluate(in.x, in.y, &c);
+                switch (c.kind) {
+                case ACT_MOVE:
+                    memset(cmd, 0, sizeof *cmd);
+                    cmd->type = BC_MOVE;
+                    cmd->cell = (int8_t)battle_move_head(bt, c.cell);
+                    done = cmd->cell >= 0;
+                    break;
+                case ACT_ATTACK:
+                case ACT_SHOOT:
+                    done = battle_attack_command(bt, c.cell, (unsigned)c.dir, cmd) != 0;
+                    break;
+                case ACT_BUTTON:
+                    bgfx_button_press(-1);
+                    if (c.button == BGFX_BUTTON_SKIP) {
+                        memset(cmd, 0, sizeof *cmd);
+                        cmd->type = BC_SKIP;
+                        done = TRUE;
+                    } else if (c.button == BGFX_BUTTON_AUTO) {
+                        if (start_auto())
+                            done = ai = TRUE;
+                    } else
+                        ask("System Options", "Battle options are not available yet.", DLG_OK); /* TODO */
+                    break;
+                case ACT_HERO:
+                    /* TODO: the hero dialog (cast, retreat, surrender, cancel); retreat for now */
+                    if (c.side == bt->u[cur].side)
+                        done = retreat(cmd);
+                    break;
+                default:
+                    break;
+                }
+            }
+        }
+    }
+    bgfx_button_press(-1);
+    bgfx_shade(NULL);
+    bgfx_cursor(-1);
+    bgfx_current(-1);
+    bgfx_status(NULL, "");
+    bottom_text[0] = 0;
+    phase = BS_PHASE_ANIM;
+    return !ai;
+}
+
+/* ---------------------------------------------------------------- the result */
+
+static const BattleResult *result;
+
+/* "3 Peasants, 1 Archer" lost by side (DialogBattleSummary's casualties), appended. */
+static void casualties(char *out, int n, int side)
+{
+    int k, i, o = (int)strlen(out), any = 0;
+    for (k = 0; k < ARMY_SLOTS; k++) {
+        ULONG lost = result->killed[side][k];
+        int mon = -1;
+        char part[48];
+        const MonsterInfo *m;
+        for (i = 0; i < bt->nunits; i++)
+            if (bt->u[i].side == side && bt->u[i].slot == k) {
+                mon = i;
+                break;
+            }
+        if (mon < 0 || !lost)
+            continue;
+        m = monster_info(bt->u[mon].monster);
+        fmt(part, sizeof part, "%s%ld %s", (ULONG)(any ? ", " : ""), lost, (ULONG)(lost == 1 ? m->name : m->plural));
+        if (o + (int)strlen(part) < n - 1) {
+            strcpy(out + o, part);
+            o += (int)strlen(part);
+        }
+        any = 1;
+    }
+    if (!any && o + 5 < n) {
+        strcpy(out + o, "None");
+        o += 4;
+    }
+    out[o] = 0;
+}
+
+/* Battle::GetSummaryParams and DialogBattleSummary, as a text dialog. */
+static void result_dialog(const BattleResult *r)
+{
+    static char body[640];
+    DlgSpec s;
+    int hs = bt->f[0].human ? 0 : bt->f[1].human ? 1 : 0, other = 1 - hs;
+    unsigned res1 = r->res[hs], res2 = r->res[other];
+    const char *title;
+    char line[160];
+
+    body[0] = 0;
+    if (res1 & BR_WINS) {
+        title = "Victory!";
+        if (res2 & BR_SURRENDER) {
+            fmt(line, sizeof line, "The enemy has surrendered!\nTheir cowardice costs them %ld gold.\n", r->surrender_gold);
+        } else if (res2 & BR_RETREAT)
+            strcpy(line, "The enemy has fled!\n");
+        else
+            strcpy(line, "A glorious victory!\n");
+        strcat(body, line);
+        if (bt->f[hs].has_hero) {
+            fmt(line, sizeof line, "For valor in combat, %s receives %ld experience.\n", (ULONG)bt->f[hs].hero.name, r->exp[hs]);
+            strcat(body, line);
+        }
+    } else if (res1 & BR_RETREAT) {
+        title = "Retreat";
+        fmt(line, sizeof line, "The cowardly %s flees from battle.\n", (ULONG)force_name(hs));
+        strcat(body, line);
+    } else if (res1 & BR_SURRENDER) {
+        title = "Surrender";
+        fmt(line, sizeof line, "%s surrenders to the enemy, and departs in shame.\n", (ULONG)force_name(hs));
+        strcat(body, line);
+    } else {
+        title = "Defeat";
+        if (bt->f[hs].has_hero)
+            fmt(line, sizeof line, "Your forces suffer a bitter defeat, and %s abandons your cause.\n", (ULONG)bt->f[hs].hero.name);
+        else
+            strcpy(line, "Your forces suffer a bitter defeat.\n");
+        strcat(body, line);
+    }
+    strcat(body, "\nBattlefield Casualties\nAttacker: ");
+    casualties(body, sizeof body - 32, 0);
+    strcat(body, "\nDefender: ");
+    casualties(body, sizeof body - 2, 1);
+
+    memset(&s, 0, sizeof s);
+    s.title = title;
+    s.body = body;
+    s.buttons = DLG_OK;
+    bgfx_hero_anim(hs, (res1 & BR_WINS) ? BGFX_HERO_JOY : BGFX_HERO_SORROW);
+    frames(10);
+    run_dialog(&s, BS_PHASE_RESULT);
+    if (r->raised && r->winner == hs && bt->f[hs].has_hero) {
+        fmt(body, sizeof body,
+            "Practicing the dark arts of necromancy, you are able to raise %ld of the enemy's dead to return under your service as skeletons.",
+            (ULONG)r->raised);
+        s.title = "Necromancy!";
+        run_dialog(&s, BS_PHASE_RESULT);
+    }
+}
+
+/* ---------------------------------------------------------------- the entry */
+
+ULONG battlescreen_need_chip(void) { return NEED_CHIP; }
+
+BOOL battlescreen_chip_ok(void)
+{
+    return AvailMem(MEMF_CHIP | MEMF_LARGEST) >= SCREEN_BYTES && AvailMem(MEMF_CHIP) >= NEED_CHIP + 4096;
+}
+
+static void show_blank(void)
+{
+    if (!blank_mem && (blank_mem = AllocMem(256, MEMF_CHIP | MEMF_CLEAR))) {
+        Cop c;
+        int n;
+        UWORD *null_spr = blank_mem + 112; /* 16 zero bytes, 8-byte aligned */
+        cop_init(&c, blank_mem, 104);
+        cop_move(&c, R_FMODE, 0x000F);
+        cop_move(&c, R_BPLCON0, 0x0200);
+        cop_move(&c, R_BPLCON3, 0x0C00);
+        cop_move(&c, R_COLOR, 0x0000);
+        for (n = 0; n < 8; n++)
+            cop_ptr(&c, R_SPRPT + 4 * n, null_spr);
+        cop_end(&c);
+    }
+    display_show(blank_mem, blank_mem);
+}
+
+void battlescreen_free(void)
+{
+    if (blank_mem)
+        FreeMem(blank_mem, 256);
+    blank_mem = NULL;
+}
+
+int battlescreen_fight(Battle *b, BattleResult *r, void *vctx)
+{
+    BattleCommand cmd;
+    int rc, fails = 0;
+    const BgfxStats *st;
+
+    ctx = (BattleScreenCtx *)vctx;
+    bt = b;
+    result = r;
+    ctx->shown = 0;
+    ctx->commands = 0;
+    ctx->chip_free_before = AvailMem(MEMF_CHIP);
+    auto_mode = ctx->auto_combat != 0;
+    quick = FALSE;
+    q_head = q_tail = 0;
+    top_text[0] = bottom_text[0] = 0;
+    lmb = FALSE;
+
+    if (!battlescreen_chip_ok() || !bgfx_open(ctx->dir, ctx->palette, ctx->pointer)) {
+        bgfx_close();
+        Printf("battle: not enough memory for the battle screen (chip %ld KB free, %ld KB needed): quick combat\n",
+               AvailMem(MEMF_CHIP) / 1024, NEED_CHIP / 1024);
+        battle_auto(b, r, NULL, NULL);
+        return 0;
+    }
+    ctx->chip_free_open = AvailMem(MEMF_CHIP);
+    ctx->shown = 1;
+    if (!scene_set())
+        PutStr("battle: some graphics banks are missing\n");
+    bgfx_stats_reset();
+    bgfx_status("", "");
+    bgfx_show();
+    {
+        struct Window *w = display_window();
+        if (w) {
+            mx = w->MouseX;
+            my = w->MouseY;
+        }
+        set_mouse(mx, my);
+    }
+    phase = BS_PHASE_ANIM;
+    frames(2);
+
+    while (!b->over && b->cur >= 0 && !quick) {
+        BOOL by_ai = auto_mode || battle_current_is_ai(b);
+        if (!by_ai && !human_turn(&cmd))
+            by_ai = TRUE;
+        if (quick)
+            break;
+        if (by_ai && battle_ai_command(b, &cmd) != BATTLE_OK)
+            break;
+        rc = battle_command(b, &cmd, &events);
+        if (rc != BATTLE_OK) {
+            if (!by_ai) {
+                status_top("That is not possible.");
+                continue;
+            }
+            /* the AI's command was refused: skip the unit instead */
+            memset(&cmd, 0, sizeof cmd);
+            cmd.type = BC_SKIP;
+            if (++fails > 3 || battle_command(b, &cmd, &events) != BATTLE_OK)
+                break;
+        }
+        ctx->commands++;
+        animate(&events);
+        sync();
+    }
+    if (!battle_over(b, r)) {
+        /* quick combat, or the battle got stuck: the AI finishes it */
+        battle_auto(b, r, NULL, NULL);
+        sync(); /* the end state: the dead fall */
+    }
+    if (ctx->shown && !ctx->no_result_dialog)
+        result_dialog(r);
+
+    st = bgfx_stats();
+    ctx->frames = st->frames;
+    ctx->late = st->late;
+    ctx->draw_us = st->us;
+    ctx->worst_us = st->worst_us;
+
+    /* hand the display back, then free the battle's memory */
+    if (ctx->restore)
+        ctx->restore(ctx->restore_user);
+    else
+        show_blank();
+    display_wait_frame();
+    display_wait_frame();
+    display_wait_frame();
+    bgfx_close();
+    /* nothing of the battle's input leaks out */
+    {
+        int t;
+        for (t = 0; t < 100 && lmb; t++) {
+            display_wait_frame();
+            pump();
+        }
+        pump();
+        q_head = q_tail = 0;
+    }
+    return 0;
+}

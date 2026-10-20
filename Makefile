@@ -23,7 +23,8 @@ GAME_SRC := src/game/action.c src/game/acttext.c src/game/army.c src/game/castle
             src/game/battle_unit.c src/game/route.c src/game/tilestate.c src/game/turn.c src/game/world.c
 SCROLL_SRC := src/amiga/scroll.c src/amiga/assets.c src/conv/mp2.c src/conv/io.c src/amiga/blit.c src/amiga/display.c src/amiga/mapcomp.c \
               src/amiga/pointer.c src/amiga/ring.c src/amiga/sprpanel.c src/amiga/heroview.c \
-              src/amiga/text.c src/amiga/panelinfo.c src/amiga/dialog.c src/amiga/fogdraw.c src/amiga/panellist.c $(GAME_SRC)
+              src/amiga/text.c src/amiga/panelinfo.c src/amiga/dialog.c src/amiga/fogdraw.c src/amiga/panellist.c \
+              src/amiga/battlegfx.c src/amiga/battlescreen.c src/conv/battledef.c $(GAME_SRC)
 AMIGA_H  := $(wildcard src/amiga/*.h) $(wildcard src/game/*.h) src/common/layout.h
 
 all: build/host/h2conv build/hd/scroll build/hd/h2conv
@@ -51,6 +52,17 @@ build/hd/battleview: $(BATTLEVIEW_SRC) $(AMIGA_H) src/conv/battledef.h
 
 battletest: build/hd/battleview
 	emu/run.sh tests/battleview.autorun 600 battle
+
+# Battle screen (src/amiga/battlescreen.c): whole battles, AI and scripted human, with screenshots.
+BATTLEPLAY_SRC := src/probe/battleplay.c src/amiga/battlescreen.c src/amiga/battlegfx.c src/amiga/assets.c src/amiga/display.c \
+                  src/amiga/text.c src/amiga/pointer.c src/amiga/blit.c src/amiga/dialog.c src/conv/battledef.c src/conv/mp2.c \
+                  src/conv/io.c $(GAME_SRC)
+build/hd/battleplay: $(BATTLEPLAY_SRC) $(AMIGA_H) src/conv/battledef.h
+	@mkdir -p $(dir $@)
+	$(CC68) $(CFLAGS68) -o $@ $(BATTLEPLAY_SRC)
+
+battleplay: build/hd/battleplay
+	emu/run.sh tests/battleplay.autorun 900 bplay
 
 # Test rig helper: mouse clicks for unattended runs of the Installer and requesters.
 build/hd/inclick: src/probe/inclick.c
@@ -92,7 +104,7 @@ herotest: all
 	emu/run.sh tests/hero-walk.autorun 600 hero
 
 clean:
-	rm -rf build/host build/hd/scroll build/hd/h2conv build/hd/copdump build/hd/disptest build/hd/battleview build/hd/data build/hd/data-spr \
+	rm -rf build/host build/hd/scroll build/hd/h2conv build/hd/copdump build/hd/disptest build/hd/battleview build/hd/battleplay build/hd/data build/hd/data-spr \
 	       build/hd/maps build/conv-out
 
-.PHONY: all convert scrolltest herotest package installtest clean
+.PHONY: battletest battleplay all convert scrolltest herotest package installtest clean

@@ -44,6 +44,7 @@
 #include "../game/action.h"
 #include "../game/fight.h"
 #include "../game/fog.h"
+#include "battlescreen.h"
 #include "dialog.h"
 #include "fogdraw.h"
 #include "heroview.h"
@@ -388,6 +389,9 @@ static BOOL load_panel(const char *dir, const char *name, Panel *pn)
 /* The whole map in the panel's radar box: each tile's ground colour. */
 static Fog fog;
 static World world;
+static LONG view_x, view_y; /* where the view is: dialogs sit on it */
+static int view_mode;
+static BOOL auto_dialogs;   /* test rig: dialogs answer themselves (Yes / OK) */
 
 enum { RX = 64 + 16, RY = 16, RW = 144, RH = 144 };
 
@@ -847,7 +851,17 @@ static void apply_changes(ActionResult *r)
     r->nchanged = 0;
 }
 
-/* The outcome of a battle, as the original's summary says it (quick combat: no screen yet). */
+static const char *data_dir; /* the installed data (DIR) */
+
+/* After a battle: the adventure map's display again. */
+static void battle_restore(void *u)
+{
+    (void)u;
+    show(view_x, view_y, view_mode);
+    display_palette(pal);
+}
+
+/* The outcome of a battle fought without the screen (not enough chip RAM, a test). */
 static void battle_message(int i, const BattleResult *br, int won)
 {
     static char body[160];
@@ -900,12 +914,23 @@ static void visit(int i, LONG tile)
         }
         if (r.battle.active) {
             static BattleResult br;
-            int won = fight(&world, i, &r, &br, NULL, NULL); /* TODO: the battle screen */
+            static BattleScreenCtx bsc;
+            int won;
+            memset(&bsc, 0, sizeof bsc);
+            bsc.dir = data_dir;
+            bsc.palette = pal;
+            bsc.pointer = have_pointer;
+            bsc.grid = 1;
+            bsc.restore = battle_restore;
+            bsc.auto_combat = auto_dialogs; /* the test rig plays both sides */
+            bsc.no_result_dialog = auto_dialogs;
+            won = fight(&world, i, &r, &br, battlescreen_fight, &bsc);
             if (won < 0) {
                 message("Battle", "Sieges are not in this version yet.");
                 break;
             }
-            battle_message(i, &br, won);
+            if (!bsc.shown || bsc.no_result_dialog)
+                battle_message(i, &br, won);
             if (world.heroes[i].gone) {
                 if (sel == i)
                     sel = -1;
@@ -1013,10 +1038,7 @@ static void walk(int i)
 
 /* ---------------------------------------------------------------- dialogs */
 
-static LONG view_x, view_y; /* where the view is: dialogs sit on it */
-static int view_mode;
 static const char *dialog_shot; /* the test rig's screenshot label for the next dialog */
-static BOOL auto_dialogs;       /* test rig: dialogs answer themselves (Yes / OK) */
 
 /* Show a dialog over the map until a button is clicked (or Return / Esc); returns it. */
 static int run_dialog(const DlgSpec *spec)
@@ -1629,6 +1651,7 @@ int main(void)
     }
     if (sprite_layout && mode != M_FULL)
         mode = M_SPRITE;
+    data_dir = (const char *)args[0];
     if (!timer_open() || !load_install((const char *)args[0]))
         goto out;
     {
@@ -1660,7 +1683,9 @@ int main(void)
         PutStr("scroll: not enough fast memory for the map composites\n");
         goto out;
     }
-    if (!pools_init(512 * 1024, 192 * 1024) || !ring_alloc(&ring)) {
+    /* The chip pools only feed the blitter strips; the composites need none, and the battle
+     * screen needs the chip RAM. */
+    if ((blit_strips && !pools_init(512 * 1024, 192 * 1024)) || !ring_alloc(&ring)) {
         PutStr("scroll: not enough chip memory\n");
         goto out;
     }
@@ -1831,6 +1856,7 @@ out:
     if (mini.plane[0])
         FreeMem(mini.plane[0], mini.size);
     comp_free();
+    battlescreen_free();
     panelinfo_free();
     panellist_free();
     text_free();

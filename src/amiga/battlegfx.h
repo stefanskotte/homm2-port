@@ -111,6 +111,10 @@ ULONG bgfx_bank_bytes(void); /* fast RAM held by the loaded banks */
 void bgfx_unit_place(int u, int head, BOOL reflect); /* jump there, back to standing */
 void bgfx_unit_count(int u, ULONG count);
 void bgfx_unit_remove(int u);                        /* no longer drawn (not even as a corpse) */
+/* A unit that appears during the battle (a summoned elemental): unit u (the next index, or
+ * one already used) becomes desc; its monster's bank is loaded if needed. FALSE if out of
+ * room or memory. */
+BOOL bgfx_unit_add(int u, const BgfxUnitDesc *desc);
 /* Walk along path (head cells, the start excluded; fheroes2 Arena::GetPath), as
  * RedrawActionMove: wide units turn round when the path steps onto their tail. Ends
  * facing the unit's side again. */
@@ -132,6 +136,23 @@ void bgfx_cursor(int cell);                /* the cell under the mouse: shaded t
 /* ---- heroes, status bar ---- */
 void bgfx_hero_anim(int side, int anim); /* BGFX_HERO_* */
 void bgfx_status(const char *top, const char *bottom);
+
+/* ---- controls ---- */
+/* The status bar buttons (fheroes2 Interface _buttonAuto, _buttonSettings, _buttonSkip). */
+enum { BGFX_BUTTON_AUTO, BGFX_BUTTON_SETTINGS, BGFX_BUTTON_SKIP, BGFX_BUTTONS };
+int bgfx_button_at(WORD x, WORD y);  /* BGFX_BUTTON_* under the screen point, -1 none */
+void bgfx_button_press(int which);   /* draw that button pressed (-1: all released) */
+int bgfx_hero_at(WORD x, WORD y);    /* side of the hero picture under the point, -1 none */
+
+/* ---- overlay: a dialog over the battle screen ----
+ * bgfx_grab copies what the screen shows (the last composed frame) at (x, y), w x h, into
+ * 8 separate planes of bpr bytes per row (a dialog.h Canvas): the dialog's background.
+ * bgfx_overlay then draws those planes over everything from the next bgfx_frame() on, until
+ * bgfx_overlay(NULL, ...). x is rounded down to a multiple of 8, w must be a multiple of 8.
+ * After changing the planes (a pressed button) call bgfx_overlay again with the same
+ * arguments to redraw them. The planes must stay valid while shown. */
+void bgfx_grab(UBYTE *const plane[8], UWORD bpr, WORD x, WORD y, UWORD w, UWORD h);
+void bgfx_overlay(UBYTE *const plane[8], UWORD bpr, WORD x, WORD y, UWORD w, UWORD h);
 
 /* ---- geometry (fheroes2 Battle::Cell / Board) ---- */
 int bgfx_cell_at(WORD x, WORD y, UWORD *dir); /* cell under screen point, -1 if none; dir: BGFX_DIR_* */
