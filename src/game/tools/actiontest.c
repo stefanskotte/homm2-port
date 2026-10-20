@@ -14,6 +14,11 @@
  * modified map (the incremental window recomputation of mapedit.c is exact), mines owned per
  * resource, and one new week (windmills, dwellings, monster growth).
  *
+ * Sounds: every message prints its ASND_* sound and MUS_* theme, and is checked against the
+ * table of fheroes2's PlaySound / MusicalEffectPlayer calls below (sound_table); the pickup /
+ * fade sound of ActionResult.sound is checked for the objects that vanish. A mismatch is
+ * reported as "SOUND MISMATCH" and makes the exit code non-zero.
+ *
  * Build (from the project root):
  *   cc -std=c99 -Wall -Wextra -o build/host/actiontest src/game/tools/actiontest.c \
  *      src/game/ *.c src/conv/mp2.c src/conv/io.c */
@@ -22,6 +27,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../../common/mus.h"
 #include "../../conv/io.h"
 #include "../action.h"
 #include "../acttext.h"
@@ -83,6 +89,103 @@ static int front_tile(const World *w, int tile)
     return -1;
 }
 
+static const char *const snd_names[ASND_COUNT] = { "none", "pickup", "treasure", "experience", "goodluck", "badluck", "goodmorale",
+                                                   "badmorale", "killfade", "teleport" };
+static const char *const mus_names[] = {
+#define MUS_STR(n) #n,
+    MUS_LIST(MUS_STR)
+#undef MUS_STR
+    "?"
+};
+
+/* heroes_action.cpp: (object, message variant) -> M82 sound / MUS theme. Messages not listed
+ * must have neither (when listed as "silent"), the rest are not checked. */
+static const struct {
+    uint16_t object;
+    uint8_t variant, sound, theme;
+} sound_table[] = {
+    { OBJ_SKELETON, 0, ASND_TREASURE, 0 }, { OBJ_SKELETON, 1, ASND_EXPERIENCE, 0 }, { OBJ_SKELETON, 2, 0, 0 },
+    { OBJ_WAGON, 0, ASND_TREASURE, 0 }, { OBJ_WAGON, 1, ASND_EXPERIENCE, 0 }, { OBJ_WAGON, 2, 0, 0 },
+    { OBJ_WINDMILL, 0, ASND_TREASURE, 0 }, { OBJ_WINDMILL, 1, 0, 0 }, { OBJ_WATER_WHEEL, 0, ASND_TREASURE, 0 },
+    { OBJ_LEAN_TO, 0, ASND_EXPERIENCE, 0 }, { OBJ_LEAN_TO, 1, 0, 0 }, { OBJ_MAGIC_GARDEN, 0, ASND_TREASURE, MUS_TREEHOUSE },
+    { OBJ_MAGIC_GARDEN, 1, 0, 0 }, { OBJ_CAMPFIRE, 0, 0, 0 }, { OBJ_RESOURCE, 0, 0, 0 }, { OBJ_FLOTSAM, 0, 0, 0 },
+    { OBJ_SHRINE_FIRST_CIRCLE, 0, ASND_TREASURE, 0 }, { OBJ_SHRINE_FIRST_CIRCLE, 2, 0, 0 },
+    { OBJ_SHRINE_THIRD_CIRCLE, 0, ASND_TREASURE, 0 }, { OBJ_SHRINE_THIRD_CIRCLE, 1, 0, 0 },
+    { OBJ_WITCHS_HUT, 0, 0, MUS_EXPERIENCE }, { OBJ_WITCHS_HUT, 2, 0, 0 },
+    { OBJ_FOUNTAIN, 0, ASND_GOODLUCK, 0 }, { OBJ_FOUNTAIN, 1, 0, 0 }, { OBJ_FAERIE_RING, 0, ASND_GOODLUCK, 0 },
+    { OBJ_IDOL, 0, ASND_GOODLUCK, 0 }, { OBJ_MERMAID, 0, ASND_GOODLUCK, 0 },
+    { OBJ_OASIS, 0, ASND_GOODMORALE, 0 }, { OBJ_OASIS, 1, 0, 0 }, { OBJ_TEMPLE, 0, ASND_GOODMORALE, 0 },
+    { OBJ_WATERING_HOLE, 0, ASND_GOODMORALE, 0 }, { OBJ_BUOY, 0, ASND_GOODMORALE, 0 },
+    { OBJ_FORT, 0, 0, MUS_SKILL }, { OBJ_FORT, 1, 0, 0 }, { OBJ_MERCENARY_CAMP, 0, 0, MUS_SKILL },
+    { OBJ_WITCH_DOCTORS_HUT, 0, 0, MUS_SKILL }, { OBJ_STANDING_STONES, 0, 0, MUS_SKILL },
+    { OBJ_GAZEBO, 0, ASND_EXPERIENCE, MUS_EXPERIENCE }, { OBJ_GAZEBO, 1, 0, 0 },
+    { OBJ_SHIPWRECK_SURVIVOR, 0, ASND_TREASURE, 0 }, { OBJ_SHIPWRECK_SURVIVOR, 1, 0, 0 },
+    { OBJ_ARTIFACT, 0, ASND_TREASURE, 0 }, { OBJ_ARTIFACT, 1, 0, 0 }, { OBJ_ARTIFACT, 2, 0, 0 }, { OBJ_ARTIFACT, 3, 0, 0 },
+    { OBJ_ARTIFACT, 4, 0, 0 }, { OBJ_ARTIFACT, 5, 0, 0 }, { OBJ_ARTIFACT, 6, 0, 0 }, { OBJ_ARTIFACT, 7, 0, 0 },
+    { OBJ_ARTIFACT, 8, ASND_TREASURE, 0 }, { OBJ_ARTIFACT, 9, 0, 0 }, { OBJ_ARTIFACT, 10, ASND_EXPERIENCE, 0 },
+    { OBJ_ARTIFACT, 11, 0, 0 },
+    { OBJ_TREASURE_CHEST, 0, ASND_TREASURE, 0 }, { OBJ_TREASURE_CHEST, 1, 0, 0 }, { OBJ_SEA_CHEST, 2, 0, 0 },
+    { OBJ_SEA_CHEST, 3, 0, 0 }, { OBJ_SEA_CHEST, 4, 0, 0 },
+    { OBJ_GENIE_LAMP, 0, 0, MUS_ARABIAN }, { OBJ_LIGHTHOUSE, 0, 0, MUS_XANADU }, { OBJ_MINE, 0, 0, 0 }, { OBJ_SAWMILL, 0, 0, 0 },
+    { OBJ_ABANDONED_MINE, 0, 0, MUS_WATCHTOWER }, { OBJ_ABANDONED_MINE, 1, 0, 0 },
+    { OBJ_TREE_HOUSE, 0, ASND_EXPERIENCE, MUS_TREEHOUSE }, { OBJ_PEASANT_HUT, 0, ASND_EXPERIENCE, 0 },
+    { OBJ_PEASANT_HUT, 1, 0, 0 }, { OBJ_TREE_CITY, 0, ASND_EXPERIENCE, MUS_TREEHOUSE },
+    { OBJ_WAGON_CAMP, 0, ASND_EXPERIENCE, MUS_TREEHOUSE }, { OBJ_DESERT_TENT, 0, ASND_EXPERIENCE, MUS_ARABIAN },
+    { OBJ_RUINS, 0, ASND_EXPERIENCE, 0 }, { OBJ_RUINS, 1, 0, 0 },
+    { OBJ_CITY_OF_DEAD, 0, 0, 0 }, { OBJ_CITY_OF_DEAD, 1, 0, MUS_DUNGEON }, { OBJ_CITY_OF_DEAD, 2, 0, MUS_DUNGEON },
+    { OBJ_CITY_OF_DEAD, 3, 0, 0 }, { OBJ_TROLL_BRIDGE, 2, 0, MUS_DUNGEON }, { OBJ_DRAGON_CITY, 1, 0, MUS_DUNGEON },
+    { OBJ_GRAVEYARD, 0, 0, MUS_WATCHTOWER }, { OBJ_GRAVEYARD, 1, ASND_BADMORALE, 0 }, { OBJ_GRAVEYARD, 2, 0, 0 },
+    { OBJ_SHIPWRECK, 0, 0, MUS_WATCHTOWER }, { OBJ_DERELICT_SHIP, 0, 0, MUS_WATCHTOWER },
+    { OBJ_PYRAMID, 0, 0, MUS_DUNGEON }, { OBJ_PYRAMID, 1, 0, 0 }, { OBJ_PYRAMID, 4, ASND_BADLUCK, 0 },
+    { OBJ_MAGIC_WELL, 0, 0, MUS_WATERSPRING }, { OBJ_MAGIC_WELL, 1, 0, 0 }, { OBJ_MAGIC_WELL, 2, 0, MUS_WATERSPRING },
+    { OBJ_ARTESIAN_SPRING, 0, 0, MUS_WATERSPRING }, { OBJ_ARTESIAN_SPRING, 1, 0, MUS_WATERSPRING }, { OBJ_ARTESIAN_SPRING, 2, 0, 0 },
+    { OBJ_XANADU, 0, 0, MUS_XANADU }, { OBJ_XANADU, 1, 0, 0 }, { OBJ_XANADU, 2, 0, 0 },
+    { OBJ_HILL_FORT, 0, 0, MUS_HILLFORT }, { OBJ_HILL_FORT, 1, 0, 0 }, { OBJ_FREEMANS_FOUNDRY, 0, 0, 0 },
+    { OBJ_TREE_OF_KNOWLEDGE, 0, 0, MUS_EXPERIENCE }, { OBJ_TREE_OF_KNOWLEDGE, 1, 0, MUS_EXPERIENCE },
+    { OBJ_TREE_OF_KNOWLEDGE, 2, 0, MUS_EXPERIENCE }, { OBJ_TREE_OF_KNOWLEDGE, 3, 0, 0 },
+    { OBJ_ARENA, 0, ASND_EXPERIENCE, 0 }, { OBJ_ARENA, 1, 0, 0 },
+    { OBJ_OBELISK, 0, ASND_EXPERIENCE, 0 }, { OBJ_OBELISK, 1, 0, 0 },
+    { OBJ_OBSERVATION_TOWER, 0, 0, MUS_WATCHTOWER }, { OBJ_ORACLE, 0, 0, MUS_WATERSPRING },
+    { OBJ_SIGN, 0, 0, 0 }, { OBJ_BOTTLE, 0, 0, 0 }
+};
+static int sound_ok, sound_bad;
+
+static void check_sound(const ActMessage *m)
+{
+    size_t k;
+    for (k = 0; k < sizeof sound_table / sizeof sound_table[0]; k++) {
+        if (sound_table[k].object != m->object || sound_table[k].variant != m->variant)
+            continue;
+        if (sound_table[k].sound == m->sound && sound_table[k].theme == m->theme) {
+            sound_ok++;
+        } else {
+            sound_bad++;
+            printf("    SOUND MISMATCH %u/%u: got %s/%s, fheroes2 plays %s/%s\n", m->object, m->variant, snd_names[m->sound % ASND_COUNT],
+                   mus_names[m->theme % MUS_COUNT], snd_names[sound_table[k].sound], mus_names[sound_table[k].theme]);
+        }
+        return;
+    }
+}
+
+/* ActionResult.sound after an object type's step: pickups, fading monsters. */
+static void check_step_sound(unsigned type, const ActionResult *r)
+{
+    int pick = type == OBJ_RESOURCE || type == OBJ_CAMPFIRE || type == OBJ_FLOTSAM || type == OBJ_SHIPWRECK_SURVIVOR
+               || type == OBJ_TREASURE_CHEST || type == OBJ_SEA_CHEST || type == OBJ_BOTTLE;
+    if (pick && r->object_gone && r->sound != ASND_PICKUP) {
+        sound_bad++;
+        printf("    SOUND MISMATCH %s removed without the pickup sound (%s)\n", action_object_name(type), snd_names[r->sound % ASND_COUNT]);
+    } else if (type == OBJ_MONSTER && r->object_gone && r->sound != ASND_KILLFADE && r->sound != ASND_PICKUP) {
+        sound_bad++;
+        printf("    SOUND MISMATCH monster stack gone without the fade sound\n");
+    } else if (!r->object_gone && r->sound == ASND_PICKUP) {
+        sound_bad++;
+        printf("    SOUND MISMATCH pickup sound but the object stays\n");
+    } else if (pick || type == OBJ_MONSTER) {
+        sound_ok++;
+    }
+}
+
 static void print_rewards(const ActMessage *m)
 {
     int k;
@@ -113,7 +216,10 @@ static void print_msg(const char *what, const ActMessage *m)
             text[i] = '|';
     printf("    %s %u/%u%s \"%s\": %s", what, m->object, m->variant, m->style == AMS_STATUS ? " (status)" : "", m->title, text);
     print_rewards(m);
+    if (m->sound || m->theme)
+        printf(" {sound %s, theme %s}", snd_names[m->sound % ASND_COUNT], mus_names[m->theme % MUS_COUNT]);
     printf("\n");
+    check_sound(m);
 }
 
 static void print_result(const World *w, const ActionResult *r)
@@ -129,6 +235,8 @@ static void print_result(const World *w, const ActionResult *r)
         if (r->q.kind == AQ_RECRUIT)
             printf("      up to %lu %s at %ld gold\n", (unsigned long)r->q.max, monster_info(r->q.monster)->plural, (long)r->q.cost[RS_GOLD]);
     }
+    if (r->sound)
+        printf("    step sound %s\n", snd_names[r->sound % ASND_COUNT]);
     if (r->battle.active) {
         printf("    battle at %d:", (int)r->battle.tile);
         for (k = 0; k < ARMY_SLOTS; k++)
@@ -234,6 +342,7 @@ static void visit(World *w, int tile)
         return;
     }
     print_result(w, r);
+    check_step_sound(type, r);
     note_flags(w, r);
     for (step = 0; step < 6 && action_pending(r); step++) {
         if (r->battle.active) {
@@ -245,6 +354,7 @@ static void visit(World *w, int tile)
             action_answer(w, r, choice);
         }
         print_result(w, r);
+        check_step_sound(type, r);
         note_flags(w, r);
     }
     printf("    tile type %s -> %s, pass %03x -> %03x%s\n", action_object_name(type),
@@ -320,6 +430,9 @@ static int run(const char *path, uint32_t seed, int all)
         }
     }
     bad = check_pass(w);
+    printf("sounds: %d checks ok, %d mismatches\n", sound_ok, sound_bad);
+    bad += sound_bad;
+    sound_ok = sound_bad = 0;
     action_mines_owned(w, w->heroes[0].color, mines);
     printf("mines owned by colour %u:", w->heroes[0].color);
     for (i = 0; i < RS_COUNT; i++)

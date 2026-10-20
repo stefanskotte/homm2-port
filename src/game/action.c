@@ -7,6 +7,7 @@
 
 #include <string.h>
 
+#include "../common/mus.h"
 #include "acttext.h"
 #include "ground.h"
 #include "mapedit.h"
@@ -157,6 +158,14 @@ static ActMessage *msg(ActionResult *r, unsigned object, unsigned variant, const
     m->variant = (uint8_t)variant;
     scopy(m->title, sizeof m->title, title);
     scopy(m->text, sizeof m->text, text);
+    return m;
+}
+
+/* Sound and musical effect of a dialog (see the sound rule in action.h); returns m. */
+static ActMessage *snd(ActMessage *m, unsigned sound, unsigned theme)
+{
+    m->sound = (uint8_t)sound;
+    m->theme = (uint8_t)theme;
     return m;
 }
 
@@ -440,6 +449,13 @@ static void remove_object(World *w, ActionResult *r, int tile, unsigned type)
     r->object_gone = 1;
 }
 
+/* Game::PlayPickupSound + the object fades: r->sound plays after the messages. */
+static void remove_pickup(World *w, ActionResult *r, int tile, unsigned type)
+{
+    r->sound = ASND_PICKUP;
+    remove_object(w, r, tile, type);
+}
+
 /* ---- capture ---- */
 
 uint8_t action_owner(const World *w, int tile)
@@ -541,7 +557,7 @@ static void visit_pickup(World *w, ActionResult *r, unsigned type, int tile)
         }
         add_funds(w, r, f);
     }
-    remove_object(w, r, tile, type);
+    remove_pickup(w, r, tile, type);
 }
 
 /* ActionToObjectResource: windmill, water wheel, lean-to, magic garden. AV 0 resources, 1 empty. */
@@ -577,6 +593,10 @@ static void visit_object_resource(World *w, ActionResult *r, unsigned type, int 
     }
     m = msg(r, type, valid ? 0 : 1, action_object_name(type), text);
     if (valid) {
+        if (type == OBJ_MAGIC_GARDEN)
+            snd(m, ASND_TREASURE, MUS_TREEHOUSE); /* the theme if the music pack has it, else TREASURE */
+        else
+            snd(m, type == OBJ_LEAN_TO ? ASND_EXPERIENCE : ASND_TREASURE, MUS_UNUSED);
         reward_funds(m, f);
         add_funds(w, r, f);
     }
@@ -591,14 +611,14 @@ static void visit_skeleton(World *w, ActionResult *r, unsigned type, int tile)
     char text[ACT_TEXT] = "You come upon the remains of an unfortunate adventurer.";
     if (t && t->m0) {
         if (bag_full(hero_of(w, r))) {
-            ActMessage *m = msg(r, type, 1, action_object_name(type), "Treasure");
+            ActMessage *m = snd(msg(r, type, 1, action_object_name(type), "Treasure"), ASND_EXPERIENCE, MUS_UNUSED);
             reward(m, AR_RESOURCE, RS_GOLD, (int32_t)gold_instead_artifact(type), 0);
             add_gold(w, r, (int32_t)gold_instead_artifact(type));
         } else {
             ActMessage *m;
             sappend(text, sizeof text, "\nSearching through the tattered clothing, you find the %{artifact}.");
             subst(text, sizeof text, "%{artifact}", art_name(t->m0));
-            m = msg(r, type, 0, action_object_name(type), text);
+            m = snd(msg(r, type, 0, action_object_name(type), text), ASND_TREASURE, MUS_UNUSED);
             reward(m, AR_ARTIFACT, t->m0, 0, 0);
             pickup_artifact(w, r, t->m0);
         }
@@ -624,7 +644,7 @@ static void visit_wagon(World *w, ActionResult *r, unsigned type, int tile)
                 ActMessage *m;
                 sappend(text, sizeof text, "\nSearching inside, you find the %{artifact}.");
                 subst(text, sizeof text, "%{artifact}", art_name(t->m0));
-                m = msg(r, type, 0, action_object_name(type), text);
+                m = snd(msg(r, type, 0, action_object_name(type), text), ASND_TREASURE, MUS_UNUSED);
                 reward(m, AR_ARTIFACT, t->m0, 0, 0);
                 pickup_artifact(w, r, t->m0);
             }
@@ -634,7 +654,7 @@ static void visit_wagon(World *w, ActionResult *r, unsigned type, int tile)
             if (t->m1 >= 1 && t->m1 <= RS_COUNT)
                 f[t->m1 - 1] = t->m2;
             sappend(text, sizeof text, "\nInside, you find some of the wagon's cargo still intact.");
-            m = msg(r, type, 1, action_object_name(type), text);
+            m = snd(msg(r, type, 1, action_object_name(type), text), ASND_EXPERIENCE, MUS_UNUSED);
             reward_funds(m, f);
             add_funds(w, r, f);
         }
@@ -664,7 +684,7 @@ static void visit_flotsam(World *w, ActionResult *r, unsigned type, int tile)
     } else {
         msg(r, type, 1, action_object_name(type), "You search through the flotsam, but find nothing.");
     }
-    remove_object(w, r, tile, type);
+    remove_pickup(w, r, tile, type);
 }
 
 /* ActionToShrine. AV 0 learnt, 1 no wisdom, 2 known, 3 no book. */
@@ -704,7 +724,7 @@ static void visit_shrine(World *w, ActionResult *r, unsigned type, int tile)
         } else {
             add_spell(&h->st, sp);
             r->hero_changed = 1;
-            reward(msg(r, type, 0, head, body), AR_SPELL, sp, 0, 0);
+            reward(snd(msg(r, type, 0, head, body), ASND_TREASURE, MUS_UNUSED), AR_SPELL, sp, 0, 0);
         }
     } else {
         sappend(body, sizeof body, "\nUnfortunately, you have no Magic Book to record the spell with.");
@@ -737,7 +757,7 @@ static void visit_witchs_hut(World *w, ActionResult *r, unsigned type, int tile)
             sappend(text, sizeof text,
                     "An ancient and immortal witch living in a hut with bird's legs for stilts teaches you %{skill} for her own inscrutable purposes.");
             subst(text, sizeof text, "%{skill}", skill_names[sk]);
-            reward(msg(r, type, 0, action_object_name(type), text), AR_SECONDARY, sk, SKL_BASIC, 0);
+            reward(snd(msg(r, type, 0, action_object_name(type), text), ASND_NONE, MUS_EXPERIENCE), AR_SECONDARY, sk, SKL_BASIC, 0);
         }
     }
     visit_set(w, r->hero, tile, type, 1);
@@ -770,7 +790,7 @@ static void visit_luck(World *w, ActionResult *r, unsigned type, int tile)
         msg(r, type, 1, action_object_name(type), text);
     } else {
         visit_set(w, r->hero, tile, type, 0);
-        reward(msg(r, type, 0, action_object_name(type), text), AR_LUCK, 0, 1, 0);
+        reward(snd(msg(r, type, 0, action_object_name(type), text), ASND_GOODLUCK, MUS_UNUSED), AR_LUCK, 0, 1, 0);
         r->hero_changed = 1;
     }
 }
@@ -808,7 +828,7 @@ static void visit_morale(World *w, ActionResult *r, unsigned type, int tile)
     } else {
         ActMessage *m;
         visit_set(w, r->hero, tile, type, 0);
-        m = msg(r, type, 0, action_object_name(type), text);
+        m = snd(msg(r, type, 0, action_object_name(type), text), ASND_GOODMORALE, MUS_UNUSED);
         reward(m, AR_MORALE, 0, 1, 0);
         if (type == OBJ_TEMPLE)
             reward(m, AR_MORALE, 0, 1, 0);
@@ -852,7 +872,7 @@ static void visit_primary(World *w, ActionResult *r, unsigned type, int tile)
     } else {
         primary_up(&hero_of(w, r)->st, ps);
         r->hero_changed = 1;
-        reward(msg(r, type, 0, action_object_name(type), text), AR_PRIMARY, ps, 1, 0);
+        reward(snd(msg(r, type, 0, action_object_name(type), text), ASND_NONE, MUS_SKILL), AR_PRIMARY, ps, 1, 0);
         visit_set(w, r->hero, tile, type, 0);
     }
 }
@@ -865,8 +885,9 @@ static void visit_gazebo(World *w, ActionResult *r, unsigned type, int tile)
             "An old Knight appears on the steps of the gazebo. \"I am sorry, my liege, I have taught you all I can.\"");
         return;
     }
-    reward(msg(r, type, 0, action_object_name(type),
-               "An old Knight appears on the steps of the gazebo. \"My liege, I will teach you all that I know to aid you in your travels.\""),
+    reward(snd(msg(r, type, 0, action_object_name(type),
+                   "An old Knight appears on the steps of the gazebo. \"My liege, I will teach you all that I know to aid you in your travels.\""),
+               ASND_EXPERIENCE, MUS_EXPERIENCE),
            AR_EXPERIENCE, 0, 1000, 0);
     add_exp(w, r, 1000);
     visit_set(w, r->hero, tile, type, 0);
@@ -888,10 +909,10 @@ static void visit_survivor(World *w, ActionResult *r, unsigned type, int tile)
         scopy(text, sizeof text,
               "You've pulled a shipwreck survivor from certain death in an unforgiving ocean. Grateful, he rewards you for your act of kindness by giving you the %{art}.");
         subst(text, sizeof text, "%{art}", art_name(art));
-        reward(msg(r, type, 0, action_object_name(type), text), AR_ARTIFACT, art, 0, 0);
+        reward(snd(msg(r, type, 0, action_object_name(type), text), ASND_TREASURE, MUS_UNUSED), AR_ARTIFACT, art, 0, 0);
         pickup_artifact(w, r, art);
     }
-    remove_object(w, r, tile, type);
+    remove_pickup(w, r, tile, type);
 }
 
 /* The artifact found message (Artifact::getDiscoveryDescription or "You've found the artifact"). */
@@ -905,13 +926,13 @@ static void artifact_found(ActionResult *r, unsigned variant, unsigned art)
         scopy(text, sizeof text, "You've found the artifact: \n");
         sappend(text, sizeof text, art_name(art));
     }
-    reward(msg(r, OBJ_ARTIFACT, variant, action_object_name(OBJ_ARTIFACT), text), AR_ARTIFACT, art, 0, 0);
+    reward(snd(msg(r, OBJ_ARTIFACT, variant, action_object_name(OBJ_ARTIFACT), text), ASND_TREASURE, MUS_UNUSED), AR_ARTIFACT, art, 0, 0);
 }
 
 static void artifact_take(World *w, ActionResult *r, int tile, unsigned art)
 {
     if (pickup_artifact(w, r, art))
-        remove_object(w, r, tile, OBJ_ARTIFACT);
+        remove_pickup(w, r, tile, OBJ_ARTIFACT);
 }
 
 /* The guards of an artifact (Army(tile) for OBJ_ARTIFACT). */
@@ -974,7 +995,7 @@ static void visit_artifact(World *w, ActionResult *r, int tile)
         subst_u(text, sizeof text, "%{gold}", (uint32_t)f[RS_GOLD]);
         subst(text, sizeof text, "%{art}", art_name(art));
         sappend(text, sizeof text, "\nDo you wish to buy this artifact?");
-        reward(ask(r, AQ_YES_NO, P_ART_BUY, OBJ_ARTIFACT, 10, title, text), AR_ARTIFACT, art, 0, 0);
+        reward(snd(ask(r, AQ_YES_NO, P_ART_BUY, OBJ_ARTIFACT, 10, title, text), ASND_EXPERIENCE, MUS_UNUSED), AR_ARTIFACT, art, 0, 0);
         return;
     }
     if (cond == ACC_HAVE_WISDOM || cond == ACC_HAVE_LEADERSHIP) {
@@ -1035,7 +1056,7 @@ static void visit_chest(World *w, ActionResult *r, unsigned type, int tile)
             scopy(text, sizeof text, "After spending hours trying to fish the chest out of the sea, you open it and find %{gold} gold and the %{art}.");
             subst_u(text, sizeof text, "%{gold}", gold);
             subst(text, sizeof text, "%{art}", art_name(art));
-            m = msg(r, type, 3, hdr, text);
+            m = msg(r, type, 3, hdr, text); /* no sound on the sea chest */
             reward(m, AR_ARTIFACT, art, 0, 0);
             reward(m, AR_RESOURCE, RS_GOLD, (int32_t)gold, 0);
             add_gold(w, r, (int32_t)gold);
@@ -1048,7 +1069,7 @@ static void visit_chest(World *w, ActionResult *r, unsigned type, int tile)
             reward(msg(r, type, 4, hdr, text), AR_RESOURCE, RS_GOLD, (int32_t)gold, 0);
             add_gold(w, r, (int32_t)gold);
         }
-        remove_object(w, r, tile, type);
+        remove_pickup(w, r, tile, type);
         return;
     }
     if (gold > 0 || (art && full)) {
@@ -1068,10 +1089,10 @@ static void visit_chest(World *w, ActionResult *r, unsigned type, int tile)
     if (art) {
         scopy(text, sizeof text, "After scouring the area, you fall upon a hidden chest, containing the ancient artifact %{art}.");
         subst(text, sizeof text, "%{art}", art_name(art));
-        reward(msg(r, type, 0, hdr, text), AR_ARTIFACT, art, 0, 0);
+        reward(snd(msg(r, type, 0, hdr, text), ASND_TREASURE, MUS_UNUSED), AR_ARTIFACT, art, 0, 0);
         pickup_artifact(w, r, art);
     }
-    remove_object(w, r, tile, type);
+    remove_pickup(w, r, tile, type);
 }
 
 /* RecruitMonsterFromTile: the recruit dialog (or "ranks are full"). */
@@ -1112,7 +1133,7 @@ static void finish_recruit(World *w, ActionResult *r, unsigned mon, uint32_t n)
     if (!n || !army_can_join(&h->st.army, mon))
         return;
     if (r->pend_a && n == have) {
-        remove_object(w, r, r->tile, r->pend_type);
+        remove_pickup(w, r, r->tile, r->pend_type);
     } else if (t) {
         t->m0 = have - n;
     }
@@ -1129,8 +1150,9 @@ static void visit_genie(World *w, ActionResult *r, unsigned type, int tile)
     (void)tile;
     if (!t || !t->m0)
         return;
-    ask(r, AQ_YES_NO, P_GENIE, type, 0, action_object_name(type),
-        "You stumble upon a dented and tarnished lamp lodged deep in the earth. Do you wish to rub the lamp?");
+    snd(ask(r, AQ_YES_NO, P_GENIE, type, 0, action_object_name(type),
+            "You stumble upon a dented and tarnished lamp lodged deep in the earth. Do you wish to rub the lamp?"),
+        ASND_NONE, MUS_ARABIAN);
 }
 
 /* ActionToCaptureObject: mines, sawmill, alchemist lab, lighthouse. AV 0 captured. */
@@ -1186,7 +1208,7 @@ static void capture_object(World *w, ActionResult *r, unsigned type, int tile)
         m = msg(r, type, 0, head, text);
         reward(m, AR_RESOURCE, (unsigned)rs, n, 1);
     } else {
-        msg(r, type, 0, head, text);
+        snd(msg(r, type, 0, head, text), ASND_NONE, type == OBJ_LIGHTHOUSE ? MUS_XANADU : MUS_UNUSED);
     }
 }
 
@@ -1203,8 +1225,9 @@ static void visit_abandoned_mine(World *w, ActionResult *r, unsigned type, int t
 {
     (void)w;
     (void)tile;
-    ask(r, AQ_YES_NO, P_ABANDONED, type, 0, action_object_name(type),
-        "You come upon an abandoned gold mine. The mine appears to be haunted. Do you wish to enter?");
+    snd(ask(r, AQ_YES_NO, P_ABANDONED, type, 0, action_object_name(type),
+            "You come upon an abandoned gold mine. The mine appears to be haunted. Do you wish to enter?"),
+        ASND_NONE, MUS_WATCHTOWER);
 }
 
 /* Maps::restoreAbandonedMine(tile, GOLD): the sprites become a gold mine's, the types too. */
@@ -1286,7 +1309,8 @@ static void visit_dwelling_join(World *w, ActionResult *r, unsigned type, int ti
         char text[ACT_TEXT];
         scopy(text, sizeof text, "A group of %{monster} with a desire for greater glory wish to join you. Do you accept?");
         subst_lower(text, sizeof text, "%{monster}", plural(mon, t->m0));
-        ask(r, AQ_YES_NO, P_DWELL_JOIN, type, 0, action_object_name(type), text);
+        snd(ask(r, AQ_YES_NO, P_DWELL_JOIN, type, 0, action_object_name(type), text), ASND_EXPERIENCE,
+            type == OBJ_TREE_HOUSE ? MUS_TREEHOUSE : MUS_UNUSED);
     } else {
         msg(r, type, 1, action_object_name(type), "As you approach the dwelling, you notice that there is no one here.");
     }
@@ -1341,7 +1365,8 @@ static void visit_dwelling_recruit(World *w, ActionResult *r, unsigned type, int
     if (!t || !t->m0)
         msg(r, type, 1, action_object_name(type), empty);
     else
-        ask(r, AQ_YES_NO, P_DWELL_ASK, type, 0, action_object_name(type), full);
+        snd(ask(r, AQ_YES_NO, P_DWELL_ASK, type, 0, action_object_name(type), full), ASND_EXPERIENCE,
+            type == OBJ_TREE_CITY || type == OBJ_WAGON_CAMP ? MUS_TREEHOUSE : type == OBJ_DESERT_TENT ? MUS_ARABIAN : MUS_UNUSED);
     visit_set(w, r->hero, tile, type, 1);
 }
 
@@ -1375,11 +1400,11 @@ static void visit_dwelling_battle(World *w, ActionResult *r, unsigned type, int 
             visit_set(w, r->hero, tile, type, 1);
             return;
         }
-        ask(r, AQ_YES_NO, P_DWELL_ASK, type, 1, action_object_name(type), battle_dwelling_text(type, 1));
+        snd(ask(r, AQ_YES_NO, P_DWELL_ASK, type, 1, action_object_name(type), battle_dwelling_text(type, 1)), ASND_NONE, MUS_DUNGEON);
         visit_set(w, r->hero, tile, type, 1);
         return;
     }
-    ask(r, AQ_YES_NO, P_DWELL_FIGHT, type, 2, action_object_name(type), battle_dwelling_text(type, 2));
+    snd(ask(r, AQ_YES_NO, P_DWELL_FIGHT, type, 2, action_object_name(type), battle_dwelling_text(type, 2)), ASND_NONE, MUS_DUNGEON);
 }
 
 static void dwelling_guards(unsigned type, Army *a) /* Army(tile) */
@@ -1418,7 +1443,7 @@ static void visit_grave(World *w, ActionResult *r, unsigned type, int tile)
     default:
         return;
     }
-    ask(r, AQ_YES_NO, P_GRAVE, type, 0, action_object_name(type), ask_text);
+    snd(ask(r, AQ_YES_NO, P_GRAVE, type, 0, action_object_name(type), ask_text), ASND_NONE, MUS_WATCHTOWER);
 }
 
 static void grave_guards(const World *w, unsigned type, int tile, const TileMeta *t, Army *a)
@@ -1442,8 +1467,9 @@ static void visit_pyramid(World *w, ActionResult *r, unsigned type, int tile)
 {
     (void)w;
     (void)tile;
-    ask(r, AQ_YES_NO, P_PYRAMID, type, 0, action_object_name(type),
-        "You come upon the pyramid of a great and ancient king.\nYou are tempted to search it for treasure, but all the old stories warn of fearful curses and undead guardians.\nWill you search?");
+    snd(ask(r, AQ_YES_NO, P_PYRAMID, type, 0, action_object_name(type),
+            "You come upon the pyramid of a great and ancient king.\nYou are tempted to search it for treasure, but all the old stories warn of fearful curses and undead guardians.\nWill you search?"),
+        ASND_NONE, MUS_DUNGEON);
 }
 
 /* ActionToMagicWell. AV 0 restored, 1 at maximum, 2 second drink. */
@@ -1454,11 +1480,12 @@ static void visit_magic_well(World *w, ActionResult *r, unsigned type, int tile)
     if (h->st.spell_points >= max) {
         msg(r, type, 1, action_object_name(type), "A drink at the well is supposed to restore your spell points, but you are already at maximum.");
     } else if (visit_type(w, r->hero, type, 0)) {
-        msg(r, type, 2, action_object_name(type), "A second drink at the well in one day will not help you.");
+        snd(msg(r, type, 2, action_object_name(type), "A second drink at the well in one day will not help you."), ASND_NONE, MUS_WATERSPRING);
     } else {
         h->st.spell_points = (uint16_t)max;
         r->hero_changed = 1;
-        msg(r, type, 0, action_object_name(type), "A drink from the well has restored your spell points to maximum.");
+        snd(msg(r, type, 0, action_object_name(type), "A drink from the well has restored your spell points to maximum."), ASND_NONE,
+            MUS_WATERSPRING);
         visit_set(w, r->hero, tile, type, 0);
     }
 }
@@ -1472,13 +1499,15 @@ static void visit_artesian(World *w, ActionResult *r, unsigned type, int tile)
     } else {
         unsigned max = herostats_max_spell_points(&h->st);
         if (h->st.spell_points >= max * 2) {
-            msg(r, type, 1, action_object_name(type),
-                "A drink at the spring is supposed to give you twice your normal spell points, but you are already at that level.");
+            snd(msg(r, type, 1, action_object_name(type),
+                    "A drink at the spring is supposed to give you twice your normal spell points, but you are already at that level."),
+                ASND_NONE, MUS_WATERSPRING);
         } else {
             h->st.spell_points = (uint16_t)(max * 2);
             r->hero_changed = 1;
-            msg(r, type, 0, action_object_name(type),
-                "A drink from the spring fills your blood with magic! You have twice your normal spell points in reserve.");
+            snd(msg(r, type, 0, action_object_name(type),
+                    "A drink from the spring fills your blood with magic! You have twice your normal spell points in reserve."),
+                ASND_NONE, MUS_WATERSPRING);
         }
     }
     visit_set(w, r->hero, tile, type, 1);
@@ -1494,8 +1523,9 @@ static void visit_xanadu(World *w, ActionResult *r, unsigned type, int tile)
         msg(r, type, 1, action_object_name(type),
             "Recognizing you, the butler refuses to admit you. \"The master,\" he says, \"will not see the same student twice.\"");
     } else if (worthy) {
-        ActMessage *m = msg(r, type, 0, action_object_name(type),
-                            "The butler admits you to see the master of the house. He trains you in the four skills a hero should know.");
+        ActMessage *m = snd(msg(r, type, 0, action_object_name(type),
+                                "The butler admits you to see the master of the house. He trains you in the four skills a hero should know."),
+                            ASND_NONE, MUS_XANADU);
         reward(m, AR_PRIMARY, PS_ATTACK, 1, 0);
         reward(m, AR_PRIMARY, PS_DEFENSE, 1, 0);
         reward(m, AR_PRIMARY, PS_POWER, 1, 0);
@@ -1558,7 +1588,7 @@ static void visit_upgrade(World *w, ActionResult *r, unsigned type, const char *
         scopy(text, sizeof text, msg1);
         subst(text, sizeof text, "%{monsters}", names);
         subst(text, sizeof text, "%{monsters2}", upgraded);
-        m = msg(r, type, 0, action_object_name(type), text);
+        m = snd(msg(r, type, 0, action_object_name(type), text), ASND_NONE, type == OBJ_HILL_FORT ? MUS_HILLFORT : MUS_UNUSED);
         for (i = 0; i < nd; i++)
             reward(m, AR_MONSTER, monster_info((unsigned)done[i])->upgrade, 0, 0);
         r->hero_changed = 1;
@@ -1591,6 +1621,8 @@ static void visit_stables(World *w, ActionResult *r, unsigned type, int tile)
         visit_upgrade(w, r, type, body);
     else
         msg(r, type, 1, action_object_name(type), body);
+    if (!visited && r->nmsg)
+        r->msg[0].sound = ASND_EXPERIENCE; /* played before the dialog */
 }
 
 /* ActionToTreeKnowledge. AV 0 free (question), 1 for a price (question), 2 can't pay, 3 visited. */
@@ -1612,19 +1644,21 @@ static void visit_tree(World *w, ActionResult *r, unsigned type, int tile)
         f[rs] = (int32_t)t->m1;
     r->pend_b = exp;
     if (rs < 0 || !t->m1) {
-        reward(ask(r, AQ_YES_NO, P_TREE, type, 0, action_object_name(type),
-                   "Upon your approach, the tree opens its eyes in delight. \"Ahh, an adventurer! Allow me to teach you a little of what I have learned over the ages.\""),
+        reward(snd(ask(r, AQ_YES_NO, P_TREE, type, 0, action_object_name(type),
+                       "Upon your approach, the tree opens its eyes in delight. \"Ahh, an adventurer! Allow me to teach you a little of what I have learned over the ages.\""),
+                   ASND_NONE, MUS_EXPERIENCE),
                AR_EXPERIENCE, 0, (int32_t)exp, 0);
     } else if (kingdom_can_pay(kingdom_of(w, h), f)) {
         scopy(text, sizeof text, "Upon your approach, the tree opens its eyes in delight.\n\"Ahh, an adventurer! I will be happy to teach you a little of what I have learned over the ages for a mere %{count} %{res}.\"\n(Just bury it around my roots.)");
         subst(text, sizeof text, "%{res}", res_names[rs]);
         subst_u(text, sizeof text, "%{count}", t->m1);
-        reward(ask(r, AQ_YES_NO, P_TREE, type, 1, action_object_name(type), text), AR_EXPERIENCE, 0, (int32_t)exp, 0);
+        reward(snd(ask(r, AQ_YES_NO, P_TREE, type, 1, action_object_name(type), text), ASND_NONE, MUS_EXPERIENCE), AR_EXPERIENCE, 0,
+               (int32_t)exp, 0);
     } else {
         scopy(text, sizeof text, "Tears brim in the eyes of the tree.\n\"I need %{count} %{res}.\"\nit whispers. (sniff) \"Well, come back when you can pay me.\"");
         subst(text, sizeof text, "%{res}", res_names[rs]);
         subst_u(text, sizeof text, "%{count}", t->m1);
-        msg(r, type, 2, action_object_name(type), text);
+        snd(msg(r, type, 2, action_object_name(type), text), ASND_NONE, MUS_EXPERIENCE);
     }
     visit_set(w, r->hero, tile, type, 1);
 }
@@ -1637,8 +1671,9 @@ static void visit_arena(World *w, ActionResult *r, unsigned type, int tile)
         return;
     }
     visit_set(w, r->hero, tile, type, 0);
-    ask(r, AQ_SKILL, P_ARENA, type, 0, "Arena",
-        "You enter the arena and face a pack of vicious lions. You handily defeat them, to the wild cheers of the crowd. Impressed by your skill, the aged trainer of gladiators agrees to train you in a skill of your choice.");
+    snd(ask(r, AQ_SKILL, P_ARENA, type, 0, "Arena",
+            "You enter the arena and face a pack of vicious lions. You handily defeat them, to the wild cheers of the crowd. Impressed by your skill, the aged trainer of gladiators agrees to train you in a skill of your choice."),
+        ASND_EXPERIENCE, MUS_UNUSED);
 }
 
 /* ActionToObelisk. AV 0 new piece, 1 visited. */
@@ -1647,8 +1682,9 @@ static void visit_obelisk(World *w, ActionResult *r, unsigned type, int tile)
     if (!visit_is(w, r->hero, tile, type, 1)) {
         visit_set(w, r->hero, tile, type, 1);
         /* TODO: kingdom.PuzzleMaps().Update(visited obelisks, obelisks on the map) */
-        msg(r, type, 0, action_object_name(type),
-            "You come upon an obelisk made from a type of stone you have never seen before. Staring at it intensely, the smooth surface suddenly changes to an inscription. The inscription is a piece of a lost ancient map. Quickly you copy down the piece and the inscription vanishes as abruptly as it appeared.");
+        snd(msg(r, type, 0, action_object_name(type),
+                "You come upon an obelisk made from a type of stone you have never seen before. Staring at it intensely, the smooth surface suddenly changes to an inscription. The inscription is a piece of a lost ancient map. Quickly you copy down the piece and the inscription vanishes as abruptly as it appeared."),
+            ASND_EXPERIENCE, MUS_UNUSED);
         r->event = AE_PUZZLE;
     } else {
         msg(r, type, 1, action_object_name(type), "You have already been to this obelisk.");
@@ -1659,6 +1695,7 @@ static void visit_obelisk(World *w, ActionResult *r, unsigned type, int tile)
 
 static void destroy_monster(World *w, ActionResult *r, int tile)
 {
+    r->sound = ASND_KILLFADE; /* joined, fled or defeated */
     remove_object(w, r, tile, OBJ_MONSTER);
 }
 
@@ -1684,7 +1721,7 @@ static void visit_monster(World *w, ActionResult *r, int tile)
     char text[ACT_TEXT];
 
     if (!monster_is_valid(mon) || !count) {
-        destroy_monster(w, r, tile); /* an empty stack */
+        remove_object(w, r, tile, OBJ_MONSTER); /* an empty stack */
         return;
     }
     army_clear(&single);
@@ -1807,6 +1844,7 @@ static void clear_output(ActionResult *r)
     memset(r->res_delta, 0, sizeof r->res_delta);
     r->hero_changed = 0;
     r->object_gone = 0;
+    r->sound = ASND_NONE;
 }
 
 int action_visit(World *w, int hero, int tile, ActionResult *r)
@@ -1864,7 +1902,8 @@ int action_visit(World *w, int hero, int tile, ActionResult *r)
     case OBJ_DERELICT_SHIP: visit_grave(w, r, type, tile); break;
     case OBJ_GAZEBO: visit_gazebo(w, r, type, tile); break;
     case OBJ_OBSERVATION_TOWER:
-        msg(r, type, 0, action_object_name(type), "From the observation tower, you are able to see distant lands.");
+        snd(msg(r, type, 0, action_object_name(type), "From the observation tower, you are able to see distant lands."), ASND_NONE,
+            MUS_WATCHTOWER);
         r->event = AE_CLEAR_FOG;
         r->event_arg = tile;
         break;
@@ -1901,8 +1940,9 @@ int action_visit(World *w, int hero, int tile, ActionResult *r)
     case OBJ_OBELISK: visit_obelisk(w, r, type, tile); break;
     case OBJ_TREE_OF_KNOWLEDGE: visit_tree(w, r, type, tile); break;
     case OBJ_ORACLE:
-        msg(r, type, 0, action_object_name(type),
-            "Nestled among the trees sits a blind seer. After you explain the intent of your journey, the seer activates his crystal ball, allowing you to see the strengths and weaknesses of your opponents.");
+        snd(msg(r, type, 0, action_object_name(type),
+                "Nestled among the trees sits a blind seer. After you explain the intent of your journey, the seer activates his crystal ball, allowing you to see the strengths and weaknesses of your opponents."),
+            ASND_NONE, MUS_WATERSPRING);
         r->event = AE_THIEVES_GUILD;
         break;
     case OBJ_STABLES: visit_stables(w, r, type, tile); break;
@@ -1935,7 +1975,7 @@ int action_answer(World *w, ActionResult *r, int choice)
             add_gold(w, r, (int32_t)r->pend_a);
         else
             add_exp(w, r, r->pend_b);
-        remove_object(w, r, tile, type);
+        remove_pickup(w, r, tile, type);
         break;
     case P_ART_BUY: {
         int32_t f[RS_COUNT];
@@ -2048,7 +2088,8 @@ int action_answer(World *w, ActionResult *r, int choice)
             };
             visit_set(w, r->hero, tile, type, 0);
             visit_set(w, r->hero, tile, type, 1);
-            reward(msg(r, type, 1, title, nothing[type == OBJ_GRAVEYARD ? 0 : type == OBJ_SHIPWRECK ? 1 : 2]), AR_MORALE, 0, -1, 0);
+            reward(snd(msg(r, type, 1, title, nothing[type == OBJ_GRAVEYARD ? 0 : type == OBJ_SHIPWRECK ? 1 : 2]), ASND_BADMORALE, MUS_UNUSED),
+                   AR_MORALE, 0, -1, 0);
         }
         break;
     case P_PYRAMID:
@@ -2061,8 +2102,9 @@ int action_answer(World *w, ActionResult *r, int choice)
             army_set(&a, m, c);
             start_battle(r, P_PYRAMID_BATTLE, &a, tile);
         } else {
-            ActMessage *mm = msg(r, type, 4, title,
-                                 "You come upon the pyramid of a great and ancient king.\nRoutine exploration reveals that the pyramid is completely empty.");
+            ActMessage *mm = snd(msg(r, type, 4, title,
+                                     "You come upon the pyramid of a great and ancient king.\nRoutine exploration reveals that the pyramid is completely empty."),
+                                 ASND_BADLUCK, MUS_UNUSED);
             reward(mm, AR_LUCK, 0, -1, 0);
             reward(mm, AR_LUCK, 0, -1, 0);
             visit_set(w, r->hero, tile, type, 0);
@@ -2105,6 +2147,8 @@ int action_battle_done(World *w, ActionResult *r, int won, const Army *left)
     r->pend = P_NONE;
     visit_after_battle(w, r->hero); /* Heroes::ActionAfterBattle */
     r->hero_changed = 1;
+    if (!won || other >= 0)
+        r->sound = ASND_KILLFADE; /* BattleLose: the attacker lost, or the defending hero did (fades) */
     switch (pend) {
     case P_MON_BATTLE:
         if (won) {
@@ -2125,7 +2169,7 @@ int action_battle_done(World *w, ActionResult *r, int won, const Army *left)
             unsigned art = t->m0;
             scopy(text, sizeof text, "Victorious, you take your prize, the %{art}.");
             subst(text, sizeof text, "%{art}", art_name(art));
-            reward(msg(r, OBJ_ARTIFACT, 8, action_object_name(OBJ_ARTIFACT), text), AR_ARTIFACT, art, 0, 0);
+            reward(snd(msg(r, OBJ_ARTIFACT, 8, action_object_name(OBJ_ARTIFACT), text), ASND_TREASURE, MUS_UNUSED), AR_ARTIFACT, art, 0, 0);
             artifact_take(w, r, tile, art);
         }
         break;

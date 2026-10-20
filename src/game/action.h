@@ -15,6 +15,21 @@
  * resource change in this step), changed[] (map tiles whose parts changed: redraw them; World.pass/types are
  * already updated) and `event` for screens the caller opens (castle, hero meeting...).
  *
+ * Sounds: heroes_action.cpp plays sound effects (M82::...) and "musical effects" (a CD track
+ * played once at the sound volume, MusicalEffectPlayer) around its dialogs. They come back as
+ * data, so this code does not depend on the audio code:
+ *  - ActMessage.sound (ASND_*) / .theme (a MUS_* track id of common/mus.h, 0 = MUS_UNUSED =
+ *    none) belong to the dialog that message (or the question's r->q.msg) is: the caller starts
+ *    them when it opens the dialog. A theme plays until the dialog is closed, then the map
+ *    music resumes (MusicalEffectPlayer's scope; fheroes2 never spans two dialogs with one). If
+ *    both are set, the theme is preferred and the sound is the fallback when the music pack
+ *    has no such track (fheroes2 canBePlayed() else PlaySound), e.g. Magic Garden / Tree House.
+ *  - ActionResult.sound plays once at the end of the step, after its messages are closed: the
+ *    pickup sound of an object that fades from the map (Game::PlayPickupSound, ASND_PICKUP),
+ *    the fade of a monster stack that joined / fled / lost, of a hero that lost a battle
+ *    (ASND_KILLFADE). One per step; the step's later messages (action_answer) start afresh.
+ * The sounds are only set on the paths where fheroes2 plays them (a reward really given...).
+ *
  * Object state the MP2 file does not hold lives in tilestate.h (call tilestate_init after
  * world_load). Random numbers come from w->seed. */
 #ifndef H2_ACTION_H
@@ -51,6 +66,21 @@ typedef struct {
     int32_t value;
 } ActReward;
 
+/* Sound effects (fheroes2 M82::...; see the Sounds note above). */
+enum {
+    ASND_NONE,
+    ASND_PICKUP,     /* PICKUP01..07: the display picks one at random (not from the game's seed) */
+    ASND_TREASURE,   /* M82::TREASURE: an artifact or spell was found */
+    ASND_EXPERIENCE, /* M82::EXPERNCE: resources, a dwelling's offer, a visit that trains... */
+    ASND_GOODLUCK,   /* M82::GOODLUCK */
+    ASND_BADLUCK,    /* M82::BADLUCK */
+    ASND_GOODMORALE, /* M82::GOODMRLE */
+    ASND_BADMORALE,  /* M82::BADMRLE */
+    ASND_KILLFADE,   /* M82::KILLFADE: a monster stack or hero fades away */
+    ASND_TELEPORT,   /* M82::RSBRYFZL: stone liths / whirlpool with nowhere to go (not produced yet) */
+    ASND_COUNT
+};
+
 /* Message styles. */
 enum {
     AMS_DIALOG, /* a standard message box (fheroes2 showStandardTextMessage / showMessage) */
@@ -61,6 +91,8 @@ typedef struct {
     uint16_t object;  /* object type the message is about (MP2 type; 0 if none) */
     uint8_t variant;  /* which of that object's messages (see the AV_* comments in action.c) */
     uint8_t style;    /* AMS_* */
+    uint8_t sound;    /* ASND_* played when the dialog opens (fallback of theme if both) */
+    uint8_t theme;    /* MUS_* musical effect for the dialog's duration, 0 = none */
     char title[48];   /* the dialog header, usually MP2::StringObject; may be empty */
     char text[ACT_TEXT];
     uint8_t nrewards;
@@ -119,6 +151,7 @@ typedef struct {
     int32_t changed[ACT_CHANGED]; /* map tiles to redraw */
     uint8_t hero_changed;   /* the hero's stats, army, artifacts or move points changed */
     uint8_t object_gone;    /* the object was removed from the map */
+    uint8_t sound;          /* ASND_* to play once after this step's messages (see Sounds) */
     /* Private: where the visit continues. */
     uint8_t pend;
     uint16_t pend_type;
