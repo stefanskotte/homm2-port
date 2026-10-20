@@ -6,8 +6,10 @@
  * The first two are "H2PN", u16 width (704), u16 height, then 8 planes of width/8 x height bytes,
  * non-interleaved. The picture starts at x 64: the display fetches one 64-pixel block
  * ahead of the screen's left edge so the map above can scroll smoothly.
- * The radar shows the whole map; hero, resource and date texts are placeholders until the
- * game logic exists. A .ppm preview of each is written next to it.
+ * The radar shows the whole map. The hero, resource and date texts are not in the .bin
+ * files: the engine draws them into the fields of layout.h (UI_PANEL_FIELDS,
+ * UI_MINI_FIELDS) with font.bin (font.h), which ui_build also writes. The .ppm preview
+ * written next to each shows sample texts drawn from that bank as the engine draws them.
  *
  * sprpanel.bin: "H2SR", u16 x (screen x of the image's left edge), u16 width, u16 height,
  * u16 band count, per band {u16 first screen line, 15 x RGB8 for colours 1..15}, then

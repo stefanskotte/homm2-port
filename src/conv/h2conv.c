@@ -20,6 +20,7 @@
  *                animation ticks every 250 ms, as in the original.
  *   ref-orig.ppm / ref-quant.ppm   host reference renders of the whole map
  *   panel.bin / mini.bin   the interface panels (see ui.h), with .ppm previews
+ *   font.bin     the game fonts for the engine's text drawing (see font.h)
  * All multi-byte values in the .bin files are big-endian. */
 #include <stdio.h>
 #include <stdlib.h>

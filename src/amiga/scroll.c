@@ -41,6 +41,8 @@
 #include "blit.h"
 #include "display.h"
 #include "heroview.h"
+#include "panelinfo.h"
+#include "text.h"
 #include "mapcomp.h"
 #include "pointer.h"
 #include "ring.h"
@@ -693,6 +695,49 @@ static void walk(int i)
     update_hero(i);
 }
 
+/* ---------------------------------------------------------------- turns */
+
+static UWORD day = 1;            /* day of the game, from 1 */
+static LONG funds[RES_COUNT];    /* TODO: the kingdom module */
+static const char *race_names[6] = { "Knight", "Barbarian", "Sorceress", "Warlock", "Wizard", "Necromancer" };
+
+static void update_panel(void)
+{
+    PanelInfo pi;
+    char info[32];
+    int r;
+    memset(&pi, 0, sizeof pi);
+    if (sel >= 0) {
+        const Hero *h = &world.heroes[sel];
+        pi.hero_name = h->name[0] ? h->name : "Hero";
+        strcpy(info, h->race < 6 ? race_names[h->race] : "Hero");
+        strcat(info, ", level 1");
+        pi.hero_info = info;
+        pi.move = (UWORD)h->move_points;
+        pi.move_max = 1500;
+    }
+    pi.month = (UWORD)((day - 1) / 28 + 1);
+    pi.week = (UWORD)((day - 1) / 7 % 4 + 1);
+    pi.day = (UWORD)((day - 1) % 7 + 1);
+    for (r = 0; r < RES_COUNT; r++)
+        pi.res[r] = funds[r];
+    panelinfo_draw(&pi);
+}
+
+/* End of the turn: the next day, the heroes rested (fheroes2 Heroes::ActionNewDay). */
+static void end_turn(void)
+{
+    int i;
+    day++;
+    for (i = 0; i < world.nheroes; i++) {
+        world.heroes[i].move_points = 1500; /* TODO: herostats_max_move_points */
+        world.heroes[i].moving = 0;
+    }
+    path_reset(&pf);
+    if (sel >= 0)
+        set_marks(sel);
+}
+
 /* Keep the view on the walking hero. */
 static void follow_hero(LONG *vx, LONG *vy, int mode)
 {
@@ -790,6 +835,11 @@ static void hero_test(LONG vx, LONG vy, int mode)
             frame(vx, vy, mode);
         display_wait_frame();
         shot("red");
+        end_turn();
+        for (f = 0; f < 4; f++)
+            frame(vx, vy, mode);
+        display_wait_frame();
+        shot("nextday");
     }
 }
 
@@ -900,6 +950,7 @@ static void frame(LONG vx, LONG vy, int mode)
         int i;
         for (i = 0; i < world.nheroes; i++)
             walk(i);
+        update_panel();
     }
     if (!still && ++frame_no % ANIM_FRAMES == 0) /* frames run, not frames passed: deterministic */
         animate(vx, vy, mode);
@@ -961,6 +1012,12 @@ int main(void)
     if (!load_panel((const char *)args[0], "panel.bin", &panel) || !load_panel((const char *)args[0], "mini.bin", &mini))
         goto out;
     draw_radar(&panel);
+    if (!text_load((const char *)args[0]) || !panelinfo_init(panel.plane, RING_W, mini.plane, RING_W))
+        goto out;
+    {
+        static const LONG start[RES_COUNT] = { 20, 5, 20, 5, 5, 5, 7500 }; /* fheroes2 normal difficulty */
+        CopyMem((APTR)start, funds, sizeof funds);
+    }
     if (sprite_layout && !sprpanel_load((const char *)args[0]))
         goto out;
     have_pointer = !sprite_layout && pointer_load((const char *)args[0], pal);
@@ -1087,6 +1144,10 @@ int main(void)
                     BOOL up = (code & IECODE_UP_PREFIX) != 0;
                     switch (code & 0x7F) {
                     case 0x45: done = TRUE; break;
+                    case 0x12: /* E: end the turn */
+                        if (!up)
+                            end_turn();
+                        break;
                     case 0x4C: ky = up ? 0 : -1; break;
                     case 0x4D: ky = up ? 0 : 1; break;
                     case 0x4F: kx = up ? 0 : -1; break;
@@ -1126,6 +1187,8 @@ out:
     if (mini.plane[0])
         FreeMem(mini.plane[0], mini.size);
     comp_free();
+    panelinfo_free();
+    text_free();
     path_free(&pf);
     FreeVec(marks);
     world_free(&world);

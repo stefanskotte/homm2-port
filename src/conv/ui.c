@@ -3,11 +3,12 @@
 #include <string.h>
 
 #include "../common/layout.h"
+#include "font.h"
 #include "icn.h"
 #include "io.h"
 
-#define PANEL_X 64   /* picture offset in the 704-pixel-wide planes */
-#define PANEL_W 704
+#define PANEL_X UI_PANEL_PLANE_X /* picture offset in the 704-pixel-wide planes */
+#define PANEL_W (UI_PANEL_PLANE_BPR * 8)
 
 typedef struct {
     int w, h;
@@ -168,7 +169,23 @@ static int nearest(const uint8_t *rgb)
     return best;
 }
 
-static void save_panel(const Img *im, const char *name, const char *preview, const char *(*outpath)(const char *))
+/* Sample texts for the previews, per field of layout.h (the engine draws the real ones). */
+static const char *const panel_sample[UI_NUM_PANEL_FIELDS] = {
+    "2", "1", "7500", "20", "5", "20", "5", "5", "5", "Month: 1 Week: 1", "Day: 1",
+    "Lord Kilburn", "Knight, level 1", "Move 1500", "Mana 10/10", "Army: 5 units",
+};
+static const char *const mini_sample[UI_NUM_MINI_FIELDS] = {
+    "Lord Kilburn", "Move 1500  Mana 10/10", "Gold 7500", "Wood 20  Ore 20", "Month 1, Week 1", "Day 1",
+};
+#define UI_FIELD_ROW(id, x, y, w, h, font, colour, align) { x, y, w, h, font, colour, align },
+static const int panel_fields[][7] = { UI_PANEL_FIELDS(UI_FIELD_ROW) };
+static const int mini_fields[][7] = { UI_MINI_FIELDS(UI_FIELD_ROW) };
+
+/* name: the panel without its dynamic texts (8 planes, see ui.h); preview: a .ppm of it with
+ * the sample texts drawn from the font bank, as the engine draws them. */
+static void save_panel(const Img *im, const char *name, const char *preview, const uint8_t *font,
+                       const int (*fields)[7], const char *const *sample, int nfields,
+                       const char *(*outpath)(const char *))
 {
     OutBuf o;
     int p, x, y, bpr = PANEL_W / 8;
@@ -192,6 +209,10 @@ static void save_panel(const Img *im, const char *name, const char *preview, con
             }
     ob_save(&o, outpath(name));
     ob_free(&o);
+    for (x = 0; x < nfields; x++) {
+        const int *fl = fields[x];
+        font_field(font, idx + PANEL_X, PANEL_W, fl[0], fl[1], fl[2], fl[3], sample[x], fl[4], fl[5], fl[6]);
+    }
     f = fopen(outpath(preview), "wb");
     if (f) {
         fprintf(f, "P6\n%d %d\n255\n", im->w, im->h);
@@ -381,11 +402,14 @@ void ui_build(Agg *const *aggs, int naggs, const Quant *q, const uint8_t *fb, co
     static const int mini_buttons[] = { 0, 2, 4, 6, 8, 14 }; /* next hero, move, kingdom, spell, end turn, system */
     Img bord, ston, panel, mini;
     int i, x;
+    uint8_t *font;
+    size_t font_len;
 
     g_aggs = aggs;
     g_naggs = naggs;
     g_q = q;
     g_reserved = sprite_panel ? UI_SPRITE_COLOURS : UI_RESERVED_COLOURS;
+    font = font_build(aggs, naggs, q, g_reserved, outpath, &font_len);
     bord = img_new(640, 480);
     put(&bord, "ADVBORD.ICN", 0, 0, 0);
     ston = img_new(144, 72);
@@ -404,27 +428,13 @@ void ui_build(Agg *const *aggs, int naggs, const Quant *q, const uint8_t *fb, co
         put(&panel, "ADVBTNS.ICN", i * 2, 336 + (i % 4) * 36, 16 + (i / 4) * 36);
     put(&panel, "STONBACK.ICN", 0, 336, 88);
     put(&panel, "SUNMOON.ICN", 0, 336, 89);
-    ctext(&panel, "Month: 1 Week: 1", 408, 120);
-    ctext(&panel, "Day: 1", 408, 138);
     copy(&panel, &bord, 464, 16, 16, 144, 480, 16);
     put(&panel, "STONBACK.ICN", 0, 496, 16);
     put(&panel, "RESSMALL.ICN", 0, 497, 16);
-    ctext(&panel, "2", 522, 46);
-    ctext(&panel, "1", 574, 46);
-    ctext(&panel, "7500", 618, 46);
-    ctext(&panel, "20", 511, 76);
-    ctext(&panel, "5", 533, 76);
-    ctext(&panel, "20", 556, 76);
-    ctext(&panel, "5", 580, 76);
-    ctext(&panel, "5", 604, 76);
-    ctext(&panel, "5", 626, 76);
     put(&panel, "STONBACK.ICN", 0, 496, 88);
-    ctext(&panel, "Lord Kilburn", 568, 94);
-    ctext(&panel, "Knight, level 1", 568, 110);
-    ctext(&panel, "Move 1500   Mana 10", 568, 126);
-    ctext(&panel, "Army: 5 units", 568, 142);
+    /* The dynamic texts (layout.h UI_PANEL_FIELDS) are left to the engine. */
     put(&panel, "SCROLL.ICN", 2, UI_TOGGLE_X, UI_TOGGLE_PANEL_Y); /* down: to the mini strip */
-    save_panel(&panel, "panel.bin", "panel.ppm", outpath);
+    save_panel(&panel, "panel.bin", "panel.ppm", font, panel_fields, panel_sample, UI_NUM_PANEL_FIELDS, outpath);
 
     /* Mini panel: the six most used buttons, the selected hero, gold and the date. */
     mini = img_new(640, 28);
@@ -434,15 +444,10 @@ void ui_build(Agg *const *aggs, int naggs, const Quant *q, const uint8_t *fb, co
     for (i = 0; i < 6; i++)
         put_scaled(&mini, "ADVBTNS.ICN", mini_buttons[i], UI_TOGGLE_X - 4 - 6 * 26 + i * 26, 3, 25, 25);
     put(&mini, "SCROLL.ICN", 0, UI_TOGGLE_X, UI_TOGGLE_MINI_Y); /* up: back to the full panel */
-    text(&mini, "Lord Kilburn", 8, 7, 1);
-    text(&mini, "Move 1500  Mana 10", 8, 17, 1);
-    text(&mini, "Gold 7500", 150, 7, 1);
-    text(&mini, "Wood 20  Ore 20", 150, 17, 1);
-    text(&mini, "Month 1, Week 1", 290, 7, 1);
-    text(&mini, "Day 1", 290, 17, 1);
-    save_panel(&mini, "mini.bin", "mini.ppm", outpath);
+    /* Texts: UI_MINI_FIELDS, drawn by the engine. */
+    save_panel(&mini, "mini.bin", "mini.ppm", font, mini_fields, mini_sample, UI_NUM_MINI_FIELDS, outpath);
     pointer_build(outpath);
-    printf("  panel.bin, mini.bin, pointer.bin: interface panels and the mouse pointer\n");
+    printf("  panel.bin, mini.bin, pointer.bin, font.bin: interface panels, the mouse pointer, the fonts\n");
     if (sprite_panel) {
         sprite_panel_build(&bord, fb, sh, fw, fh, outpath);
         printf("  sprpanel.bin: the right-hand panel as sprites\n");
@@ -452,4 +457,5 @@ void ui_build(Agg *const *aggs, int naggs, const Quant *q, const uint8_t *fb, co
     free(ston.rgb);
     free(panel.rgb);
     free(mini.rgb);
+    free(font);
 }
