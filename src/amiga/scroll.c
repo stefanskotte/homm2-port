@@ -474,7 +474,15 @@ static void set_marks(int i)
         }
     if (h && h->path.dest >= 0) {
         LONG x = h->x, y = h->y;
-        int s;
+        ULONG mp = h->move_points;
+        int s, green = 0;
+        /* fheroes2 Route::Path::GetAllowedSteps: the steps this turn's points pay for. */
+        for (s = h->path.done; s < h->path.len && mp > 0; s++) {
+            if (mp >= h->path.steps[s].penalty)
+                mp -= h->path.steps[s].penalty, green++;
+            else
+                mp = 0;
+        }
         for (s = h->path.done; s < h->path.len; s++) {
             UBYTE d = h->path.steps[s].dir;
             LONG id, ti;
@@ -489,7 +497,7 @@ static void set_marks(int i)
             /* Do not mark the step the hero is walking now. */
             if (s == h->path.done && h->moving && (h->sprite % 9))
                 continue;
-            if ((id = sprite_id(BANK_ROUTE, idx)) >= 0)
+            if ((id = sprite_id(s - h->path.done < green ? BANK_ROUTE : BANK_ROUTERED, idx)) >= 0)
                 marks[ti] = (UWORD)(id + 1);
             if (x < x0) x0 = x;
             if (x > x1) x1 = x;
@@ -539,6 +547,73 @@ static UBYTE dir_frame0(UBYTE d)
     }
 }
 
+/* Directions clockwise from the top. */
+static const UBYTE clock_dirs[8] = { D_TOP, D_TOP_RIGHT, D_RIGHT, D_BOTTOM_RIGHT, D_BOTTOM, D_BOTTOM_LEFT, D_LEFT, D_TOP_LEFT };
+
+static int clock_pos(UBYTE d)
+{
+    int i;
+    for (i = 0; i < 8; i++)
+        if (clock_dirs[i] == d)
+            return i;
+    return 0;
+}
+
+/* fheroes2 Direction::ShortDistanceClockWise: up to four steps clockwise, except that
+ * from the bottom the top is reached the other way round. */
+static BOOL clockwise(UBYTE from, UBYTE to)
+{
+    int n = (clock_pos(to) - clock_pos(from) + 8) % 8;
+    return n >= 1 && n <= (from == D_BOTTOM ? 3 : 4);
+}
+
+/* One frame of turning towards target (fheroes2 Heroes::_angleStep, one step per frame):
+ * the sprite index runs through the turning range 45..53, then the hero faces the next
+ * direction round. */
+static void turn_step(Hero *h, UBYTE target)
+{
+    BOOL cw = clockwise(h->dir, target);
+    UBYTE d = h->dir, next;
+    int sp = h->sprite;
+    BOOL end = FALSE;
+    if (sp < 45 && sp % 9 == 0) {
+        switch (d) {
+        case D_TOP: sp = 45; break;
+        case D_TOP_RIGHT: sp = cw ? 47 : 46; break;
+        case D_TOP_LEFT: sp = cw ? 46 : 47; break;
+        case D_RIGHT: sp = cw ? 49 : 48; break;
+        case D_LEFT: sp = cw ? 48 : 49; break;
+        case D_BOTTOM_RIGHT: sp = cw ? 51 : 50; break;
+        case D_BOTTOM_LEFT: sp = cw ? 50 : 51; break;
+        default: sp = cw ? 52 : 53; break;
+        }
+        h->sprite = (UBYTE)sp;
+        return;
+    }
+    switch (d) {
+    case D_TOP_RIGHT: case D_RIGHT: case D_BOTTOM_RIGHT: sp += cw ? 1 : -1; break;
+    case D_TOP: sp++; break;
+    case D_TOP_LEFT: case D_LEFT: case D_BOTTOM_LEFT: sp += cw ? -1 : 1; break;
+    default: sp--; break;
+    }
+    next = clock_dirs[(clock_pos(d) + (cw ? 1 : 7)) % 8];
+    switch (next) {
+    case D_TOP: end = sp == 44; break;
+    case D_TOP_RIGHT: end = sp == (cw ? 47 : 46); break;
+    case D_TOP_LEFT: end = sp == (cw ? 46 : 47); break;
+    case D_RIGHT: end = sp == (cw ? 49 : 48); break;
+    case D_LEFT: end = sp == (cw ? 48 : 49); break;
+    case D_BOTTOM_RIGHT: end = sp == (cw ? 51 : 50); break;
+    case D_BOTTOM_LEFT: end = sp == (cw ? 50 : 51); break;
+    default: end = sp == 53; break;
+    }
+    if (end) {
+        sp = dir_frame0(next);
+        h->dir = next;
+    }
+    h->sprite = (UBYTE)sp;
+}
+
 static void stop_hero(Hero *h)
 {
     h->moving = 0;
@@ -561,9 +636,12 @@ static void walk(int i)
     }
     st = &h->path.steps[h->path.done];
     if (h->dir != st->dir) {
-        h->dir = st->dir; /* TODO: fheroes2 _angleStep turns through the directions between */
-        h->sprite = dir_frame0(h->dir);
+        turn_step(h, st->dir);
+        update_hero(i);
+        return;
     }
+    if (h->sprite >= 45 || dir_frame0(h->dir) != h->sprite / 9 * 9)
+        h->sprite = dir_frame0(h->dir); /* fheroes2 _setValidDirectionSprite */
     frame = h->sprite % 9;
     if (frame == 0) {
         LONG nx = h->x + tile_step_x(st->dir), ny = h->y + tile_step_y(st->dir);
@@ -691,6 +769,28 @@ static void hero_test(LONG vx, LONG vy, int mode)
     shot("arrived");
     Printf("arrived at (%ld,%ld) after %ld frames, %ld points left; %ld late frames\n", (LONG)h->x, (LONG)h->y, walked,
            h->move_points, stats.late);
+    /* A route longer than the points left: its far part is drawn red. */
+    path_update(&pf, &world, h);
+    best = -1;
+    best_cost = 0;
+    for (y = h->y - 6; y <= h->y + 6; y++)
+        for (x = h->x - 6; x <= h->x + 6; x++) {
+            LONG t = y * map_w + x;
+            ULONG c;
+            if (x < 0 || y < 0 || x >= map_w || y >= map_h || world.hero_at[t] || obj_need_stay_front(world.types[t]))
+                continue;
+            c = path_cost(&pf, (int32_t)t);
+            if (c > h->move_points + 300 && (!best_cost || c < best_cost))
+                best = t, best_cost = c;
+        }
+    if (best >= 0) {
+        map_click(best % map_w, best / map_w);
+        Printf("long route to (%ld,%ld): %ld steps, cost %ld\n", best % map_w, best / map_w, (LONG)h->path.len, best_cost);
+        for (f = 0; f < 2; f++)
+            frame(vx, vy, mode);
+        display_wait_frame();
+        shot("red");
+    }
 }
 
 /* ---------------------------------------------------------------- main */

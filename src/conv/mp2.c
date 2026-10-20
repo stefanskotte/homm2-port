@@ -31,7 +31,7 @@ static const char *const extra_names[BANK_COUNT - 64] = {
     "KNGT32", "BARB32", "SORC32", "WRLK32", "WZRD32", "NECR32", "SHADOW32", "BOATSHAD",
     "B-FLAG32", "G-FLAG32", "R-FLAG32", "Y-FLAG32", "O-FLAG32", "P-FLAG32",
     "B-BFLG32", "G-BFLG32", "R-BFLG32", "Y-BFLG32", "O-BFLG32", "P-BFLG32",
-    "FROTH", "ROUTE",
+    "FROTH", "ROUTE", "ROUTERED",
 };
 
 const char *bank_icn_name(unsigned t)

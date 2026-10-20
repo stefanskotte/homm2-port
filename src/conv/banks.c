@@ -45,6 +45,27 @@ void banks_write_ground(const uint8_t *til, size_t len, const Quant *q, int rese
     ob_free(&o);
 }
 
+/* fheroes2 PAL::PaletteType::RED (src/engine/pal.cpp): the game's red recolouring, used
+ * for the route marks a hero cannot reach this turn. */
+static const uint8_t red_table[256] = {
+    197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 180, 182, 184, 186, 208, 209,
+    210, 210, 211, 211, 212, 213, 213, 196, 197, 197, 197, 197, 197, 197, 197, 197,
+    197, 197, 197, 197, 197, 180, 180, 182, 182, 184, 186, 208, 209, 209, 210, 210,
+    210, 211, 211, 193, 212, 212, 213, 213, 196, 197, 197, 197, 197, 197, 197, 208,
+    209, 210, 211, 193, 212, 213, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197,
+    197, 197, 197, 197, 197, 209, 210, 210, 211, 212, 212, 213, 196, 197, 197, 197,
+    197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 180, 180, 180, 180,
+    180, 182, 182, 183, 184, 185, 208, 188, 189, 190, 210, 191, 211, 193, 193, 194,
+    195, 196, 197, 182, 184, 208, 209, 209, 210, 211, 211, 212, 213, 213, 196, 197,
+    197, 197, 197, 197, 197, 197, 197, 197, 209, 209, 210, 210, 211, 211, 193, 212,
+    213, 213, 213, 196, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 180,
+    180, 180, 182, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191,
+    192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207,
+    208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 187, 211, 180, 180, 215, 191,
+    192, 193, 194, 213, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197,
+    211, 197, 211, 212, 196, 197, 197, 197, 197, 197, 250, 251, 252, 253, 197, 197,
+};
+
 void banks_write_objects(Agg *const *aggs, int naggs, const Quant *q, const char *(*outpath)(const char *name))
 {
     unsigned t, files = 0;
@@ -58,7 +79,8 @@ void banks_write_objects(Agg *const *aggs, int naggs, const Quant *q, const char
         OutBuf hdr, blob;
         if (!base)
             continue;
-        snprintf(name, sizeof name, "%s.ICN", base);
+        /* ROUTERED is not in the AGG: it is ROUTE recoloured. */
+        snprintf(name, sizeof name, "%s.ICN", t == BANK_ROUTERED ? "ROUTE" : base);
         if (!(d = agg_load_any(aggs, naggs, name, &len)))
             continue;
         n = icn_count(d, len);
@@ -78,7 +100,7 @@ void banks_write_objects(Agg *const *aggs, int naggs, const Quant *q, const char
                 for (k = 0; k < np; k++) {
                     opaque += s.kind[k] == PX_OPAQUE;
                     shade += s.kind[k] == PX_SHADOW;
-                    pix[k] = q->map[s.pix[k]];
+                    pix[k] = q->map[t == BANK_ROUTERED ? red_table[s.pix[k]] : s.pix[k]];
                     keep[k] = s.kind[k] == PX_OPAQUE;
                 }
                 if (opaque) {

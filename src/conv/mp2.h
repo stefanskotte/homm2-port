@@ -67,7 +67,8 @@ enum {
     BANK_BOATFLAG = 78,  /* + colour: B_BFLG32 .. P_BFLG32 */
     BANK_FROTH = 84,
     BANK_ROUTE = 85,
-    BANK_COUNT = 86
+    BANK_ROUTERED = 86, /* ROUTE recoloured red: route steps beyond this turn */
+    BANK_COUNT = 87
 };
 const char *bank_icn_name(unsigned bank); /* NULL if unused */
 
