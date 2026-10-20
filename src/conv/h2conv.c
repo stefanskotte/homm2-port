@@ -14,6 +14,10 @@
  *   tiles.bin    the terrain tiles (and flipped variants) the map uses, interleaved planar
  *   sprites.bin  the object sprites the map uses: interleaved planar image + mask + shadow
  *   scene.bin    the map's tiles and their draw lists referencing the two banks above
+ *   anims.bin    animated sprites: "H2AN", u16 count, then per entry u16 base sprite id,
+ *                u16 frame count n, n x u16 frame sprite ids. A part whose sprite is an
+ *                entry's base is drawn, then overlaid with frame (tick mod n); the map
+ *                animation ticks every 250 ms, as in the original.
  *   ref-orig.ppm / ref-quant.ppm   host reference renders of the whole map
  *   panel.bin / mini.bin   the interface panels (see ui.h), with .ppm previews
  * All multi-byte values in the .bin files are big-endian. */
@@ -240,6 +244,53 @@ static void write_ppm(const char *path, const uint8_t *fb, const uint8_t *sh, in
     fclose(f);
 }
 
+/* ---- animation ---- */
+
+typedef struct {
+    int base, n, first; /* bank ids; frames are anim_ids[first .. first + n) */
+} Anim;
+
+static Anim *anims;
+static int nanims;
+static int *anim_ids, nanim_ids;
+static int anim_of[8192]; /* bank id -> anim index + 1 */
+
+/* Frame count of an animated part: the low bits of its ICN header flags byte. */
+static int anim_frames(unsigned icn_type, unsigned index)
+{
+    const uint8_t *d = icn_data[icn_type];
+    if (!d || (int)index >= icn_count(d, icn_len[icn_type]))
+        return 0;
+    return d[6 + index * 13 + 8] & 0x1F;
+}
+
+static void collect_anims(const Map *m)
+{
+    int i, k;
+    anims = xcalloc((size_t)m->num_parts, sizeof(Anim));
+    anim_ids = xcalloc((size_t)m->num_parts * 32, sizeof(int));
+    for (i = 0; i < m->num_parts; i++) {
+        const MapPart *p = &m->parts[i];
+        int base = bank_get(p->icn_type, p->index), n;
+        if (!p->animated || base < 0 || anim_of[base])
+            continue;
+        n = anim_frames(p->icn_type, p->index);
+        if (n <= 0 || p->index + n >= 256)
+            continue;
+        anims[nanims].base = base;
+        anims[nanims].first = nanim_ids;
+        for (k = 1; k <= n; k++) {
+            int id = bank_get(p->icn_type, p->index + k);
+            if (id >= 0)
+                anim_ids[nanim_ids + anims[nanims].n++] = id;
+        }
+        if (!anims[nanims].n)
+            continue;
+        nanim_ids += anims[nanims].n;
+        anim_of[base] = ++nanims;
+    }
+}
+
 /* ---- scene ---- */
 
 typedef struct {
@@ -300,9 +351,10 @@ static void convert_map(const char *mappath, const uint8_t *til, size_t tillen)
     printf("  tiles.bin: %d terrain variants, %lu bytes\n", nvars, (unsigned long)o.len);
     ob_free(&o);
 
-    /* Sprite bank: every part the map references. */
+    /* Sprite bank: every part the map references, and the frames of animated ones. */
     for (i = 0; i < m.num_parts; i++)
         bank_get(m.parts[i].icn_type, m.parts[i].index);
+    collect_anims(&m);
 
     imgoff = xcalloc((size_t)nbank + 1, sizeof(uint32_t));
     maskoff = xcalloc((size_t)nbank + 1, sizeof(uint32_t));
@@ -387,6 +439,19 @@ static void convert_map(const char *mappath, const uint8_t *til, size_t tillen)
     printf("  scene.bin: %lu bytes\n", (unsigned long)o.len);
     ob_free(&o);
 
+    ob_init(&o);
+    ob_bytes(&o, "H2AN", 4);
+    ob_be16(&o, (unsigned)nanims);
+    for (i = 0; i < nanims; i++) {
+        ob_be16(&o, (unsigned)anims[i].base);
+        ob_be16(&o, (unsigned)anims[i].n);
+        for (j = 0; j < anims[i].n; j++)
+            ob_be16(&o, (unsigned)anim_ids[anims[i].first + j]);
+    }
+    ob_save(&o, outpath("anims.bin"));
+    printf("  anims.bin: %d animated sprites, %d frames\n", nanims, nanim_ids);
+    ob_free(&o);
+
     /* Reference renders, in the game's layer order. */
     fw = m.w * TILE;
     fh = m.h * TILE;
@@ -421,6 +486,11 @@ static void convert_map(const char *mappath, const uint8_t *til, size_t tillen)
                 if (hit && id) {
                     blit_ref(fb, sh, fw, fh, &bank[id - 1], tx, ty, 0);
                     blit_ref(ofb, osh, fw, fh, &bank[id - 1], tx, ty, 1);
+                    if (anim_of[id - 1]) { /* animation frame 0 on top, as the engine shows tick 0 */
+                        const Anim *a = &anims[anim_of[id - 1] - 1];
+                        blit_ref(fb, sh, fw, fh, &bank[anim_ids[a->first]], tx, ty, 0);
+                        blit_ref(ofb, osh, fw, fh, &bank[anim_ids[a->first]], tx, ty, 1);
+                    }
                 }
             }
         }
@@ -436,6 +506,8 @@ static void convert_map(const char *mappath, const uint8_t *til, size_t tillen)
     free(shoff);
     free(variant_of);
     free(vars);
+    free(anims);
+    free(anim_ids);
     mp2_free(&m);
     free(data);
 }

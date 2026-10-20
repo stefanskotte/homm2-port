@@ -36,7 +36,14 @@ extern UWORD ntiles;
 extern UBYTE *tiles_fast; /* ntiles * 1024, interleaved */
 extern UWORD nsprites;
 extern SpriteRec *sprites;
+typedef struct {
+    UWORD n;          /* frames */
+    const UWORD *ids; /* their sprite ids */
+} AnimRec;
+
 extern UWORD map_w, map_h;
+extern UWORD *anim_of; /* per sprite id: index + 1 into anims, 0 if not animated */
+extern AnimRec *anims;
 extern SceneTile *scene;
 extern UWORD *parts; /* (layer << 13) | sprite id */
 extern Pool sprite_pool, tile_pool;

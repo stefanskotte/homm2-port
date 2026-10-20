@@ -21,6 +21,9 @@ UWORD nsprites;
 SpriteRec *sprites;
 static UBYTE *sprite_fast;
 UWORD map_w, map_h;
+UWORD *anim_of;
+AnimRec *anims;
+static UBYTE *anims_file;
 SceneTile *scene;
 UWORD *parts;
 Pool sprite_pool, tile_pool;
@@ -131,6 +134,26 @@ BOOL load_assets(const char *dir)
         scene[i].first = be32(p + 4);
     }
     parts = (UWORD *)(p + 4); /* big-endian u16s, native on the 68k */
+
+    /* Animated sprites (optional: maps converted before animations existed have none). */
+    anim_of = AllocVec(nsprites * sizeof(UWORD), MEMF_CLEAR);
+    if (!anim_of)
+        return fail("out of memory for the animation table");
+    if ((anims_file = load_file(dir, "anims.bin", &len, MEMF_ANY)) && !memcmp(anims_file, "H2AN", 4)) {
+        UWORD n = be16(anims_file + 4);
+        const UWORD *q = (const UWORD *)(anims_file + 6);
+        anims = AllocVec(n * sizeof(AnimRec) + 4, MEMF_CLEAR);
+        if (!anims)
+            return fail("out of memory for the animation table");
+        for (i = 0; i < n; i++) {
+            UWORD base = q[0];
+            anims[i].n = q[1];
+            anims[i].ids = q + 2;
+            if (base < nsprites)
+                anim_of[base] = (UWORD)(i + 1);
+            q += 2 + anims[i].n;
+        }
+    }
     return TRUE;
 }
 
@@ -144,6 +167,12 @@ void assets_free(void)
     FreeVec(tiles_file);
     FreeVec(sprites_file);
     FreeVec(scene_file);
+    FreeVec(anims_file);
+    FreeVec(anims);
+    FreeVec(anim_of);
+    anims_file = NULL;
+    anims = NULL;
+    anim_of = NULL;
     FreeVec(tile_chip);
     FreeVec(tile_gen);
     FreeVec(sprites);

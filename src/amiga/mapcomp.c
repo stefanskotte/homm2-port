@@ -10,29 +10,60 @@
 
 static ULONG *store;      /* map_w * map_h composites */
 static UBYTE *have;       /* composed yet? */
+static UBYTE *animated;   /* the tile or the one above it has an animated part */
+static ULONG *made_tick;  /* the tick an animated tile was composed for */
+static ULONG tick;
 static ULONG blank[COMP_LONGS];
 static ULONG ncomposed;
 
 BOOL comp_init(void)
 {
     ULONG n = (ULONG)map_w * map_h;
+    ULONG i, k;
     store = AllocVec(n * COMP_LONGS * 4, MEMF_ANY);
     have = AllocVec(n, MEMF_ANY | MEMF_CLEAR);
+    animated = AllocVec(n, MEMF_ANY | MEMF_CLEAR);
+    made_tick = AllocVec(n * 4, MEMF_ANY | MEMF_CLEAR);
     ncomposed = 0;
-    return store && have;
+    tick = 0;
+    if (!store || !have || !animated || !made_tick)
+        return FALSE;
+    for (i = 0; i < n; i++)
+        for (k = 0; k < scene[i].nparts; k++)
+            if (anim_of[parts[scene[i].first + k] & 0x1FFF]) {
+                animated[i] = 1;
+                if (i + map_w < n)
+                    animated[i + map_w] = 1; /* its parts may reach into the tile below */
+                break;
+            }
+    return TRUE;
 }
 
 void comp_free(void)
 {
     FreeVec(store);
     FreeVec(have);
+    FreeVec(animated);
+    FreeVec(made_tick);
     store = NULL;
     have = NULL;
+    animated = NULL;
+    made_tick = NULL;
 }
 
 ULONG comp_composed(void)
 {
     return ncomposed;
+}
+
+void comp_set_tick(ULONG t)
+{
+    tick = t;
+}
+
+BOOL comp_animated(LONG tx, LONG ty)
+{
+    return tx >= 0 && ty >= 0 && tx < map_w && ty < map_h && animated[ty * map_w + tx];
 }
 
 static inline ULONG row32(const UBYTE *p, UWORD srow)
@@ -97,8 +128,17 @@ static void compose(ULONG *c, LONG tx, LONG ty)
                 if (in_pass(pp[n] >> 13, pass)) {
                     const SpriteRec *r = &sprites[pp[n] & 0x1FFF];
                     WORD oy = (WORD)(r->oy + k * TILE);
+                    UWORD a = anim_of[pp[n] & 0x1FFF];
                     if (oy + (WORD)r->h > 0)
                         compose_part(c, pp[n] & 0x1FFF, r->ox, oy);
+                    if (a) {
+                        /* The frame for this tick goes on top of the base sprite. */
+                        UWORD id = anims[a - 1].ids[tick % anims[a - 1].n];
+                        const SpriteRec *fr = &sprites[id];
+                        WORD fy = (WORD)(fr->oy + k * TILE);
+                        if (fy + (WORD)fr->h > 0)
+                            compose_part(c, id, fr->ox, fy);
+                    }
                 }
         }
 }
@@ -109,9 +149,10 @@ const ULONG *comp_get(LONG tx, LONG ty)
     if (tx < 0 || ty < 0 || tx >= map_w || ty >= map_h)
         return blank;
     i = (ULONG)ty * map_w + tx;
-    if (!have[i]) {
+    if (!have[i] || (animated[i] && made_tick[i] != tick)) {
         compose(store + i * COMP_LONGS, tx, ty);
         have[i] = 1;
+        made_tick[i] = tick;
         ncomposed++;
     }
     return store + i * COMP_LONGS;

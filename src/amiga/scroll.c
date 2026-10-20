@@ -6,7 +6,7 @@
  * The display is scrolled by the hardware alone: per frame only the copper's bitplane
  * pointers and BPLCON1 fine scroll change; nothing on screen is copied or redrawn.
  *
- * usage: scroll DIR/A,X/N,Y/N,MODE/K,BENCH/S,WAIT/N,TRACE/K,BLITSTRIPS/S,SPRITES/S
+ * usage: scroll DIR/A,X/N,Y/N,MODE/K,BENCH/S,WAIT/N,TRACE/K,BLITSTRIPS/S,SPRITES/S,STILL/S,ANIMTEST/S
  *   DIR    h2conv output: pal.bin tiles.bin sprites.bin scene.bin panel.bin mini.bin
  *   X, Y   starting map tile (top left of the view)
  *   MODE   PANEL (default), MINI or FULL
@@ -15,6 +15,8 @@
  *   BLITSTRIPS  draw new strips with blitter cookie-cuts instead of copying CPU composites
  *   SPRITES  the original layout instead: the right-hand panel as sprites over a full-width
  *          map (sprpanel.h; needs data converted with h2conv -s)
+ *   STILL  no map animation or colour cycling (the picture then matches h2conv's reference)
+ *   ANIMTEST  stand still and ask for two screenshots a few animation ticks apart
  * Keys: cursors scroll, Space switches between the full panel and the mini panel (with
  * SPRITES: between the sprite panel and none), F toggles the panel off and on, Esc quits.
  * Mouse: the arrow button at the panel's top right does what Space does; pushing the
@@ -39,10 +41,11 @@ enum { M_PANEL, M_MINI, M_FULL, M_SPRITE };
 static const UWORD band_px[4] = { 320, 452, 480, 480 }; /* screen lines of map per mode */
 
 #define SCREEN_W 640
-#define COP_WORDS 512
+#define COP_WORDS 1024
 #define EARLY_DDFSTRT 0x0028 /* one 64-pixel block before the left edge, for fine scrolling */
 #define EARLY_DDFSTOP 0x00C8
 #define MAX_EVENTS 8
+#define ANIM_FRAMES 12 /* map animation tick: 240 ms at 50 Hz (the original: 250 ms) */
 
 typedef struct {
     UBYTE *plane[8];
@@ -58,11 +61,33 @@ static UBYTE *null_sprite_mem;
 static int back;
 static UWORD color0_hi, color0_lo;
 
+/* Colour cycling (water, lava): palette entries 1..17 hold the original's four cycling
+ * ranges in order (see quant.h); each tick rotates them as the original does. */
+static const UBYTE cycle_sets[4][3] = { { 1, 4, 0 }, { 5, 4, 0 }, { 9, 5, 1 }, { 14, 4, 0 } }; /* slot, length, forward */
+static UBYTE cycle_rgb[18][3];
+static UWORD cycle_hi[18], cycle_lo[18];
+static ULONG anim_tick, frame_no;
+
+static void cycle_colours(ULONG step)
+{
+    int s, id;
+    for (s = 0; s < 4; s++) {
+        UWORD start = cycle_sets[s][0], len = cycle_sets[s][1], last = (UWORD)(len - 1);
+        for (id = 0; id < len; id++) {
+            UWORD src = cycle_sets[s][2] ? (UWORD)((id + step) % len) : (UWORD)(last - ((step + last - id) % len));
+            const UBYTE *c = cycle_rgb[start + src];
+            cycle_hi[start + id] = (UWORD)(((c[0] & 0xF0) << 4) | (c[1] & 0xF0) | (c[2] >> 4));
+            cycle_lo[start + id] = (UWORD)(((c[0] & 0x0F) << 8) | ((c[1] & 0x0F) << 4) | (c[2] & 0x0F));
+        }
+    }
+}
+
 /* The window of the map held in the ring: [c0, c0 + RING_PX) x [r0, r0 + RING_ROWS). */
 static LONG c0, r0;
 
 typedef struct {
     ULONG strips, blits, us, worst_us, frames, late;
+    ULONG ticks, anim_tiles, anim_us, anim_worst_us;
 } Stats;
 static Stats stats;
 
@@ -130,7 +155,7 @@ static void draw_region(const RClip *c)
         }
 }
 
-static BOOL blit_strips, have_pointer;
+static BOOL blit_strips, have_pointer, still;
 
 /* Copy the composites of every tile the rectangle touches. */
 static void put_region(const RClip *c)
@@ -225,8 +250,12 @@ static void build(UWORD *list, int field, LONG vx, LONG vy, int mode)
      * resets it while the display is taken over. */
     cop_move(&c, R_BPLCON3, 0x0C80);
     cop_move(&c, R_COLOR, color0_hi);
+    for (p = 1; p <= 17; p++)
+        cop_move(&c, R_COLOR + 2 * p, cycle_hi[p]);
     cop_move(&c, R_BPLCON3, 0x0E80);
     cop_move(&c, R_COLOR, color0_lo);
+    for (p = 1; p <= 17; p++)
+        cop_move(&c, R_COLOR + 2 * p, cycle_lo[p]);
     cop_move(&c, R_BPLCON3, 0x0C80);
     cop_move(&c, R_BPLCON4, 0x00FF); /* sprite colours from 240: pointer 249..251, sprite panel 241..255 */
     cop_move(&c, R_DIWSTRT, DISP_DIWSTRT);
@@ -387,6 +416,15 @@ static const Segment script[] = {
     { 1, 0, 0, S_ON, NULL },
     { 1, 0, 0, S_CLICK, "click" }, /* full panel -> mini by the button */
     { 1, 0, 0, S_CLICK, "end" },   /* and back */
+    { 1, 0, 0, S_KEEP, "tick1" },  /* standing still: animation and colour cycling */
+    { 12, 0, 0, S_KEEP, NULL },
+    { 1, 0, 0, S_KEEP, "tick2" },
+};
+
+static const Segment anim_script[] = {
+    { ANIM_FRAMES * 2, 0, 0, S_ON, NULL },
+    { ANIM_FRAMES, 0, 0, S_KEEP, "a1" }, /* shot, then exactly one tick */
+    { 1, 0, 0, S_KEEP, "a2" },
 };
 
 static BOOL sprite_layout;
@@ -419,6 +457,29 @@ static void clamp(LONG *vx, LONG *vy, int mode)
     if (*vy < 0) *vy = 0;
 }
 
+/* An animation tick: the next frame for every animated tile on screen, and the colours. */
+static void animate(LONG vx, LONG vy, int mode)
+{
+    RClip win = { (WORD)c0, (WORD)r0, (WORD)(c0 + RING_PX), (WORD)(r0 + RING_ROWS) };
+    LONG tx0 = floor_div(vx, TILE), tx1 = floor_div(vx + SCREEN_W - 1, TILE);
+    LONG ty0 = floor_div(vy, TILE), ty1 = floor_div(vy + band_px[mode] - 1, TILE), tx, ty;
+    ULONG t0 = now(), us;
+    anim_tick++;
+    comp_set_tick(anim_tick);
+    cycle_colours(anim_tick);
+    for (ty = ty0; ty <= ty1; ty++)
+        for (tx = tx0; tx <= tx1; tx++)
+            if (comp_animated(tx, ty)) {
+                ring_put_comp(&ring, tx, ty, comp_get(tx, ty), &win);
+                stats.anim_tiles++;
+            }
+    us = us_since(t0);
+    stats.ticks++;
+    stats.anim_us += us;
+    if (us > stats.anim_worst_us)
+        stats.anim_worst_us = us;
+}
+
 static void frame(LONG vx, LONG vy, int mode)
 {
     ULONG t0 = now(), us, before = display_frames();
@@ -428,6 +489,8 @@ static void frame(LONG vx, LONG vy, int mode)
     blit_begin(FALSE);
     follow(vx, vy);
     blit_end();
+    if (!still && ++frame_no % ANIM_FRAMES == 0) /* frames run, not frames passed: deterministic */
+        animate(vx, vy, mode);
     us = us_since(t0);
     stats.us += us;
     stats.blits += ring.blits - b0;
@@ -442,8 +505,8 @@ static void frame(LONG vx, LONG vy, int mode)
 
 int main(void)
 {
-    static const char tmpl[] = "DIR/A,X/N,Y/N,MODE/K,BENCH/S,WAIT/N,TRACE/K,BLITSTRIPS/S,SPRITES/S";
-    LONG args[9] = { 0 };
+    static const char tmpl[] = "DIR/A,X/N,Y/N,MODE/K,BENCH/S,WAIT/N,TRACE/K,BLITSTRIPS/S,SPRITES/S,STILL/S,ANIMTEST/S";
+    LONG args[11] = { 0 };
     struct RDArgs *rda = ReadArgs(tmpl, args, NULL);
     LONG vx = 0, vy = 0;
     int mode = M_PANEL, rc = RETURN_FAIL, b, f;
@@ -456,6 +519,7 @@ int main(void)
         trace_open((const char *)args[6]);
     blit_strips = args[7] != 0;
     sprite_layout = args[8] != 0;
+    still = args[9] != 0;
     if (args[1])
         vx = *(LONG *)args[1] * TILE;
     if (args[2])
@@ -510,13 +574,17 @@ int main(void)
     display_palette(pal);
     color0_hi = (UWORD)(((pal[0] & 0xF0) << 4) | (pal[1] & 0xF0) | (pal[2] >> 4));
     color0_lo = (UWORD)(((pal[0] & 0x0F) << 8) | ((pal[1] & 0x0F) << 4) | (pal[2] & 0x0F));
+    CopyMem(pal, cycle_rgb, sizeof cycle_rgb);
+    cycle_colours(0);
     show(vx, vy, mode);
     display_wait_frame();
     memset(&stats, 0, sizeof stats);
 
-    if (args[4]) {
-        const Segment *s;
-        for (s = script; s < script + sizeof script / sizeof *script; s++) {
+    if (args[4] || args[10]) {
+        const Segment *s, *s0 = args[10] ? anim_script : script;
+        const Segment *s1 = args[10] ? anim_script + sizeof anim_script / sizeof *anim_script
+                                     : script + sizeof script / sizeof *script;
+        for (s = s0; s < s1; s++) {
             if (s->state == S_CLICK) {
                 /* Click the switch button as the user would: move the pointer there first. */
                 WORD bx = UI_TOGGLE_X + 5, by = (WORD)((mode == M_MINI ? UI_MINI_Y + UI_TOGGLE_MINI_Y
@@ -556,6 +624,10 @@ int main(void)
                stats.strips ? (stats.us / stats.strips / 100) % 10 : 0);
         Printf("  sprite cache: %ld misses, %ld flushes; tiles composed %ld\n", sprite_pool.misses, sprite_pool.flushes,
                comp_composed());
+        Printf("  animation: %ld ticks, %ld tiles, avg %ld.%ld ms, worst %ld.%ld ms per tick\n", stats.ticks,
+               stats.anim_tiles, stats.ticks ? stats.anim_us / stats.ticks / 1000 : 0,
+               stats.ticks ? (stats.anim_us / stats.ticks / 100) % 10 : 0, stats.anim_worst_us / 1000,
+               (stats.anim_worst_us / 100) % 10);
         Printf("  frames %ld, of which arrived long %ld\n", display_frames(), display_long_frames_seen());
         for (f = 0; f < (args[5] ? *(LONG *)args[5] : 0) * 50; f++)
             display_wait_frame();
