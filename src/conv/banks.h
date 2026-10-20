@@ -32,4 +32,7 @@ void banks_write_ground(const uint8_t *til, size_t len, const Quant *q, int rese
 /* fog.bin from CLOF32.TIL and CLOP32.ICN (see above). */
 void banks_write_fog(Agg *const *aggs, int naggs, const Quant *q, const char *(*outpath)(const char *name));
 void banks_write_objects(Agg *const *aggs, int naggs, const Quant *q, const char *(*outpath)(const char *name));
+/* Only part (0 .. parts - 1) of the banks: the installer converts in steps to show progress. */
+void banks_write_objects_part(Agg *const *aggs, int naggs, const Quant *q, const char *(*outpath)(const char *name),
+                              unsigned part, unsigned parts);
 #endif

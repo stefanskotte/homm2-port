@@ -22,6 +22,7 @@
  *   panel.bin / mini.bin   the interface panels (see ui.h), with .ppm previews
  *   font.bin     the game fonts for the engine's text drawing (see font.h)
  *   fog.bin      the fog of war cells (see banks.h)
+ *   battle banks <ICN>.obj and <monster ICN>.mon (see battledef.h)
  * All multi-byte values in the .bin files are big-endian. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,6 +30,7 @@
 
 #include "agg.h"
 #include "banks.h"
+#include "battle.h"
 #include "icn.h"
 #include "io.h"
 #include "mp2.h"
@@ -55,6 +57,18 @@ static const char *outpath(const char *name)
     size_t n = strlen(outdir);
     snprintf(buf, sizeof buf, "%s%s%s", outdir, (n && outdir[n - 1] != '/' && outdir[n - 1] != ':') ? "/" : "", name);
     return buf;
+}
+
+#ifdef __amigaos__
+/* libnix swaps to a stack this big at startup: the shell or Installer gives ~4 KB. */
+unsigned long __stack = 262144;
+#endif
+
+/* dir + name, with a separator only where AmigaDOS and Unix need one ("CD0:" + "DATA"). */
+static void join(char *buf, size_t size, const char *dir, const char *name)
+{
+    size_t n = strlen(dir);
+    snprintf(buf, size, "%s%s%s", dir, (n && dir[n - 1] != '/' && dir[n - 1] != ':') ? "/" : "", name);
 }
 
 static double luma6(int i)
@@ -524,21 +538,36 @@ int main(int argc, char **argv)
     OutBuf o;
     int i, off;
 
+    const char *step = "all";
+    unsigned part = 0, parts = 1;
+
     if (argc > 1 && !strcmp(argv[1], "-s")) {
         sprite_panel = 1;
         argc--;
         argv++;
     }
+    /* -step NAME: one step of the conversion, for the installer's progress bar. "palette"
+     * first (it writes pal.bin and remap.bin, which the other steps read back), then
+     * "ground", "objects K/N" for K = 1..N, "fog", "battle", "ui". */
+    if (argc > 2 && !strcmp(argv[1], "-step")) {
+        step = argv[2];
+        if (!strncmp(step, "objects", 7) && sscanf(step + 7, "%u/%u", &part, &parts) == 2 && part >= 1 && part <= parts)
+            part--;
+        else
+            part = 0, parts = 1;
+        argc -= 2;
+        argv += 2;
+    }
     if (argc < 3) {
-        fprintf(stderr, "usage: h2conv [-s] <game dir> <out dir> [map file]\n");
+        fprintf(stderr, "usage: h2conv [-s] [-step palette|ground|objectsK/N|fog|battle|ui] <game dir> <out dir> [map file]\n");
         return 10;
     }
     snprintf(outdir, sizeof outdir, "%s", argv[2]);
 
-    snprintf(path, sizeof path, "%s/DATA/HEROES2X.AGG", argv[1]);
+    join(path, sizeof path, argv[1], "DATA/HEROES2X.AGG");
     if (agg_open(&agg_x, path) == 0)
         aggs[naggs++] = &agg_x;
-    snprintf(path, sizeof path, "%s/DATA/HEROES2.AGG", argv[1]);
+    join(path, sizeof path, argv[1], "DATA/HEROES2.AGG");
     if (agg_open(&agg_main, path) != 0)
         die("cannot open %s", path);
     aggs[naggs++] = &agg_main;
@@ -550,7 +579,38 @@ int main(int argc, char **argv)
     memcpy(pal6, pal, 768);
     free(pal);
 
-    snprintf(path, sizeof path, "%s/HEROES2.EXE", argv[1]);
+    if (strcmp(step, "all") && strcmp(step, "palette")) {
+        /* A later step: the palette the first step made. */
+        uint8_t *rgb, *map;
+        size_t n1, n2;
+        rgb = load_file(outpath("pal.bin"), &n1);
+        map = load_file(outpath("remap.bin"), &n2);
+        if (n1 != 768 || n2 != 256)
+            die("run the palette step first");
+        memcpy(q.rgb, rgb, 768);
+        memcpy(q.map, map, 256);
+        free(rgb);
+        free(map);
+        til = agg_load_any(aggs, naggs, "GROUND32.TIL", &tillen);
+        if (!strcmp(step, "ground") && til)
+            banks_write_ground(til, tillen, &q, sprite_panel ? UI_SPRITE_COLOURS : UI_RESERVED_COLOURS, outpath);
+        else if (!strncmp(step, "objects", 7))
+            banks_write_objects_part(aggs, naggs, &q, outpath, part, parts);
+        else if (!strcmp(step, "fog"))
+            banks_write_fog(aggs, naggs, &q, outpath);
+        else if (!strcmp(step, "battle"))
+            battle_write(aggs, naggs, &q, outpath);
+        else if (!strcmp(step, "ui"))
+            ui_build(aggs, naggs, &q, NULL, NULL, 0, 0, sprite_panel, outpath);
+        else
+            die("unknown step %s", step);
+        free(til);
+        agg_close(&agg_main);
+        agg_close(&agg_x);
+        return 0;
+    }
+
+    join(path, sizeof path, argv[1], "HEROES2.EXE");
     {
         FILE *f = fopen(path, "rb");
         if (f) {
@@ -583,6 +643,11 @@ int main(int argc, char **argv)
     ob_bytes(&o, q.map, 256);
     ob_save(&o, outpath("remap.bin"));
     ob_free(&o);
+    if (!strcmp(step, "palette")) {
+        agg_close(&agg_main);
+        agg_close(&agg_x);
+        return 0;
+    }
 
     til = agg_load_any(aggs, naggs, "GROUND32.TIL", &tillen);
     if (!til)
@@ -590,6 +655,7 @@ int main(int argc, char **argv)
     banks_write_ground(til, tillen, &q, sprite_panel ? UI_SPRITE_COLOURS : UI_RESERVED_COLOURS, outpath);
     banks_write_objects(aggs, naggs, &q, outpath);
     banks_write_fog(aggs, naggs, &q, outpath);
+    battle_write(aggs, naggs, &q, outpath);
     if (argc > 3)
         convert_map(argv[3], til, tillen);
     else

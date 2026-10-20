@@ -68,9 +68,15 @@ static const uint8_t red_table[256] = {
 
 void banks_write_objects(Agg *const *aggs, int naggs, const Quant *q, const char *(*outpath)(const char *name))
 {
+    banks_write_objects_part(aggs, naggs, q, outpath, 0, 1);
+}
+
+void banks_write_objects_part(Agg *const *aggs, int naggs, const Quant *q, const char *(*outpath)(const char *name),
+                              unsigned part, unsigned parts)
+{
     unsigned t, files = 0;
     unsigned long total = 0;
-    for (t = 0; t < BANK_COUNT; t++) {
+    for (t = BANK_COUNT * part / parts; t < BANK_COUNT * (part + 1) / parts; t++) {
         const char *base = bank_icn_name(t);
         char name[32];
         size_t len;
