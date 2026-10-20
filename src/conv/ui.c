@@ -232,11 +232,7 @@ static void icons(Img *s, const Img *bord, int x, int y)
         put(s, "LOCATORS.ICN", 1 + i, x, y + i * 32);
         put(s, "LOCATORS.ICN", 1 + (i + 4) % 8, x + 72, y + i * 32);
     }
-    put(s, "MINIPORT.ICN", 3, x, y);
-    put(s, "MINIPORT.ICN", 40, x, y + 32);
-    put(s, "LOCATORS.ICN", 9, x + 72, y);
-    put(s, "LOCATORS.ICN", 15, x + 72, y + 32);
-    put(s, "LOCATORS.ICN", 0, x, y); /* selection frame */
+    /* The heroes, castles and the selection frame are drawn by the engine (panellist.c). */
 }
 
 /* 15 colours for the pixels of im inside [x0, x0 + w) x [y0, y0 + h) (k-means, weighted by

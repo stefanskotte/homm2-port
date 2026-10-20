@@ -16,6 +16,10 @@ typedef struct {
     UBYTE *mem;
 } Canvas;
 
+/* Sprite image index of bank at (x, y) of the canvas (plus the sprite's own offsets if
+ * offsets), through its mask, shadows darkened. */
+void canvas_sprite(Canvas *cv, UWORD bank, UWORD index, WORD x, WORD y, BOOL offsets);
+
 #define DLG_MAX_ICONS 6
 #define DLG_MAX_LINES 24
 

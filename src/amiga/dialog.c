@@ -93,6 +93,13 @@ static void blit(Canvas *cv, const SpriteRec *r, WORD x, WORD y)
         blit_rows(cv, r, x, y, 0, (WORD)r->h);
 }
 
+void canvas_sprite(Canvas *cv, UWORD bank, UWORD index, WORD x, WORD y, BOOL offsets)
+{
+    const SpriteRec *r = piece(bank, index);
+    if (r)
+        blit(cv, r, (WORD)(x + (offsets ? r->ox : 0)), (WORD)(y + (offsets ? r->oy : 0)));
+}
+
 /* Greedy word wrap of s into lines no wider than w. */
 static int wrap(Dialog *d, const char *s, WORD w, int font)
 {

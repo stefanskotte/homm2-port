@@ -46,6 +46,7 @@
 #include "fogdraw.h"
 #include "heroview.h"
 #include "panelinfo.h"
+#include "panellist.h"
 #include "text.h"
 #include "mapcomp.h"
 #include "pointer.h"
@@ -460,6 +461,7 @@ static ULONG *mon_tile; /* per monster mover: its tile */
 static UBYTE *mon_id;   /* per monster mover: MONS32 / MINIMON sprite group (monster id - 1) */
 static UWORD *marks;  /* per tile: route mark sprite id + 1 */
 static int sel = -1;  /* the selected hero */
+static int sel_castle = -1;
 static ULONG hero_clock;
 
 /* Put tiles tx0..tx1 x ty0..ty1 again from their composites (those in the ring window). */
@@ -667,8 +669,9 @@ static void map_click(LONG tx, LONG ty)
         return;
     if (world.hero_at[ti]) {
         int i = world.hero_at[ti] - 1;
-        if (i != sel) {
+        if (i != sel && world.heroes[i].color == world.human) {
             sel = i;
+            sel_castle = -1;
             set_marks(sel);
         }
         return;
@@ -1063,6 +1066,137 @@ static void message(const char *title, const char *body)
     run_dialog(&s);
 }
 
+/* ---------------------------------------------------------------- the panel's lists and buttons */
+
+static int hero_list[MAX_HEROES], nhero_list;  /* the human player's heroes */
+static int castle_list[72], ncastle_list;
+static LONG want_vx = -1, want_vy = -1;         /* the view should move here (a tile centred) */
+static ULONG list_key;                          /* what the lists showed, to skip redraws */
+
+static void center_on(LONG tx, LONG ty)
+{
+    want_vx = tx * TILE + TILE / 2 - SCREEN_W / 2;
+    want_vy = ty * TILE + TILE / 2 - band_px[view_mode] / 2;
+}
+
+static void update_lists(BOOL force)
+{
+    ListHero lh[LIST_SLOTS];
+    ListCastle lc[LIST_SLOTS];
+    int k, sh = -1, sc = -1;
+    ULONG key = 0;
+    nhero_list = ncastle_list = 0;
+    for (k = 0; k < world.nheroes; k++)
+        if (world.heroes[k].color == world.human)
+            hero_list[nhero_list++] = k;
+    for (k = 0; k < world.ncastles; k++)
+        if (world.castles[k].color == world.human)
+            castle_list[ncastle_list++] = k;
+    for (k = 0; k < LIST_SLOTS; k++) {
+        lh[k].portrait = -1;
+        lc[k].race = -1;
+        if (k < nhero_list) {
+            const Hero *h = &world.heroes[hero_list[k]];
+            lh[k].portrait = (WORD)h->portrait;
+            lh[k].move_points = (UWORD)h->move_points;
+            lh[k].spell_points = h->st.spell_points;
+            if (hero_list[k] == sel)
+                sh = k;
+            key = key * 31 + h->portrait * 7 + (h->move_points + 50) / 100 + h->st.spell_points * 1000;
+        }
+        if (k < ncastle_list) {
+            const Castle *c = &world.castles[castle_list[k]];
+            lc[k].race = c->race;
+            lc[k].is_castle = (c->buildings & BUILD_CASTLE) != 0;
+            if (castle_list[k] == sel_castle)
+                sc = k;
+            key = key * 31 + c->race * 2 + lc[k].is_castle;
+        }
+    }
+    key = key * 31 + (ULONG)(sh + 2) * 17 + (ULONG)(sc + 2);
+    if (!force && key == list_key)
+        return;
+    list_key = key;
+    panellist_draw(lh, lc, sh, sc);
+}
+
+static void select_hero(int i)
+{
+    sel = i;
+    sel_castle = -1;
+    set_marks(sel);
+    if (i >= 0)
+        center_on(world.heroes[i].x, world.heroes[i].y);
+}
+
+/* The next of the player's heroes that can still move (fheroes2 NEXT HERO). */
+static void next_hero(void)
+{
+    int k, start = 0, n = nhero_list;
+    for (k = 0; k < n; k++)
+        if (hero_list[k] == sel)
+            start = k + 1;
+    for (k = 0; k < n; k++) {
+        int i = hero_list[(start + k) % n];
+        if (world.heroes[i].move_points > 0 || k == n - 1) {
+            select_hero(i);
+            return;
+        }
+    }
+}
+
+static void end_turn(void);
+
+/* The adventure buttons, in ADVBTNS order. */
+enum { B_NEXT_HERO, B_MOVE, B_KINGDOM, B_SPELL, B_END_TURN, B_ADVENTURE, B_FILE, B_SYSTEM };
+
+static void button(int b)
+{
+    switch (b) {
+    case B_NEXT_HERO:
+        next_hero();
+        break;
+    case B_MOVE:
+        if (sel >= 0 && world.heroes[sel].path.dest >= 0 && world.heroes[sel].path.done < world.heroes[sel].path.len)
+            world.heroes[sel].moving = 1;
+        break;
+    case B_END_TURN:
+        end_turn();
+        break;
+    default:
+        message(NULL, "Not in this version yet.");
+        break;
+    }
+}
+
+/* A click on the panel (picture coordinates) or on the mini strip. */
+static void panel_click(int mode, WORD x, WORD y)
+{
+    int k;
+    if (mode == M_PANEL) {
+        int hit = panellist_hit(x, y);
+        if (hit >= 0 && hit < LIST_SLOTS && hit < nhero_list)
+            select_hero(hero_list[hit]);
+        else if (hit >= LIST_SLOTS && hit - LIST_SLOTS < ncastle_list) {
+            const Castle *c = &world.castles[castle_list[hit - LIST_SLOTS]];
+            sel_castle = castle_list[hit - LIST_SLOTS];
+            center_on(c->x, c->y);
+        }
+        for (k = 0; k < 8; k++) {
+            WORD bx = (WORD)(336 + (k % 4) * 36), by = (WORD)(16 + (k / 4) * 36);
+            if (x >= bx && x < bx + 36 && y >= by && y < by + 36)
+                button(k);
+        }
+    } else if (mode == M_MINI) {
+        static const UBYTE mini_buttons[6] = { B_NEXT_HERO, B_MOVE, B_KINGDOM, B_SPELL, B_END_TURN, B_SYSTEM };
+        for (k = 0; k < 6; k++) {
+            WORD bx = (WORD)(UI_TOGGLE_X - 4 - 6 * 26 + k * 26);
+            if (x >= bx && x < bx + 25 && y >= 3 && y < 28)
+                button(mini_buttons[k]);
+        }
+    }
+}
+
 /* ---------------------------------------------------------------- turns */
 
 static const char *race_names[6] = { "Knight", "Barbarian", "Sorceress", "Warlock", "Wizard", "Necromancer" };
@@ -1099,6 +1233,7 @@ static void update_panel(void)
         int nc, nt;
         for (r = 0; r < RES_COUNT; r++)
             pi.res[r] = world.kingdoms[world.human].res[r]; /* both in fheroes2 resource order */
+        update_lists(FALSE);
         world_count_castles(&world, world.human, &nc, &nt);
         pi.castles = (UWORD)nc;
         pi.towns = (UWORD)nt;
@@ -1458,7 +1593,7 @@ int main(void)
     if (!load_panel((const char *)args[0], "panel.bin", &panel) || !load_panel((const char *)args[0], "mini.bin", &mini))
         goto out;
     draw_radar(&panel);
-    if (!fogdraw_load((const char *)args[0]) || !text_load((const char *)args[0]) || !panelinfo_init(panel.plane, RING_W, mini.plane, RING_W))
+    if (!panellist_init(panel.plane, RING_W, panel.h) || !fogdraw_load((const char *)args[0]) || !text_load((const char *)args[0]) || !panelinfo_init(panel.plane, RING_W, mini.plane, RING_W))
         goto out;
 
     if (sprite_layout && !sprpanel_load((const char *)args[0]))
@@ -1582,6 +1717,10 @@ int main(void)
                             mode = toggled(mode);
                         else if (py < band_px[mode])
                             map_click(floor_div(vx + px, TILE), floor_div(vy + py, TILE));
+                        else if (mode == M_PANEL)
+                            panel_click(mode, px, (WORD)(py - UI_PANEL_Y));
+                        else if (mode == M_MINI)
+                            panel_click(mode, px, (WORD)(py - UI_MINI_Y));
                     }
                 } else if (cls == IDCMP_RAWKEY) {
                     BOOL up = (code & IECODE_UP_PREFIX) != 0;
@@ -1610,6 +1749,10 @@ int main(void)
             vx += (kx ? kx : mx) * 8;
             vy += (ky ? ky : my) * 8;
             follow_hero(&vx, &vy, mode);
+            if (want_vx >= 0) {
+                vx = want_vx, vy = want_vy;
+                want_vx = -1;
+            }
             clamp(&vx, &vy, mode);
             frame(vx, vy, mode);
         }
@@ -1631,6 +1774,7 @@ out:
         FreeMem(mini.plane[0], mini.size);
     comp_free();
     panelinfo_free();
+    panellist_free();
     text_free();
     path_free(&pf);
     FreeVec(marks);
