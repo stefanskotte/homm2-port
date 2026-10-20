@@ -7,7 +7,19 @@
 #   Programs can also ask for several: HOMM2:out/shot.<label> (content: delay) gives
 #   emu/shots/<shot-name>-<label>.png, then HOMM2:out/taken.<label> is created.
 set -u
-# Never run two rigs at once: they would share build/hd.
+# Never run two rigs at once: they would share build/hd. mkdir is atomic, so two callers
+# cannot both get the lock; exit 2 tells the caller to try again later.
+lock="$(cd "$(dirname "$0")" && pwd)/.rig.lock"
+if ! mkdir "$lock" 2>/dev/null; then
+  # A lock whose owner is gone is stale.
+  if [ -f "$lock/pid" ] && ! kill -0 "$(cat "$lock/pid")" 2>/dev/null; then
+    rm -rf "$lock"; mkdir "$lock" 2>/dev/null || { echo "run.sh: rig busy" >&2; exit 2; }
+  else
+    echo "run.sh: a homm2 WinUAE is already running" >&2; exit 2
+  fi
+fi
+echo $$ >"$lock/pid"
+trap 'rm -rf "$lock"' EXIT
 if ps -axo command | grep -q "[.]/bin/winuae -f $(cd "$(dirname "$0")" && pwd)/"; then
   echo "run.sh: a homm2 WinUAE is already running" >&2; exit 2
 fi
