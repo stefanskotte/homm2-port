@@ -16,7 +16,7 @@ MAP     ?= orig/gog/MAPS/BROKENA.MP2
 
 CONV_SRC := $(wildcard src/conv/*.c)
 # The game rules linked into the engine (an explicit list: work in progress stays out).
-GAME_SRC := src/game/action.c src/game/acttext.c src/game/army.c src/game/castle.c src/game/fight.c src/game/fog.c src/game/fogtile.c \
+GAME_SRC := src/game/action.c src/game/acttext.c src/game/ai.c src/game/aibattle.c src/game/aipath.c src/game/army.c src/game/castle.c src/game/fight.c src/game/fog.c src/game/fogtile.c \
             src/game/ground.c src/game/herodata.c src/game/kingdom.c src/game/mapedit.c src/game/monster.c src/game/objinfo.c \
             src/game/objtab.c src/game/pass.c src/game/path.c src/game/randobj.c src/game/randtab.c src/game/rnd.c \
             src/game/battle.c src/game/battle_ai.c src/game/battle_board.c src/game/battle_path.c src/game/battle_spell.c \

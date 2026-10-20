@@ -42,6 +42,7 @@
 #include "blit.h"
 #include "display.h"
 #include "../game/action.h"
+#include "../game/ai.h"
 #include "../game/fight.h"
 #include "../game/fog.h"
 #include "battlescreen.h"
@@ -461,6 +462,7 @@ static void frame(LONG vx, LONG vy, int mode);
 #define HERO_FRAMES 2 /* display frames per hero animation frame: a tile in 16 frames */
 
 static Pathfinder pf;
+#define HERO_MOVERS MAX_HEROES /* movers 0..: one per hero slot (AI turns hire heroes), then the monsters */
 static Mover *movers;  /* the heroes, then the monsters */
 static UWORD nmovers;
 static ULONG *mon_tile; /* per monster mover: its tile */
@@ -568,16 +570,28 @@ static void reveal(LONG x, LONG y, unsigned radius, UBYTE colour)
     }
 }
 
+/* Hero slot i's mover: none for a slot no hero uses yet. */
+static void put_hero_mover(UWORD i, ULONG anim)
+{
+    Mover *m = &movers[i];
+    if (i < world.nheroes) {
+        hero_mover(&world, &world.heroes[i], anim, m);
+        return;
+    }
+    memset(m, 0, sizeof *m);
+    m->body = m->flag = m->shadow = MV_NONE;
+}
+
 /* Mover i changed: recompose where it was and where it is now. */
 static void update_mover(UWORD i)
 {
     LONG a0, b0, a1, b1, c, d, e, f;
     WORD otx = movers[i].tx, oty = movers[i].ty;
     comp_mover_tiles(&movers[i], &a0, &b0, &a1, &b1);
-    if (i < world.nheroes)
-        hero_mover(&world, &world.heroes[i], anim_tick, &movers[i]);
+    if (i < HERO_MOVERS)
+        put_hero_mover(i, anim_tick);
     else
-        monster_mover((UWORD)(i - world.nheroes), anim_tick, &movers[i]);
+        monster_mover((UWORD)(i - HERO_MOVERS), anim_tick, &movers[i]);
     if (movers[i].tx != otx || movers[i].ty != oty)
         comp_mover_moved(i, otx, oty);
     comp_mover_tiles(&movers[i], &c, &d, &e, &f);
@@ -839,9 +853,9 @@ static void apply_changes(ActionResult *r)
         LONG t = r->changed[k], x = t % map_w, y = t / map_w;
         scene_update_tile(&world.map, (ULONG)t);
         comp_tile_changed(x, y);
-        for (m = (UWORD)world.nheroes; m < nmovers; m++)
-            if (mon_tile[m - world.nheroes] == (ULONG)t && world.types[t] != OBJ_MONSTER && mon_id[m - world.nheroes] != 0xFF) {
-                mon_id[m - world.nheroes] = 0xFF; /* defeated, joined or fled */
+        for (m = HERO_MOVERS; m < nmovers; m++)
+            if (mon_tile[m - HERO_MOVERS] == (ULONG)t && world.types[t] != OBJ_MONSTER && mon_id[m - HERO_MOVERS] != 0xFF) {
+                mon_id[m - HERO_MOVERS] = 0xFF; /* defeated, joined or fled */
                 update_mover(m);
             }
         redraw_tiles(x - 1, y - 1, x + 1, y + 1);
@@ -1296,9 +1310,57 @@ static void update_panel(void)
     panelinfo_draw(&pi);
 }
 
-/* End of the turn: the next day, the heroes rested (fheroes2 Heroes::ActionNewDay). */
+/* The computer players' turns (ai.h). The map is brought up to date as they go; their heroes
+ * are not animated yet. TODO: a human defender's battle on the battle screen. */
+static void ai_step(World *w, int hero, int from, int to, void *user)
+{
+    (void)w, (void)from, (void)to, (void)user;
+    update_mover((UWORD)hero);
+}
+
+static void ai_visit(World *w, int hero, int tile, const ActionResult *r, void *user)
+{
+    (void)w, (void)hero, (void)tile, (void)user;
+    apply_changes((ActionResult *)r);
+}
+
+static void ai_hero_changed(World *w, int hero, void *user)
+{
+    (void)w, (void)user;
+    update_mover((UWORD)hero);
+}
+
+static void ai_turns(void)
+{
+    static AiHooks hk;
+    int c;
+    memset(&hk, 0, sizeof hk);
+    hk.fog = fog.bits ? &fog : NULL;
+    hk.battle = ai_battle_engine;
+    hk.hero_step = ai_step;
+    hk.visit = ai_visit;
+    hk.hero_removed = ai_hero_changed;
+    hk.hero_added = ai_hero_changed;
+    for (c = 0; c < 6; c++)
+        if (c != world.human && world.kingdoms[c].playing) {
+            static AiTurnStats st;
+            ULONG t0 = now();
+            memset(&st, 0, sizeof st);
+            hk.stats = &st;
+            ai_kingdom_turn(&world, (uint8_t)c, &hk);
+            Printf("AI %ld turn: %ld ms, %ld searches, %ld steps, %ld visits, %ld battles, %ld built, %ld recruited\n", (LONG)c,
+                   (LONG)(us_since(t0) / 1000), (LONG)st.searches, (LONG)st.steps, (LONG)st.visits, (LONG)st.battles, (LONG)st.built,
+                   (LONG)st.recruited);
+        }
+    path_reset(&pf);
+    draw_radar(&panel);
+}
+
+/* End of the turn: the computer players move, then the next day, the heroes rested
+ * (fheroes2 Heroes::ActionNewDay). */
 static void end_turn(void)
 {
+    ai_turns();
     world_new_day(&world);
     path_reset(&pf);
     if (sel >= 0)
@@ -1325,7 +1387,7 @@ static BOOL heroes_init(void)
     for (t = 0; t < n; t++)
         if (world.types[t] == OBJ_MONSTER)
             nmon++;
-    nmovers = (UWORD)(world.nheroes + nmon);
+    nmovers = (UWORD)(HERO_MOVERS + nmon);
     movers = AllocVec((nmovers + 1) * sizeof(Mover), MEMF_ANY | MEMF_CLEAR);
     mon_tile = AllocVec((nmon + 1) * sizeof(ULONG), MEMF_ANY);
     mon_id = AllocVec(nmon + 1, MEMF_ANY);
@@ -1345,11 +1407,11 @@ static BOOL heroes_init(void)
             mon_tile[nmon] = t;
             mon_id[nmon++] = p->index;
         }
-    nmovers = (UWORD)(world.nheroes + nmon);
-    for (i = 0; i < world.nheroes; i++)
-        hero_mover(&world, &world.heroes[i], 0, &movers[i]);
+    nmovers = (UWORD)(HERO_MOVERS + nmon);
+    for (i = 0; i < HERO_MOVERS; i++)
+        put_hero_mover(i, 0);
     for (i = 0; i < nmon; i++)
-        monster_mover(i, 0, &movers[world.nheroes + i]);
+        monster_mover(i, 0, &movers[HERO_MOVERS + i]);
     Printf("%ld monsters on the map\n", (LONG)nmon);
     if (world.human < 6) {
         if (fog_init(&fog, map_w, map_h, world.human) != 0)
@@ -1574,7 +1636,7 @@ static void animate(LONG vx, LONG vy, int mode)
         for (i = 0; i < world.nheroes; i++)
             if (!world.heroes[i].moving)
                 update_hero(i);
-        for (i = world.nheroes; i < nmovers; i++)
+        for (i = HERO_MOVERS; i < nmovers; i++)
             if (mover_near_view((UWORD)i))
                 update_mover((UWORD)i);
     }
