@@ -4,6 +4,7 @@
  *   0          black
  *   1..17      the 17 colour-cycling entries, copied exactly (cycled at runtime)
  *   18..127    110 colours chosen by weighted k-means over the art's colour usage
+ *              (fewer when entries are reserved: see quant_build)
  *   128..255   entry i-128, darkened the way the original shadow transform does it
  * A shadow is then just bit 7 set: a single-bitplane OR blit into plane 7. */
 #ifndef H2_QUANT_H
@@ -28,7 +29,9 @@ extern const uint8_t q_cycle_sets[4][3];
 /* pal6: original palette (768 bytes, 6-bit components).
  * hist: how often each original index is used by the art.
  * dark: original strong-darkening transform (orig index -> orig index), or NULL to
- *       approximate it by halving the colour. */
-void quant_build(const uint8_t *pal6, const uint32_t hist[256], const uint8_t *dark, Quant *q);
+ *       approximate it by halving the colour.
+ * reserve: base entries kept out of the art at the top (128 - reserve .. 127), and with them
+ *       their shadows (256 - reserve .. 255): the sprite panel's colours go there. */
+void quant_build(const uint8_t *pal6, const uint32_t hist[256], const uint8_t *dark, int reserve, Quant *q);
 
 #endif

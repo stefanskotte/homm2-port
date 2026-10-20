@@ -21,10 +21,11 @@ static double dist2(const double *a, const double *b)
     return dr * dr * 0.30 + dg * dg * 0.59 + db * db * 0.11;
 }
 
-void quant_build(const uint8_t *pal6, const uint32_t hist[256], const uint8_t *dark, Quant *q)
+void quant_build(const uint8_t *pal6, const uint32_t hist[256], const uint8_t *dark, int reserve, Quant *q)
 {
-    enum { K = Q_BASE - Q_FIRST_FREE };
-    double rgb[256][3], cent[K][3], acc[K][4], wsum = 0, esum = 0;
+    enum { KMAX = Q_BASE - Q_FIRST_FREE };
+    const int K = KMAX - reserve, nbase = Q_BASE - reserve;
+    double rgb[256][3], cent[KMAX][3], acc[KMAX][4], wsum = 0, esum = 0;
     int member[256], order[256], nfree = 0, i, j, it, s, slot;
 
     memset(q, 0, sizeof(*q));
@@ -89,7 +90,7 @@ void quant_build(const uint8_t *pal6, const uint32_t hist[256], const uint8_t *d
         if (hist[i] && !is_cycle(i)) {
             best = Q_FIRST_FREE + member[i];
         } else {
-            for (j = 0; j < Q_BASE; j++) {
+            for (j = 0; j < nbase; j++) {
                 double c[3] = { q->rgb[j][0], q->rgb[j][1], q->rgb[j][2] };
                 d = dist2(rgb[i], c);
                 if (d < bd) {
@@ -119,8 +120,9 @@ void quant_build(const uint8_t *pal6, const uint32_t hist[256], const uint8_t *d
     }
     q->mean_err = wsum > 0 ? esum / wsum : 0;
 
-    /* Shadow half: the original darkening of each base colour's members, averaged. */
-    for (j = 0; j < Q_BASE; j++) {
+    /* Shadow half: the original darkening of each base colour's members, averaged.
+     * Reserved entries (and their shadows) stay black for the caller to fill. */
+    for (j = 0; j < nbase; j++) {
         double a[4] = { 0, 0, 0, 0 };
         for (i = 0; i < 256; i++) {
             double w;

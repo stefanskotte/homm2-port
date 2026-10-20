@@ -1,0 +1,292 @@
+#include "ring.h"
+
+#include <exec/memory.h>
+#include <hardware/blit.h>
+#include <hardware/custom.h>
+#include <proto/exec.h>
+
+#include "blit.h"
+
+#define CUSTOM ((volatile struct Custom *)0xdff000)
+
+#define USE_A 0x0800
+#define USE_B 0x0400
+#define USE_C 0x0200
+#define USE_D 0x0100
+#define MT_COOKIE 0xCA
+#define MT_A_OR_C 0xFA
+#define MT_COPY_A 0xF0
+#define MT_ZERO 0x00
+
+#define ALLOC_SIZE (9UL << 16)
+
+/* ---------------------------------------------------------------- memory */
+
+BOOL ring_alloc(Ring *r)
+{
+    ULONG base, cur, start[8], end;
+    int k;
+    UBYTE *m = AllocMem(ALLOC_SIZE, MEMF_CHIP | MEMF_CLEAR);
+    if (!m)
+        return FALSE;
+    /* Lay the planes out so none crosses a 64 KB page, then give the gaps back. */
+    base = cur = (ULONG)m;
+    for (k = 0; k < 8; k++) {
+        ULONG s = (cur + 7) & ~7UL;
+        if ((s >> 16) != ((s + RING_PLANE - 1) >> 16))
+            s = ((s >> 16) + 1) << 16;
+        start[k] = s;
+        cur = s + RING_PLANE;
+    }
+    end = base + ALLOC_SIZE;
+    if (start[0] > base)
+        FreeMem((APTR)base, start[0] - base);
+    for (k = 0; k < 8; k++) {
+        ULONG next = k < 7 ? start[k + 1] : end;
+        if (next > start[k] + RING_PLANE)
+            FreeMem((APTR)(start[k] + RING_PLANE), next - start[k] - RING_PLANE);
+        r->plane[k] = (UBYTE *)(start[k] + RING_GUARD);
+    }
+    r->mem = NULL; /* freed plane by plane */
+    r->memsize = 0;
+    r->blits = 0;
+    return TRUE;
+}
+
+void ring_free(Ring *r)
+{
+    int k;
+    for (k = 0; k < 8; k++)
+        if (r->plane[k]) {
+            FreeMem(r->plane[k] - RING_GUARD, RING_PLANE);
+            r->plane[k] = NULL;
+        }
+}
+
+/* ---------------------------------------------------------------- placement */
+
+/* Run emit at the blit's ring offset lo (first byte written, any value: it is taken modulo
+ * RING_N) and again at +-RING_N where it touches the start of the ring or crosses its end. */
+typedef void (*Emit)(Ring *r, LONG off, const void *ctx);
+
+static void place(Ring *r, LONG lo, ULONG span, Emit emit, const void *ctx)
+{
+    lo %= (LONG)RING_N;
+    if (lo < 0)
+        lo += (LONG)RING_N;
+    emit(r, lo, ctx);
+    if ((ULONG)lo + span > RING_N)
+        emit(r, lo - (LONG)RING_N, ctx);
+    if (lo < RING_W)
+        emit(r, lo + (LONG)RING_N, ctx);
+}
+
+/* Word span of a w-pixel object at x, clipped to [c->x0, c->x1), as in blit.c. */
+typedef struct {
+    WORD dstart, k0, words;
+    UWORD fwm, lwm, shift;
+} Span;
+
+static BOOL span(WORD x, UWORD w, const RClip *c, Span *sp)
+{
+    WORD ww = (w + 15) >> 4, xw = x >> 4, s = x & 15;
+    WORD dwa = xw, dwb = xw + ww - 1 + (s ? 1 : 0);
+    WORD cw0 = c->x0 >> 4, cw1 = (c->x1 >> 4) - 1, dend, last;
+
+    if (dwb < cw0 || dwa > cw1)
+        return FALSE;
+    sp->shift = s;
+    sp->fwm = 0xFFFF;
+    sp->lwm = 0xFFFF;
+    sp->dstart = dwa;
+    sp->k0 = 0;
+    if (dwa < cw0) {
+        if (s) {
+            sp->dstart = cw0 - 1;
+            sp->fwm = (1 << s) - 1;
+        } else {
+            sp->dstart = cw0;
+        }
+        sp->k0 = sp->dstart - xw;
+    }
+    dend = dwb > cw1 ? cw1 : dwb;
+    sp->words = dend - sp->dstart + 1;
+    if (sp->words <= 0)
+        return FALSE;
+    last = sp->k0 + sp->words - 1;
+    if (s)
+        sp->lwm = (last >= ww) ? 0 : (UWORD)(0xFFFF << s);
+    return TRUE;
+}
+
+static BOOL rows(WORD y, UWORD h, const RClip *c, WORD *sy, WORD *n)
+{
+    WORD a = 0, b = (WORD)h;
+    if (y < c->y0)
+        a = c->y0 - y;
+    if (y + b > c->y1)
+        b = c->y1 - y;
+    *sy = a;
+    *n = b - a;
+    return *n > 0;
+}
+
+/* ---------------------------------------------------------------- tiles */
+
+typedef struct {
+    const UBYTE *src; /* plane 0 of the first word to copy */
+    UWORD words, lines;
+} TileJob;
+
+static void emit_tile(Ring *r, LONG off, const void *ctx)
+{
+    const TileJob *j = ctx;
+    int p;
+    blit_wait();
+    CUSTOM->bltcon0 = USE_A | USE_D | MT_COPY_A;
+    CUSTOM->bltcon1 = 0;
+    CUSTOM->bltafwm = 0xFFFF;
+    CUSTOM->bltalwm = 0xFFFF;
+    CUSTOM->bltamod = (WORD)(32 - j->words * 2);
+    CUSTOM->bltdmod = (WORD)(RING_W - j->words * 2);
+    for (p = 0; p < 8; p++) {
+        if (p)
+            blit_wait();
+        CUSTOM->bltapt = (APTR)(j->src + p * 4);
+        CUSTOM->bltdpt = r->plane[p] + off;
+        CUSTOM->bltsizv = j->lines;
+        CUSTOM->bltsizh = j->words;
+    }
+    r->blits += 8;
+}
+
+void ring_tile(Ring *r, WORD x, WORD y, const UWORD *tile, const RClip *c)
+{
+    WORD xw = x >> 4, w0 = c->x0 >> 4, w1 = c->x1 >> 4, sy, n;
+    TileJob j;
+    if (w0 < xw)
+        w0 = xw;
+    if (w1 > xw + 2)
+        w1 = xw + 2;
+    if (w1 <= w0 || !rows(y, 32, c, &sy, &n))
+        return;
+    j.src = (const UBYTE *)tile + sy * 32 + (w0 - xw) * 2;
+    j.words = (UWORD)(w1 - w0);
+    j.lines = (UWORD)n;
+    place(r, (LONG)ring_addr((LONG)w0 << 4, y + sy), (ULONG)(n - 1) * RING_W + j.words * 2, emit_tile, &j);
+}
+
+static void emit_clear(Ring *r, LONG off, const void *ctx)
+{
+    const TileJob *j = ctx;
+    int p;
+    blit_wait();
+    CUSTOM->bltcon0 = USE_D | MT_ZERO;
+    CUSTOM->bltcon1 = 0;
+    CUSTOM->bltdmod = (WORD)(RING_W - j->words * 2);
+    for (p = 0; p < 8; p++) {
+        if (p)
+            blit_wait();
+        CUSTOM->bltdpt = r->plane[p] + off;
+        CUSTOM->bltsizv = j->lines;
+        CUSTOM->bltsizh = j->words;
+    }
+    r->blits += 8;
+}
+
+void ring_clear(Ring *r, const RClip *c)
+{
+    TileJob j;
+    if (c->x1 <= c->x0 || c->y1 <= c->y0)
+        return;
+    j.src = NULL;
+    j.words = (UWORD)((c->x1 - c->x0) >> 4);
+    j.lines = (UWORD)(c->y1 - c->y0);
+    place(r, (LONG)ring_addr(c->x0, c->y0), (ULONG)(j.lines - 1) * RING_W + j.words * 2, emit_clear, &j);
+}
+
+/* ---------------------------------------------------------------- sprites */
+
+typedef struct {
+    const UBYTE *img, *mask; /* first source word of plane 0 */
+    UWORD srow;              /* bytes per plane row of the source */
+    Span sp;
+    UWORD lines;
+} SpriteJob;
+
+static void emit_sprite(Ring *r, LONG off, const void *ctx)
+{
+    const SpriteJob *j = ctx;
+    WORD smod = (WORD)(j->srow * 8 - j->sp.words * 2), dmod = (WORD)(RING_W - j->sp.words * 2);
+    int p;
+    blit_wait();
+    CUSTOM->bltcon0 = (j->sp.shift << ASHIFTSHIFT) | USE_A | USE_B | USE_C | USE_D | MT_COOKIE;
+    CUSTOM->bltcon1 = j->sp.shift << BSHIFTSHIFT;
+    CUSTOM->bltafwm = j->sp.fwm;
+    CUSTOM->bltalwm = j->sp.lwm;
+    CUSTOM->bltamod = smod;
+    CUSTOM->bltbmod = smod;
+    CUSTOM->bltcmod = dmod;
+    CUSTOM->bltdmod = dmod;
+    for (p = 0; p < 8; p++) {
+        UBYTE *d = r->plane[p] + off;
+        if (p)
+            blit_wait();
+        CUSTOM->bltapt = (APTR)j->mask;
+        CUSTOM->bltbpt = (APTR)(j->img + p * j->srow);
+        CUSTOM->bltcpt = d;
+        CUSTOM->bltdpt = d;
+        CUSTOM->bltsizv = j->lines;
+        CUSTOM->bltsizh = (UWORD)j->sp.words;
+    }
+    r->blits += 8;
+}
+
+void ring_sprite(Ring *r, WORD x, WORD y, UWORD w, UWORD h, const UWORD *img, const UWORD *mask, const RClip *c)
+{
+    SpriteJob j;
+    WORD sy, n;
+    ULONG soff;
+    if (!rows(y, h, c, &sy, &n) || !span(x, w, c, &j.sp))
+        return;
+    j.srow = (UWORD)(((w + 15) >> 4) * 2);
+    soff = (ULONG)sy * j.srow * 8 + j.sp.k0 * 2;
+    j.img = (const UBYTE *)img + soff;
+    j.mask = (const UBYTE *)mask + soff;
+    j.lines = (UWORD)n;
+    place(r, (LONG)(y + sy) * RING_W + j.sp.dstart * 2, (ULONG)(n - 1) * RING_W + j.sp.words * 2, emit_sprite, &j);
+}
+
+static void emit_shadow(Ring *r, LONG off, const void *ctx)
+{
+    const SpriteJob *j = ctx;
+    WORD dmod = (WORD)(RING_W - j->sp.words * 2);
+    UBYTE *d = r->plane[7] + off;
+    blit_wait();
+    CUSTOM->bltcon0 = (j->sp.shift << ASHIFTSHIFT) | USE_A | USE_C | USE_D | MT_A_OR_C;
+    CUSTOM->bltcon1 = 0;
+    CUSTOM->bltafwm = j->sp.fwm;
+    CUSTOM->bltalwm = j->sp.lwm;
+    CUSTOM->bltamod = (WORD)(j->srow - j->sp.words * 2);
+    CUSTOM->bltcmod = dmod;
+    CUSTOM->bltdmod = dmod;
+    CUSTOM->bltapt = (APTR)j->mask;
+    CUSTOM->bltcpt = d;
+    CUSTOM->bltdpt = d;
+    CUSTOM->bltsizv = j->lines;
+    CUSTOM->bltsizh = (UWORD)j->sp.words;
+    r->blits++;
+}
+
+void ring_shadow(Ring *r, WORD x, WORD y, UWORD w, UWORD h, const UWORD *mask, const RClip *c)
+{
+    SpriteJob j;
+    WORD sy, n;
+    if (!rows(y, h, c, &sy, &n) || !span(x, w, c, &j.sp))
+        return;
+    j.srow = (UWORD)(((w + 15) >> 4) * 2);
+    j.mask = (const UBYTE *)mask + (ULONG)sy * j.srow + j.sp.k0 * 2;
+    j.img = NULL;
+    j.lines = (UWORD)n;
+    place(r, (LONG)(y + sy) * RING_W + j.sp.dstart * 2, (ULONG)(n - 1) * RING_W + j.sp.words * 2, emit_shadow, &j);
+}

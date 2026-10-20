@@ -1,0 +1,58 @@
+/* The scrolling map buffer: 8 separate bitplanes, each a linear ring of RING_ROWS rows of
+ * RING_W bytes, so the display can scroll in hardware in both directions forever.
+ *
+ * Map pixel (x, y) lives at byte (y * RING_W + x / 8) mod RING_N of every plane. Any window
+ * of 704 x RING_ROWS map pixels is free of aliases, so it can be held at once: scrolling
+ * right reuses the bytes of the column that left on the left (one row down), scrolling
+ * down reuses the rows that left at the top. A display line that crosses the end of the ring
+ * reads on into a guard area that mirrors the start; the copper then moves the pointers back
+ * by RING_N for the following lines. Every blit that touches the start or crosses the end is
+ * done twice (at +-RING_N) so the guard areas stay in step.
+ *
+ * Each plane, guards included, stays inside one 64 KB page, so the copper only has to
+ * rewrite the low pointer words at the wrap: 8 MOVEs fit into the horizontal blank. */
+#ifndef H2_RING_H
+#define H2_RING_H
+
+#include <exec/types.h>
+
+#define RING_W 88    /* bytes per row: 704 pixels, one 64-pixel fetch block more than the view */
+#define RING_PX (RING_W * 8)
+#define RING_ROWS 528 /* 480 visible lines + room to draw ahead */
+#define RING_N ((ULONG)RING_W * RING_ROWS)
+#define RING_MAX_H 50 /* tallest sprite part */
+#define RING_GUARD ((RING_MAX_H + 3) * RING_W)
+#define RING_PLANE (RING_GUARD + RING_N + RING_GUARD)
+
+typedef struct {
+    UBYTE *mem;
+    ULONG memsize;
+    UBYTE *plane[8]; /* logical byte 0 of each plane (the front guard lies below it) */
+    ULONG blits;
+} Ring;
+
+/* Clip rectangle in map pixels, half-open; x0 and x1 multiples of 16. */
+typedef struct {
+    WORD x0, y0, x1, y1;
+} RClip;
+
+BOOL ring_alloc(Ring *r);
+void ring_free(Ring *r);
+
+/* Byte offset of map pixel (x, y) in every plane, in [0, RING_N). */
+static inline ULONG ring_addr(LONG x, LONG y)
+{
+    LONG a = (y * RING_W + (x >> 3)) % (LONG)RING_N;
+    return (ULONG)(a < 0 ? a + (LONG)RING_N : a);
+}
+
+/* Opaque 32x32 interleaved tile at a tile-aligned map position, clipped to c. */
+void ring_tile(Ring *r, WORD x, WORD y, const UWORD *tile, const RClip *c);
+/* Colour 0 over the clip rectangle (outside the map). */
+void ring_clear(Ring *r, const RClip *c);
+/* Masked sprite (interleaved image + 8x interleaved mask, as in sprites.bin). */
+void ring_sprite(Ring *r, WORD x, WORD y, UWORD w, UWORD h, const UWORD *img, const UWORD *mask, const RClip *c);
+/* Shadow: single-plane mask OR-ed into plane 7. */
+void ring_shadow(Ring *r, WORD x, WORD y, UWORD w, UWORD h, const UWORD *mask, const RClip *c);
+
+#endif

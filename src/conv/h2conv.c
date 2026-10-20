@@ -1,7 +1,9 @@
 /* h2conv -- converts the user's own Heroes of Might and Magic II data into the
  * Amiga planar formats. Builds on the host and on AmigaOS (it becomes the installer's tool).
  *
- * usage: h2conv <game dir> <out dir> [map file]
+ * usage: h2conv [-s] <game dir> <out dir> [map file]
+ *   -s  also build the sprite version of the right-hand panel (sprpanel.bin): 16 palette
+ *       entries are then kept free for its colours
  *   <game dir> holds DATA/HEROES2.AGG (+ optional DATA/HEROES2X.AGG) and, optionally,
  *   HEROES2.EXE, from which the original shadow (darkening) table is taken.
  *
@@ -13,6 +15,7 @@
  *   sprites.bin  the object sprites the map uses: interleaved planar image + mask + shadow
  *   scene.bin    the map's tiles and their draw lists referencing the two banks above
  *   ref-orig.ppm / ref-quant.ppm   host reference renders of the whole map
+ *   panel.bin / mini.bin   the interface panels (see ui.h), with .ppm previews
  * All multi-byte values in the .bin files are big-endian. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,6 +27,8 @@
 #include "mp2.h"
 #include "planar.h"
 #include "quant.h"
+#include "../common/layout.h"
+#include "ui.h"
 
 #define TILE 32
 
@@ -35,6 +40,7 @@ static uint8_t dark[256];
 static int have_dark;
 static Quant q;
 static char outdir[512];
+static int sprite_panel;
 
 static const char *outpath(const char *name)
 {
@@ -420,6 +426,7 @@ static void convert_map(const char *mappath, const uint8_t *til, size_t tillen)
         }
     write_ppm(outpath("ref-orig.ppm"), ofb, osh, fw, fh, 1);
     write_ppm(outpath("ref-quant.ppm"), fb, sh, fw, fh, 0);
+    ui_build(aggs, naggs, &q, fb, sh, fw, fh, sprite_panel, outpath);
     free(fb);
     free(sh);
     free(ofb);
@@ -442,8 +449,13 @@ int main(int argc, char **argv)
     OutBuf o;
     int i, off;
 
+    if (argc > 1 && !strcmp(argv[1], "-s")) {
+        sprite_panel = 1;
+        argc--;
+        argv++;
+    }
     if (argc < 3) {
-        fprintf(stderr, "usage: h2conv <game dir> <out dir> [map file]\n");
+        fprintf(stderr, "usage: h2conv [-s] <game dir> <out dir> [map file]\n");
         return 10;
     }
     snprintf(outdir, sizeof outdir, "%s", argv[2]);
@@ -482,8 +494,10 @@ int main(int argc, char **argv)
     }
 
     histogram(hist);
-    quant_build(pal6, hist, have_dark ? dark : NULL, &q);
-    printf("palette: 236 -> 128 colours (+128 shadow), mean error %.2f, worst %.1f (of 255)\n", q.mean_err, q.max_err);
+    quant_build(pal6, hist, have_dark ? dark : NULL, sprite_panel ? UI_SPRITE_COLOURS : UI_RESERVED_COLOURS, &q);
+    printf("palette: 236 -> %d colours (+%d shadow), mean error %.2f, worst %.1f (of 255)\n",
+           Q_BASE - (sprite_panel ? UI_SPRITE_COLOURS : UI_RESERVED_COLOURS), Q_BASE - (sprite_panel ? UI_SPRITE_COLOURS : UI_RESERVED_COLOURS), q.mean_err,
+           q.max_err);
 
     ob_init(&o);
     for (i = 0; i < 256; i++)

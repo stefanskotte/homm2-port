@@ -9,7 +9,6 @@
  *   SHOT    file to create once the final frame is on screen (for the test rig)
  *   TRACE   file to log progress to, unbuffered (for the test rig)
  * Cursor keys scroll the view while it waits. */
-#include <devices/timer.h>
 #include <dos/dos.h>
 #include <exec/memory.h>
 #include <graphics/gfx.h>
@@ -20,244 +19,21 @@
 #include <proto/exec.h>
 #include <proto/graphics.h>
 #include <proto/intuition.h>
-#include <proto/timer.h>
 #include <string.h>
 
+#include "assets.h"
 #include "blit.h"
 
-#define TILE 32
 #define VIEW_TILES 14
 #define VIEW_X 16
 #define VIEW_Y 16
 #define SCREEN_W 640
 #define SCREEN_H 480
 
-enum { L_OBJECT = 0, L_BACKGROUND = 1, L_SHADOW = 2, L_TERRAIN = 3, L_TOP = 4 };
-#define NO_DATA 0xFFFFFFFFUL
-
-struct Device *TimerBase;
-
-typedef struct {
-    WORD ox, oy;
-    UWORD w, h;
-    ULONG img, mask, shadow; /* offsets into the fast blob, NO_DATA if absent */
-    ULONG start, len;        /* contiguous span holding all three */
-    UBYTE *chip;             /* cached copy, valid while gen matches the pool's */
-    ULONG gen;
-} SpriteRec;
-
-typedef struct {
-    UWORD variant, nparts;
-    ULONG first;
-} SceneTile;
-
-typedef struct {
-    UBYTE *mem;
-    ULONG size, used, gen;
-    ULONG misses, bytes, flushes;
-} Pool;
-
-static UBYTE pal[768];
-static UWORD ntiles;
-static UBYTE *tiles_fast;      /* ntiles * 1024 */
-static UBYTE **tile_chip;      /* cached chip copy per tile */
-static ULONG *tile_gen;
-static UWORD nsprites;
-static SpriteRec *sprites;
-static UBYTE *sprite_fast;
-static UWORD map_w, map_h;
-static SceneTile *scene;
-static UWORD *parts;
-static Pool sprite_pool, tile_pool;
-
 static struct Screen *scr;
 static struct Window *win;
 static Target target;
 static Clip view_clip = { VIEW_X, VIEW_Y, VIEW_X + VIEW_TILES * TILE, VIEW_Y + VIEW_TILES * TILE };
-
-static struct MsgPort *timer_port;
-static struct TimeRequest *timer_req;
-static ULONG eclock_hz;
-
-/* Unbuffered progress log for the test rig (TRACE=file): survives a hang or crash. */
-static BPTR trace_fh;
-
-static void trace(const char *what)
-{
-    if (trace_fh) {
-        FPuts(trace_fh, what);
-        FPutC(trace_fh, '\n');
-        Flush(trace_fh);
-    }
-}
-
-/* ---------------------------------------------------------------- loading */
-
-static UBYTE *load(const char *dir, const char *name, ULONG *len, ULONG memflags)
-{
-    char path[256];
-    BPTR fh;
-    LONG size;
-    UBYTE *buf;
-
-    strncpy(path, dir, sizeof path - 32);
-    path[sizeof path - 32] = 0;
-    AddPart(path, name, sizeof path);
-    fh = Open(path, MODE_OLDFILE);
-    if (!fh) {
-        Printf("poc: cannot open %s\n", (ULONG)path);
-        return NULL;
-    }
-    Seek(fh, 0, OFFSET_END);
-    size = Seek(fh, 0, OFFSET_BEGINNING);
-    buf = AllocVec(size + 4, memflags);
-    if (buf && Read(fh, buf, size) != size) {
-        FreeVec(buf);
-        buf = NULL;
-    }
-    Close(fh);
-    if (!buf)
-        Printf("poc: cannot load %s (%ld bytes)\n", (ULONG)path, size);
-    *len = (ULONG)size;
-    return buf;
-}
-
-static inline UWORD be16(const UBYTE *p) { return (UWORD)((p[0] << 8) | p[1]); }
-static inline ULONG be32(const UBYTE *p) { return ((ULONG)be16(p) << 16) | be16(p + 2); }
-
-static BOOL fail(const char *why)
-{
-    Printf("poc: %s\n", (ULONG)why);
-    return FALSE;
-}
-
-static BOOL load_assets(const char *dir)
-{
-    ULONG len, i, blob_len;
-    UBYTE *p, *t, *s, *sc;
-
-    if (!(p = load(dir, "pal.bin", &len, MEMF_ANY)) || len != 768)
-        return fail("pal.bin missing or not 768 bytes");
-    CopyMem(p, pal, 768);
-    FreeVec(p);
-
-    if (!(t = load(dir, "tiles.bin", &len, MEMF_ANY)) || memcmp(t, "H2TL", 4))
-        return fail("tiles.bin missing or bad");
-    ntiles = be16(t + 4);
-    tiles_fast = t + 8;
-    tile_chip = AllocVec(ntiles * sizeof(UBYTE *), MEMF_CLEAR);
-    tile_gen = AllocVec(ntiles * sizeof(ULONG), MEMF_CLEAR);
-
-    if (!(s = load(dir, "sprites.bin", &len, MEMF_ANY)) || memcmp(s, "H2SP", 4))
-        return fail("sprites.bin missing or bad");
-    nsprites = be16(s + 4);
-    sprites = AllocVec(nsprites * sizeof(SpriteRec), MEMF_CLEAR);
-    if (!tile_chip || !tile_gen || !sprites)
-        return fail("out of memory for asset tables");
-    p = s + 8;
-    blob_len = be32(p + nsprites * 20UL);
-    sprite_fast = p + nsprites * 20UL + 4;
-    for (i = 0; i < nsprites; i++, p += 20) {
-        SpriteRec *r = &sprites[i];
-        ULONG plane_row = ((be16(p + 4) + 15) >> 4) * 2, h = be16(p + 6);
-        r->ox = (WORD)be16(p);
-        r->oy = (WORD)be16(p + 2);
-        r->w = be16(p + 4);
-        r->h = h;
-        r->img = be32(p + 8);
-        r->mask = be32(p + 12);
-        r->shadow = be32(p + 16);
-        /* Image, mask and shadow are stored back to back in that order. */
-        /* A sprite can be empty (fully transparent, or only lightening, which is dropped). */
-        r->start = r->img != NO_DATA ? r->img : r->shadow != NO_DATA ? r->shadow : 0;
-        r->len = (r->img != NO_DATA ? 2 * plane_row * NPLANES * h : 0) + (r->shadow != NO_DATA ? plane_row * h : 0);
-        if (r->start + r->len > blob_len) {
-            Printf("poc: sprite %ld lies outside the data (%ld+%ld > %ld)\n", i, r->start, r->len, blob_len);
-            return FALSE;
-        }
-    }
-
-    if (!(sc = load(dir, "scene.bin", &len, MEMF_ANY)) || memcmp(sc, "H2SC", 4))
-        return fail("scene.bin missing or bad");
-    map_w = be16(sc + 4);
-    map_h = be16(sc + 6);
-    scene = AllocVec((ULONG)map_w * map_h * sizeof(SceneTile), MEMF_ANY);
-    if (!scene)
-        return fail("out of memory for the scene");
-    p = sc + 8;
-    for (i = 0; i < (ULONG)map_w * map_h; i++, p += 8) {
-        scene[i].variant = be16(p);
-        scene[i].nparts = be16(p + 2);
-        scene[i].first = be32(p + 4);
-    }
-    parts = (UWORD *)(p + 4); /* big-endian u16s, native on the 68k */
-    return TRUE;
-}
-
-/* ---------------------------------------------------------------- chip caches */
-
-static BOOL pool_init(Pool *pl, ULONG size)
-{
-    memset(pl, 0, sizeof(*pl));
-    pl->mem = AllocVec(size, MEMF_CHIP);
-    pl->size = size;
-    pl->gen = 1;
-    return pl->mem != NULL;
-}
-
-static UBYTE *pool_alloc(Pool *pl, ULONG len)
-{
-    UBYTE *m;
-    len = (len + 4 + 7) & ~7UL; /* the blitter may read one word past the end */
-    if (pl->used + len > pl->size) {
-        blit_wait(); /* nothing may still be reading the old contents */
-        pl->gen++;
-        pl->used = 0;
-        pl->flushes++;
-    }
-    m = pl->mem + pl->used;
-    pl->used += len;
-    return m;
-}
-
-static SpriteRec *sprite_chip(UWORD id)
-{
-    SpriteRec *r = &sprites[id];
-    if (r->gen != sprite_pool.gen) {
-        r->chip = pool_alloc(&sprite_pool, r->len);
-        CopyMem(sprite_fast + r->start, r->chip, r->len);
-        r->gen = sprite_pool.gen;
-        sprite_pool.misses++;
-        sprite_pool.bytes += r->len;
-    }
-    return r;
-}
-
-static const UWORD *tile_in_chip(UWORD id)
-{
-    if (tile_gen[id] != tile_pool.gen) {
-        tile_chip[id] = pool_alloc(&tile_pool, 1024);
-        CopyMemQuick(tiles_fast + id * 1024UL, tile_chip[id], 1024);
-        tile_gen[id] = tile_pool.gen;
-        tile_pool.misses++;
-        tile_pool.bytes += 1024;
-    }
-    return (const UWORD *)tile_chip[id];
-}
-
-/* ---------------------------------------------------------------- timing */
-
-static ULONG now(void)
-{
-    struct EClockVal ev;
-    ReadEClock(&ev);
-    return ev.ev_lo;
-}
-
-static ULONG us_since(ULONG t0)
-{
-    return (ULONG)((unsigned long long)(now() - t0) * 1000000ULL / eclock_hz);
-}
 
 /* ---------------------------------------------------------------- rendering */
 
@@ -466,18 +242,11 @@ int main(void)
     if (args[4])
         wait_s = *(LONG *)args[4];
     if (args[6])
-        trace_fh = Open((CONST_STRPTR)args[6], MODE_NEWFILE);
+        trace_open((const char *)args[6]);
     trace("args ok");
 
-    timer_port = CreateMsgPort();
-    timer_req = timer_port ? (struct TimeRequest *)CreateIORequest(timer_port, sizeof(struct TimeRequest)) : NULL;
-    if (!timer_req || OpenDevice(TIMERNAME, UNIT_ECLOCK, (struct IORequest *)timer_req, 0))
+    if (!timer_open())
         goto out;
-    TimerBase = timer_req->tr_node.io_Device;
-    {
-        struct EClockVal ev;
-        eclock_hz = ReadEClock(&ev);
-    }
 
     trace("timer ok");
     if (!load_assets((const char *)args[0])) {
@@ -489,7 +258,7 @@ int main(void)
     if (vy > map_h - VIEW_TILES)
         vy = map_h - VIEW_TILES;
     trace("assets ok");
-    if (!pool_init(&sprite_pool, 640 * 1024) || !pool_init(&tile_pool, 256 * 1024)) {
+    if (!pools_init(640 * 1024, 256 * 1024)) {
         PutStr("poc: not enough chip memory for the caches\n");
         goto out;
     }
@@ -563,18 +332,9 @@ int main(void)
 
 out:
     close_display();
-    if (sprite_pool.mem)
-        FreeVec(sprite_pool.mem);
-    if (tile_pool.mem)
-        FreeVec(tile_pool.mem);
-    if (TimerBase)
-        CloseDevice((struct IORequest *)timer_req);
-    if (timer_req)
-        DeleteIORequest((struct IORequest *)timer_req);
-    if (timer_port)
-        DeleteMsgPort(timer_port);
-    if (trace_fh)
-        Close(trace_fh);
+    assets_free();
+    timer_close();
+    trace_close();
     FreeArgs(rda);
     return rc;
 }

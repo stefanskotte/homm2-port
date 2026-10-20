@@ -1,0 +1,5 @@
+FailAt 1000
+CD HOMM2:
+scroll poc-data X=20 Y=20 BENCH WAIT=1 TRACE=HOMM2:out/trace.txt >HOMM2:out/bench.txt
+Echo >HOMM2:out/rc "$RC"
+Echo >HOMM2:out/done "ok"

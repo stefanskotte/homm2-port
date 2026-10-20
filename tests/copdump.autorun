@@ -1,0 +1,3 @@
+FailAt 1000
+HOMM2:copdump HOMM2:out/copdump.txt
+Echo >HOMM2:out/done "ok"

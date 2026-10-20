@@ -1,0 +1,4 @@
+FailAt 1000
+HOMM2:disptest 28,c8,88,0,1,s1 28,c8,88,0,2,s2 28,c8,88,0,3,s3 28,c8,88,24,1,s1d
+Echo >HOMM2:out/rc "$RC"
+Echo >HOMM2:out/done "ok"

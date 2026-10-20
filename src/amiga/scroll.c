@@ -1,0 +1,630 @@
+/* Scrolling proof of concept: the adventure map in a hardware-scrolled band above a panel.
+ *
+ * The map lives in a ring buffer (ring.h) that only gets the strips scrolling brings into
+ * view; the copper scrolls it, wraps it and switches to the panel bitmap below it.
+ *
+ * The display is scrolled by the hardware alone: per frame only the copper's bitplane
+ * pointers and BPLCON1 fine scroll change; nothing on screen is copied or redrawn.
+ *
+ * usage: scroll DIR/A,X/N,Y/N,MODE/K,BENCH/S,WAIT/N,TRACE/K,BLITSTRIPS/S,SPRITES/S
+ *   DIR    h2conv output: pal.bin tiles.bin sprites.bin scene.bin panel.bin mini.bin
+ *   X, Y   starting map tile (top left of the view)
+ *   MODE   PANEL (default), MINI or FULL
+ *   BENCH  run the scripted pan, report timings and ask the rig for screenshots
+ *   WAIT   with BENCH: seconds to stay up afterwards (default 0); otherwise run until Esc
+ *   BLITSTRIPS  draw new strips with blitter cookie-cuts instead of copying CPU composites
+ *   SPRITES  the original layout instead: the right-hand panel as sprites over a full-width
+ *          map (sprpanel.h; needs data converted with h2conv -s)
+ * Keys: cursors scroll, Space switches between the full panel and the mini panel (with
+ * SPRITES: between the sprite panel and none), F toggles the panel off and on, Esc quits.
+ * Mouse: the arrow button at the panel's top right does what Space does; pushing the
+ * pointer against a screen edge scrolls. */
+#include <dos/dos.h>
+#include <exec/memory.h>
+#include <intuition/intuition.h>
+#include <proto/dos.h>
+#include <proto/exec.h>
+#include <string.h>
+
+#include "../common/layout.h"
+#include "assets.h"
+#include "blit.h"
+#include "display.h"
+#include "mapcomp.h"
+#include "pointer.h"
+#include "ring.h"
+#include "sprpanel.h"
+
+enum { M_PANEL, M_MINI, M_FULL, M_SPRITE };
+static const UWORD band_px[4] = { 320, 452, 480, 480 }; /* screen lines of map per mode */
+
+#define SCREEN_W 640
+#define COP_WORDS 512
+#define EARLY_DDFSTRT 0x0028 /* one 64-pixel block before the left edge, for fine scrolling */
+#define EARLY_DDFSTOP 0x00C8
+#define MAX_EVENTS 8
+
+typedef struct {
+    UBYTE *plane[8];
+    UWORD h;
+    ULONG size;
+} Panel;
+
+static Ring ring;
+static Panel panel, mini;
+static UWORD *lists[2][2]; /* [buffer][field] */
+static UWORD *null_sprite;
+static UBYTE *null_sprite_mem;
+static int back;
+static UWORD color0_hi, color0_lo;
+
+/* The window of the map held in the ring: [c0, c0 + RING_PX) x [r0, r0 + RING_ROWS). */
+static LONG c0, r0;
+
+typedef struct {
+    ULONG strips, blits, us, worst_us, frames, late;
+} Stats;
+static Stats stats;
+
+/* ---------------------------------------------------------------- map drawing */
+
+enum { P_BACKGROUND, P_SHADOW, P_OBJECT, P_TOP, P_COUNT };
+
+static BOOL part_in_pass(UWORD layer, int pass)
+{
+    switch (pass) {
+    case P_BACKGROUND: return layer == L_TERRAIN || layer == L_BACKGROUND;
+    case P_SHADOW: return layer == L_SHADOW;
+    case P_OBJECT: return layer == L_OBJECT;
+    default: return layer == L_TOP;
+    }
+}
+
+static LONG floor_div(LONG a, LONG b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
+
+/* Draw the map rectangle c (map pixels) into the ring, in the game's layer order. */
+static void draw_region(const RClip *c)
+{
+    LONG tx0 = floor_div(c->x0, TILE), tx1 = floor_div(c->x1 - 1, TILE);
+    LONG ty0 = floor_div(c->y0, TILE), ty1 = floor_div(c->y1 - 1, TILE), tx, ty;
+    int pass;
+
+    for (ty = ty0; ty <= ty1; ty++)
+        for (tx = tx0; tx <= tx1; tx++) {
+            if (tx < 0 || ty < 0 || tx >= map_w || ty >= map_h) {
+                RClip o = { (WORD)(tx * TILE), (WORD)(ty * TILE), (WORD)(tx * TILE + TILE), (WORD)(ty * TILE + TILE) };
+                if (o.x0 < c->x0) o.x0 = c->x0;
+                if (o.x1 > c->x1) o.x1 = c->x1;
+                if (o.y0 < c->y0) o.y0 = c->y0;
+                if (o.y1 > c->y1) o.y1 = c->y1;
+                ring_clear(&ring, &o);
+                continue;
+            }
+            ring_tile(&ring, (WORD)(tx * TILE), (WORD)(ty * TILE), tile_in_chip(scene[ty * map_w + tx].variant), c);
+        }
+
+    /* Parts reach up to 18 pixels into the tile below, so start one row higher. */
+    for (pass = P_BACKGROUND; pass < P_COUNT; pass++)
+        for (ty = ty0 - 1; ty <= ty1; ty++) {
+            if (ty < 0 || ty >= map_h)
+                continue;
+            for (tx = tx0; tx <= tx1; tx++) {
+                const SceneTile *s;
+                const UWORD *pp;
+                UWORD n;
+                if (tx < 0 || tx >= map_w)
+                    continue;
+                s = &scene[ty * map_w + tx];
+                pp = parts + s->first;
+                for (n = 0; n < s->nparts; n++)
+                    if (part_in_pass(pp[n] >> 13, pass)) {
+                        SpriteRec *r = sprite_chip(pp[n] & 0x1FFF);
+                        UBYTE *base = r->chip - r->start;
+                        WORD x = (WORD)(tx * TILE + r->ox), y = (WORD)(ty * TILE + r->oy);
+                        if (r->img != NO_DATA)
+                            ring_sprite(&ring, x, y, r->w, r->h, (UWORD *)(base + r->img), (UWORD *)(base + r->mask), c);
+                        if (r->shadow != NO_DATA)
+                            ring_shadow(&ring, x, y, r->w, r->h, (UWORD *)(base + r->shadow), c);
+                    }
+            }
+        }
+}
+
+static BOOL blit_strips, have_pointer;
+
+/* Copy the composites of every tile the rectangle touches. */
+static void put_region(const RClip *c)
+{
+    LONG tx0 = floor_div(c->x0, TILE), tx1 = floor_div(c->x1 - 1, TILE);
+    LONG ty0 = floor_div(c->y0, TILE), ty1 = floor_div(c->y1 - 1, TILE), tx, ty;
+    for (ty = ty0; ty <= ty1; ty++)
+        for (tx = tx0; tx <= tx1; tx++)
+            ring_put_comp(&ring, tx, ty, comp_get(tx, ty), c);
+}
+
+static void strip(LONG x0, LONG y0, LONG x1, LONG y1)
+{
+    RClip c = { (WORD)x0, (WORD)y0, (WORD)x1, (WORD)y1 };
+    if (blit_strips)
+        draw_region(&c);
+    else
+        put_region(&c);
+    stats.strips++;
+}
+
+/* Where the ring window should be for a view at (vx, vy): some slack on every side so the
+ * strips are drawn before they scroll into sight. */
+static LONG want_c0(LONG vx) { return floor_div(vx, 16) * 16 - 32; }
+static LONG want_r0(LONG vy) { return floor_div(vy, 16) * 16 - 16; }
+
+/* Bring the ring window to the view, one 16-pixel strip at a time. */
+static void follow(LONG vx, LONG vy)
+{
+    LONG wc = want_c0(vx), wr = want_r0(vy);
+    while (c0 < wc) {
+        strip(c0 + RING_PX, r0, c0 + RING_PX + 16, r0 + RING_ROWS);
+        c0 += 16;
+    }
+    while (c0 > wc) {
+        c0 -= 16;
+        strip(c0, r0, c0 + 16, r0 + RING_ROWS);
+    }
+    while (r0 < wr) {
+        strip(c0, r0 + RING_ROWS, c0 + RING_PX, r0 + RING_ROWS + 16);
+        r0 += 16;
+    }
+    while (r0 > wr) {
+        r0 -= 16;
+        strip(c0, r0, c0 + RING_PX, r0 + 16);
+    }
+}
+
+static void fill(LONG vx, LONG vy)
+{
+    c0 = want_c0(vx);
+    r0 = want_r0(vy);
+    strip(c0, r0, c0 + RING_PX, r0 + RING_ROWS);
+}
+
+/* ---------------------------------------------------------------- copper */
+
+static UWORD scroll_bits(UWORD d)
+{
+    UWORD sh = (UWORD)(d * 2); /* hires pixels -> 35 ns units */
+    UWORD v = (UWORD)(((sh >> 2) & 15) | ((sh & 3) << 8) | (((sh >> 6) & 3) << 10));
+    return (UWORD)(v | ((v & 15) << 4) | ((sh & 3) << 12) | (((sh >> 6) & 3) << 14));
+}
+
+/* Mid-screen copper work, emitted in beam order. */
+typedef struct {
+    UWORD line, hpos, kind, arg;
+} Event;
+enum { E_WRAP, E_PANEL, E_BAND };
+
+static void build(UWORD *list, int field, LONG vx, LONG vy, int mode)
+{
+    BOOL sprites = mode == M_SPRITE;
+    /* First fetched pixel, 64-pixel aligned. With fine scrolling the fetch starts one block
+     * left of the screen and the delay d brings pixel vx to the left edge; the sprite panel
+     * needs the standard fetch, so there vx itself is 64-pixel aligned and d is 0. */
+    LONG q = sprites ? vx : floor_div(vx - 1, 64) * 64;
+    UWORD d = (UWORD)(sprites ? 0 : q + 64 - vx);
+    ULONG a0 = ring_addr(q, vy + field), iw;
+    UWORD lines = band_px[mode] / 2, n;
+    const Panel *pn = mode == M_PANEL ? &panel : mode == M_MINI ? &mini : NULL;
+    Event ev[MAX_EVENTS];
+    int nev = 0, i, j, p;
+    Cop c;
+
+    cop_init(&c, list, COP_WORDS);
+    cop_move(&c, R_FMODE, 0x000F);
+    cop_move(&c, R_BPLCON0, DISP_BPLCON0);
+    cop_move(&c, R_BPLCON1, scroll_bits(d));
+    cop_move(&c, R_BPLCON2, 0x0224);
+    /* Colour 0 (border and the blank line) is reloaded every frame: something in the OS
+     * resets it while the display is taken over. */
+    cop_move(&c, R_BPLCON3, 0x0C80);
+    cop_move(&c, R_COLOR, color0_hi);
+    cop_move(&c, R_BPLCON3, 0x0E80);
+    cop_move(&c, R_COLOR, color0_lo);
+    cop_move(&c, R_BPLCON3, 0x0C80);
+    cop_move(&c, R_BPLCON4, 0x00FF); /* sprite colours from 240: pointer 249..251, sprite panel 241..255 */
+    cop_move(&c, R_DIWSTRT, DISP_DIWSTRT);
+    cop_move(&c, R_DIWSTOP, DISP_DIWSTOP);
+    cop_move(&c, R_DIWHIGH, DISP_DIWHIGH);
+    cop_move(&c, R_DDFSTRT, sprites ? DISP_DDFSTRT : EARLY_DDFSTRT);
+    cop_move(&c, R_DDFSTOP, sprites ? DISP_DDFSTOP : EARLY_DDFSTOP);
+    cop_move(&c, R_BPL1MOD, RING_W); /* interlace: skip the other field's row */
+    cop_move(&c, R_BPL2MOD, RING_W);
+    for (p = 0; p < 8; p++)
+        cop_ptr(&c, R_BPLPT + 4 * p, ring.plane[p] + a0);
+    for (n = 0; n < 8; n++)
+        cop_ptr(&c, R_SPRPT + 4 * n,
+                sprites ? (n < SPR_PANEL_SPRITES ? sprpanel_sprite(n, field) : null_sprite)
+                        : (n == UI_POINTER_SPRITE && have_pointer ? pointer_sprite(field) : null_sprite));
+    if (sprites)
+        sprpanel_band_colours(&c, 0);
+
+    /* The line that crosses the end of the ring reads on into the guard; after it the
+     * pointers go back by RING_N. Only the low words change (see ring.h). The write must
+     * fall between the line's last fetch and the next line's first. */
+    iw = (RING_N - a0 + 2 * RING_W - 1) / (2 * RING_W);
+    if (iw < lines) {
+        Event e = { (UWORD)(sprites ? iw : iw - 1), (UWORD)(sprites ? 0x06 : 0xDA), E_WRAP, 0 };
+        ev[nev++] = e;
+    }
+    if (pn) {
+        Event e = { lines, 0x00, E_PANEL, 0 };
+        ev[nev++] = e;
+    }
+    if (sprites)
+        for (i = 1; i < sprpanel_bands() && nev < MAX_EVENTS; i++) {
+            /* Just before the band's first line in this field; the copper is done well
+             * before the beam reaches the panel at the right. */
+            Event e = { (UWORD)((sprpanel_band_line(i) - field + 1) / 2), 0x00, E_BAND, (UWORD)i };
+            ev[nev++] = e;
+        }
+    for (i = 1; i < nev; i++)
+        for (j = i; j > 0 && (ev[j - 1].line > ev[j].line ||
+                              (ev[j - 1].line == ev[j].line && ev[j - 1].hpos > ev[j].hpos));
+             j--) {
+            Event t = ev[j];
+            ev[j] = ev[j - 1];
+            ev[j - 1] = t;
+        }
+
+    for (i = 0; i < nev; i++) {
+        cop_wait(&c, DISP_FIRST_LINE + ev[i].line, ev[i].hpos);
+        switch (ev[i].kind) {
+        case E_WRAP:
+            for (p = 0; p < 8; p++)
+                cop_move(&c, R_BPLPT + 4 * p + 2, (UWORD)(ULONG)(ring.plane[p] + a0 + iw * 2 * RING_W - RING_N));
+            break;
+        case E_PANEL:
+            /* One blank line between map and panel gives the copper time to switch. */
+            cop_move(&c, R_BPLCON0, DISP_BPLCON0_OFF);
+            cop_move(&c, R_BPLCON1, 0);
+            for (p = 0; p < 8; p++)
+                cop_ptr(&c, R_BPLPT + 4 * p, pn->plane[p] + (2 + field) * RING_W);
+            cop_wait(&c, DISP_FIRST_LINE + lines + 1, 0x00);
+            cop_move(&c, R_BPLCON0, DISP_BPLCON0);
+            break;
+        case E_BAND:
+            sprpanel_band_colours(&c, ev[i].arg);
+            break;
+        }
+    }
+    cop_end(&c);
+}
+
+static void show(LONG vx, LONG vy, int mode)
+{
+    back ^= 1;
+    build(lists[back][0], 0, vx, vy, mode);
+    build(lists[back][1], 1, vx, vy, mode);
+    display_show(lists[back][0], lists[back][1]);
+}
+
+/* ---------------------------------------------------------------- loading */
+
+static BOOL load_panel(const char *dir, const char *name, Panel *pn)
+{
+    ULONG len, plane_bytes;
+    UBYTE *f = load_file(dir, name, &len, MEMF_ANY), *chip;
+    int p;
+    if (!f)
+        return FALSE;
+    if (memcmp(f, "H2PN", 4) || ((f[4] << 8) | f[5]) != RING_PX) {
+        Printf("%s: not a %ld-pixel panel\n", (ULONG)name, (LONG)RING_PX);
+        FreeVec(f);
+        return FALSE;
+    }
+    pn->h = (UWORD)((f[6] << 8) | f[7]);
+    plane_bytes = (ULONG)RING_W * pn->h;
+    /* AllocMem, not AllocVec: the 64-bit bitplane fetch needs 8-byte aligned pointers. */
+    chip = AllocMem(plane_bytes * 8, MEMF_CHIP);
+    if (!chip) {
+        FreeVec(f);
+        return FALSE;
+    }
+    CopyMem(f + 8, chip, plane_bytes * 8);
+    pn->size = plane_bytes * 8;
+    for (p = 0; p < 8; p++)
+        pn->plane[p] = chip + p * plane_bytes;
+    FreeVec(f);
+    return TRUE;
+}
+
+/* ---------------------------------------------------------------- test rig */
+
+static BOOL exists(const char *path)
+{
+    BPTR l = Lock(path, ACCESS_READ);
+    if (l)
+        UnLock(l);
+    return l != 0;
+}
+
+/* Ask emu/run.sh for a screenshot labelled label and wait until it is taken. */
+static void shot(const char *label)
+{
+    char path[64];
+    BPTR fh;
+    int t;
+    strcpy(path, "HOMM2:out/shot.");
+    strcat(path, label);
+    if ((fh = Open(path, MODE_NEWFILE))) {
+        FPuts(fh, "0.5");
+        Close(fh);
+    }
+    strcpy(path, "HOMM2:out/taken.");
+    strcat(path, label);
+    for (t = 0; t < 400 && !exists(path); t++)
+        display_wait_frame();
+}
+
+/* ---------------------------------------------------------------- main */
+
+/* Script panel states, mapped to the layout's modes: on, the alternative, off; or a click
+ * of the switch button. */
+enum { S_ON, S_ALT, S_OFF, S_CLICK, S_KEEP = -1 };
+
+typedef struct {
+    WORD frames, dx, dy, state;
+    const char *shot; /* screenshot before the segment, or NULL */
+} Segment;
+
+static const Segment script[] = {
+    { 1, 0, 0, S_ON, "panel" },
+    { 128, 8, 0, S_KEEP, NULL },   /* right */
+    { 1, 0, 0, S_KEEP, "right" },
+    { 96, 0, 8, S_KEEP, NULL },    /* down */
+    { 64, -8, -8, S_KEEP, NULL },  /* up-left */
+    { 1, 0, 0, S_CLICK, "mini" },
+    { 64, 16, 4, S_KEEP, NULL },   /* fast */
+    { 1, 0, 0, S_OFF, "full" },
+    { 64, -12, 6, S_KEEP, NULL },  /* full screen */
+    { 1, 0, 0, S_ON, NULL },
+    { 1, 0, 0, S_CLICK, "click" }, /* full panel -> mini by the button */
+    { 1, 0, 0, S_CLICK, "end" },   /* and back */
+};
+
+static BOOL sprite_layout;
+
+/* Is (x, y) on the panel's switch button? */
+static BOOL on_toggle(int mode, WORD x, WORD y)
+{
+    WORD top = mode == M_PANEL ? UI_PANEL_Y + UI_TOGGLE_PANEL_Y : mode == M_MINI ? UI_MINI_Y + UI_TOGGLE_MINI_Y : -1;
+    return top >= 0 && x >= UI_TOGGLE_X && x < UI_TOGGLE_X + UI_TOGGLE_W && y >= top && y < top + UI_TOGGLE_H;
+}
+
+static int toggled(int mode)
+{
+    return mode == M_PANEL ? M_MINI : mode == M_MINI ? M_PANEL : mode;
+}
+
+static int state_mode(int st)
+{
+    if (st == S_OFF)
+        return M_FULL;
+    return sprite_layout ? M_SPRITE : st == S_ON ? M_PANEL : M_MINI;
+}
+
+static void clamp(LONG *vx, LONG *vy, int mode)
+{
+    LONG mx = (LONG)map_w * TILE - (mode == M_SPRITE ? SPR_PANEL_X : SCREEN_W), my = (LONG)map_h * TILE - band_px[mode];
+    if (*vx > mx) *vx = mx;
+    if (*vy > my) *vy = my;
+    if (*vx < 0) *vx = 0;
+    if (*vy < 0) *vy = 0;
+}
+
+static void frame(LONG vx, LONG vy, int mode)
+{
+    ULONG t0 = now(), us, before = display_frames();
+    ULONG b0 = ring.blits;
+    if (mode == M_SPRITE)
+        vx = floor_div(vx, 64) * 64; /* no fine horizontal scroll under the sprite panel */
+    blit_begin(FALSE);
+    follow(vx, vy);
+    blit_end();
+    us = us_since(t0);
+    stats.us += us;
+    stats.blits += ring.blits - b0;
+    if (us > stats.worst_us)
+        stats.worst_us = us;
+    show(vx, vy, mode);
+    if (display_frames() != before)
+        stats.late++; /* the work did not fit in the frame it started in */
+    stats.frames++;
+    display_wait_frame();
+}
+
+int main(void)
+{
+    static const char tmpl[] = "DIR/A,X/N,Y/N,MODE/K,BENCH/S,WAIT/N,TRACE/K,BLITSTRIPS/S,SPRITES/S";
+    LONG args[9] = { 0 };
+    struct RDArgs *rda = ReadArgs(tmpl, args, NULL);
+    LONG vx = 0, vy = 0;
+    int mode = M_PANEL, rc = RETURN_FAIL, b, f;
+
+    if (!rda) {
+        PrintFault(IoErr(), "scroll");
+        return RETURN_FAIL;
+    }
+    if (args[6])
+        trace_open((const char *)args[6]);
+    blit_strips = args[7] != 0;
+    sprite_layout = args[8] != 0;
+    if (args[1])
+        vx = *(LONG *)args[1] * TILE;
+    if (args[2])
+        vy = *(LONG *)args[2] * TILE;
+    if (args[3]) {
+        const char *m = (const char *)args[3];
+        mode = (m[0] | 0x20) == 'm' ? M_MINI : (m[0] | 0x20) == 'f' ? M_FULL : M_PANEL;
+    }
+    if (sprite_layout && mode != M_FULL)
+        mode = M_SPRITE;
+    if (!timer_open() || !load_assets((const char *)args[0]))
+        goto out;
+    trace("assets");
+    if (!load_panel((const char *)args[0], "panel.bin", &panel) || !load_panel((const char *)args[0], "mini.bin", &mini))
+        goto out;
+    if (sprite_layout && !sprpanel_load((const char *)args[0]))
+        goto out;
+    have_pointer = !sprite_layout && pointer_load((const char *)args[0], pal);
+    if (!comp_init()) {
+        PutStr("scroll: not enough fast memory for the map composites\n");
+        goto out;
+    }
+    if (!pools_init(512 * 1024, 192 * 1024) || !ring_alloc(&ring)) {
+        PutStr("scroll: not enough chip memory\n");
+        goto out;
+    }
+    for (b = 0; b < 2; b++)
+        for (f = 0; f < 2; f++)
+            if (!(lists[b][f] = AllocVec(COP_WORDS * 2, MEMF_CHIP)))
+                goto out;
+    if (!(null_sprite_mem = AllocVec(64, MEMF_CHIP | MEMF_CLEAR)))
+        goto out;
+    null_sprite = (UWORD *)(((ULONG)null_sprite_mem + 7) & ~7UL); /* 64-bit sprite fetch: 8-byte aligned */
+    Printf("map %ldx%ld; chip free %ld KB after allocation\n", (LONG)map_w, (LONG)map_h, AvailMem(MEMF_CHIP) / 1024);
+    clamp(&vx, &vy, mode);
+    trace("memory");
+
+    {
+        ULONG t0 = now();
+        blit_begin(FALSE);
+        fill(vx, vy);
+        blit_end();
+        Printf("initial fill of the %ldx%ld ring (%s): %ld ms, %ld blits, %ld tiles composed\n", (LONG)RING_PX,
+               (LONG)RING_ROWS, (ULONG)(blit_strips ? "blitter" : "cpu composites"), us_since(t0) / 1000, ring.blits,
+               comp_composed());
+    }
+    if (!display_open()) {
+        PutStr("scroll: cannot take over the display\n");
+        goto out;
+    }
+    trace("display");
+    display_palette(pal);
+    color0_hi = (UWORD)(((pal[0] & 0xF0) << 4) | (pal[1] & 0xF0) | (pal[2] >> 4));
+    color0_lo = (UWORD)(((pal[0] & 0x0F) << 8) | ((pal[1] & 0x0F) << 4) | (pal[2] & 0x0F));
+    show(vx, vy, mode);
+    display_wait_frame();
+    memset(&stats, 0, sizeof stats);
+
+    if (args[4]) {
+        const Segment *s;
+        for (s = script; s < script + sizeof script / sizeof *script; s++) {
+            if (s->state == S_CLICK) {
+                /* Click the switch button as the user would: move the pointer there first. */
+                WORD bx = UI_TOGGLE_X + 5, by = (WORD)((mode == M_MINI ? UI_MINI_Y + UI_TOGGLE_MINI_Y
+                                                                         : UI_PANEL_Y + UI_TOGGLE_PANEL_Y) + 5);
+                if (sprite_layout)
+                    mode = state_mode(S_ALT);
+                else {
+                    if (have_pointer)
+                        pointer_move(bx, by);
+                    if (on_toggle(mode, bx, by))
+                        mode = toggled(mode);
+                }
+            } else if (s->state != S_KEEP)
+                mode = state_mode(s->state);
+            if (s->shot) {
+                char label[32];
+                strcpy(label, sprite_layout ? "spr-" : "");
+                strcat(label, s->shot);
+                clamp(&vx, &vy, mode);
+                frame(vx, vy, mode);
+                display_wait_frame();
+                shot(label);
+                trace(label);
+            }
+            for (f = 0; f < s->frames; f++) {
+                vx += s->dx;
+                vy += s->dy;
+                clamp(&vx, &vy, mode);
+                frame(vx, vy, mode);
+            }
+        }
+        Printf("scripted pan: %ld frames, %ld late; strips %ld, blits %ld\n", stats.frames, stats.late, stats.strips,
+               stats.blits);
+        Printf("  drawing per frame: avg %ld.%ld ms, worst %ld.%ld ms; per strip %ld.%ld ms\n",
+               stats.us / stats.frames / 1000, (stats.us / stats.frames / 100) % 10, stats.worst_us / 1000,
+               (stats.worst_us / 100) % 10, stats.strips ? stats.us / stats.strips / 1000 : 0,
+               stats.strips ? (stats.us / stats.strips / 100) % 10 : 0);
+        Printf("  sprite cache: %ld misses, %ld flushes; tiles composed %ld\n", sprite_pool.misses, sprite_pool.flushes,
+               comp_composed());
+        Printf("  frames %ld, of which arrived long %ld\n", display_frames(), display_long_frames_seen());
+        for (f = 0; f < (args[5] ? *(LONG *)args[5] : 0) * 50; f++)
+            display_wait_frame();
+    } else {
+        struct Window *w = display_window();
+        BOOL done = FALSE;
+        BYTE kx = 0, ky = 0, mx = 0, my = 0;
+        while (!done) {
+            struct IntuiMessage *m;
+            while ((m = (struct IntuiMessage *)GetMsg(w->UserPort))) {
+                ULONG cls = m->Class;
+                UWORD code = m->Code;
+                WORD px = m->MouseX, py = m->MouseY;
+                ReplyMsg((struct Message *)m);
+                if (cls == IDCMP_MOUSEMOVE || cls == IDCMP_MOUSEBUTTONS) {
+                    if (have_pointer)
+                        pointer_move(px, py);
+                    /* Edge scrolling, as in the original. */
+                    mx = (BYTE)(px <= 2 ? -1 : px >= SCREEN_W - 3 ? 1 : 0);
+                    my = (BYTE)(py <= 2 ? -1 : py >= 477 ? 1 : 0);
+                    if (cls == IDCMP_MOUSEBUTTONS && code == SELECTDOWN && on_toggle(mode, px, py))
+                        mode = toggled(mode);
+                } else if (cls == IDCMP_RAWKEY) {
+                    BOOL up = (code & IECODE_UP_PREFIX) != 0;
+                    switch (code & 0x7F) {
+                    case 0x45: done = TRUE; break;
+                    case 0x4C: ky = up ? 0 : -1; break;
+                    case 0x4D: ky = up ? 0 : 1; break;
+                    case 0x4F: kx = up ? 0 : -1; break;
+                    case 0x4E: kx = up ? 0 : 1; break;
+                    case 0x40:
+                        if (!up)
+                            mode = sprite_layout ? (mode == M_SPRITE ? M_FULL : M_SPRITE)
+                                                 : (mode == M_PANEL ? M_MINI : M_PANEL);
+                        break;
+                    case 0x23:
+                        if (!up)
+                            mode = mode == M_FULL ? state_mode(S_ON) : M_FULL;
+                        break;
+                    }
+                }
+            }
+            vx += (kx ? kx : mx) * 8;
+            vy += (ky ? ky : my) * 8;
+            clamp(&vx, &vy, mode);
+            frame(vx, vy, mode);
+        }
+    }
+    trace("exit");
+    rc = RETURN_OK;
+
+out:
+    display_show(NULL, NULL);
+    display_close();
+    ring_free(&ring);
+    for (b = 0; b < 2; b++)
+        for (f = 0; f < 2; f++)
+            FreeVec(lists[b][f]);
+    FreeVec(null_sprite_mem);
+    if (panel.plane[0])
+        FreeMem(panel.plane[0], panel.size);
+    if (mini.plane[0])
+        FreeMem(mini.plane[0], mini.size);
+    comp_free();
+    sprpanel_free();
+    pointer_free();
+    assets_free();
+    timer_close();
+    trace_close();
+    FreeArgs(rda);
+    return rc;
+}
