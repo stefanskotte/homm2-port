@@ -49,6 +49,9 @@ void comp_mover_tiles(const Mover *m, LONG *tx0, LONG *ty0, LONG *tx1, LONG *ty1
 /* The selected hero's route: per map tile the sprite id + 1 of its mark, 0 for none. The
  * marks go over everything (fheroes2 draws them last). NULL for no route. */
 void comp_set_marks(const UWORD *marks);
+/* The fog of war over the map (fog.h dir cache of the human player), NULL for none. Fogged
+ * tiles get the fog clouds over everything. */
+void comp_set_fog(const UWORD *fog_dir);
 /* Compose (tx, ty) again the next time it is asked for. */
 void comp_dirty(LONG tx, LONG ty);
 

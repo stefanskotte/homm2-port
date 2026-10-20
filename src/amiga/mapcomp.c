@@ -4,7 +4,10 @@
 #include <proto/exec.h>
 #include <string.h>
 
+#include "../game/fogtile.h"
+#include "../game/pass.h"
 #include "assets.h"
+#include "fogdraw.h"
 
 #define COMP_LONGS (8 * TILE)
 #define SLOTS 1024 /* 1 MB of composites: the ring window holds 374 tiles */
@@ -26,6 +29,7 @@ static UWORD nmovers;
 static UWORD *mv_head; /* per map tile: first mover standing there + 1 */
 static UWORD *mv_next; /* per mover: the next one on the same tile + 1 */
 static const UWORD *marks;
+static const UWORD *fog_dir;
 static UBYTE rev8[256]; /* bit-reversed bytes, for mirrored sprites */
 
 BOOL comp_init(void)
@@ -262,6 +266,11 @@ static void compose_movers(ULONG *c, LONG tx, LONG ty, int slot)
     }
 }
 
+void comp_set_fog(const UWORD *f)
+{
+    fog_dir = f;
+}
+
 void comp_set_marks(const UWORD *m)
 {
     marks = m;
@@ -369,6 +378,11 @@ static void compose(ULONG *c, LONG tx, LONG ty)
     int pass, k;
     UWORD n;
 
+    if (fog_dir && fog_dir[ty * map_w + tx] == DIRECTION_ALL) {
+        int flip, k = fog_tile_for(DIRECTION_ALL, (int)tx, (int)ty, &flip);
+        fogdraw_tile(c, k, flip); /* fully fogged: the cloud covers it all */
+        return;
+    }
     ground_tile(t->variant, c);
 
     /* Each pass over the tile above (its parts reach down into this one), then this tile. */
@@ -413,6 +427,11 @@ static void compose(ULONG *c, LONG tx, LONG ty)
     }
     if (marks)
         compose_marks(c, tx, ty);
+    if (fog_dir && fog_dir[ty * map_w + tx]) {
+        int flip, k = fog_tile_for(fog_dir[ty * map_w + tx], (int)tx, (int)ty, &flip);
+        if (k >= 0)
+            fogdraw_tile(c, k, flip);
+    }
 }
 
 const ULONG *comp_get(LONG tx, LONG ty)

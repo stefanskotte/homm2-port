@@ -1,0 +1,102 @@
+#include "fogdraw.h"
+
+#include <exec/memory.h>
+#include <proto/dos.h>
+#include <proto/exec.h>
+#include <string.h>
+
+#include "assets.h"
+#include "../game/fogtile.h"
+
+#define CELL_LONGS 320 /* 256 image (interleaved: row y plane p at y * 8 + p), 32 mask, 32 shadow */
+
+static UBYTE *fog_file;
+static const ULONG *cells;  /* FOG_ENTRIES cells as in the file */
+static ULONG *flipped;      /* the CLOP cells mirrored */
+static UWORD ncells;
+
+static ULONG reverse32(ULONG v)
+{
+    v = ((v >> 1) & 0x55555555UL) | ((v & 0x55555555UL) << 1);
+    v = ((v >> 2) & 0x33333333UL) | ((v & 0x33333333UL) << 2);
+    v = ((v >> 4) & 0x0F0F0F0FUL) | ((v & 0x0F0F0F0FUL) << 4);
+    v = ((v >> 8) & 0x00FF00FFUL) | ((v & 0x00FF00FFUL) << 8);
+    return (v >> 16) | (v << 16);
+}
+
+BOOL fogdraw_load(const char *dir)
+{
+    ULONG len, i, n;
+    fogdraw_free();
+    if (!(fog_file = load_data(dir, "fog.bin", &len, MEMF_ANY)))
+        return FALSE;
+    ncells = (UWORD)((fog_file[4] << 8) | fog_file[5]);
+    if (memcmp(fog_file, "H2FG", 4) || ncells < FOG_ENTRIES || len < 8 + ncells * (CELL_LONGS * 4UL)) {
+        Printf("fog.bin is bad\n");
+        fogdraw_free();
+        return FALSE;
+    }
+    cells = (const ULONG *)(fog_file + 8);
+    n = (ULONG)FOG_CLOP_COUNT * CELL_LONGS;
+    if (!(flipped = AllocVec(n * 4, MEMF_ANY))) {
+        Printf("out of memory for the fog\n");
+        fogdraw_free();
+        return FALSE;
+    }
+    for (i = 0; i < n; i++)
+        flipped[i] = reverse32(cells[FOG_CLOP_BASE * CELL_LONGS + i]);
+    return TRUE;
+}
+
+void fogdraw_free(void)
+{
+    if (flipped)
+        FreeVec(flipped);
+    if (fog_file)
+        FreeVec(fog_file);
+    flipped = NULL;
+    fog_file = NULL;
+    cells = NULL;
+}
+
+void fogdraw_tile(ULONG *comp, int index, int flip)
+{
+    const ULONG *c, *img, *mask, *shadow;
+    int y;
+    if (!cells || index < 0 || index >= FOG_ENTRIES)
+        return;
+    if (index < FOG_CLOP_BASE) { /* full fog: opaque */
+        c = cells + index * CELL_LONGS;
+        for (y = 0; y < TILE; y++, c += 8) {
+            ULONG *d = comp + y;
+            d[0] = c[0];
+            d[32] = c[1];
+            d[64] = c[2];
+            d[96] = c[3];
+            d[128] = c[4];
+            d[160] = c[5];
+            d[192] = c[6];
+            d[224] = c[7];
+        }
+        return;
+    }
+    c = flip ? flipped + (index - FOG_CLOP_BASE) * CELL_LONGS : cells + index * CELL_LONGS;
+    img = c;
+    mask = c + 256;
+    shadow = c + 288;
+    for (y = 0; y < TILE; y++, img += 8) {
+        ULONG m = mask[y], s = shadow[y], *d = comp + y;
+        if (m) {
+            ULONG k = ~m;
+            d[0] = (d[0] & k) | img[0];
+            d[32] = (d[32] & k) | img[1];
+            d[64] = (d[64] & k) | img[2];
+            d[96] = (d[96] & k) | img[3];
+            d[128] = (d[128] & k) | img[4];
+            d[160] = (d[160] & k) | img[5];
+            d[192] = (d[192] & k) | img[6];
+            d[224] = (d[224] & k) | img[7];
+        }
+        d[224] |= s;
+    }
+}

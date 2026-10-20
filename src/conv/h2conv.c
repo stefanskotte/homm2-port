@@ -21,6 +21,7 @@
  *   ref-orig.ppm / ref-quant.ppm   host reference renders of the whole map
  *   panel.bin / mini.bin   the interface panels (see ui.h), with .ppm previews
  *   font.bin     the game fonts for the engine's text drawing (see font.h)
+ *   fog.bin      the fog of war cells (see banks.h)
  * All multi-byte values in the .bin files are big-endian. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -588,6 +589,7 @@ int main(int argc, char **argv)
         die("GROUND32.TIL missing");
     banks_write_ground(til, tillen, &q, sprite_panel ? UI_SPRITE_COLOURS : UI_RESERVED_COLOURS, outpath);
     banks_write_objects(aggs, naggs, &q, outpath);
+    banks_write_fog(aggs, naggs, &q, outpath);
     if (argc > 3)
         convert_map(argv[3], til, tillen);
     else

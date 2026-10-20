@@ -18,7 +18,7 @@ CONV_SRC := $(wildcard src/conv/*.c)
 GAME_SRC := $(wildcard src/game/*.c)
 SCROLL_SRC := src/amiga/scroll.c src/amiga/assets.c src/conv/mp2.c src/conv/io.c src/amiga/blit.c src/amiga/display.c src/amiga/mapcomp.c \
               src/amiga/pointer.c src/amiga/ring.c src/amiga/sprpanel.c src/amiga/heroview.c \
-              src/amiga/text.c src/amiga/panelinfo.c src/amiga/dialog.c $(GAME_SRC)
+              src/amiga/text.c src/amiga/panelinfo.c src/amiga/dialog.c src/amiga/fogdraw.c $(GAME_SRC)
 AMIGA_H  := $(wildcard src/amiga/*.h) $(wildcard src/game/*.h) src/common/layout.h
 
 all: build/host/h2conv build/hd/scroll build/hd/h2conv

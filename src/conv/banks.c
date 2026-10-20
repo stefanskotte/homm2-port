@@ -142,3 +142,76 @@ void banks_write_objects(Agg *const *aggs, int naggs, const Quant *q, const char
     }
     printf("  objects: %u ICN banks (*.obj), %lu KB\n", files, total / 1024);
 }
+
+/* ---- fog.bin: TIL::CLOF32 and ICN::CLOP32 as 32x32 cells (fheroes2 drawFog) ---- */
+
+static void put_fog_cell(OutBuf *o, const uint8_t *pix, const uint8_t *kind)
+{
+    int y, x, p;
+    for (y = 0; y < 32; y++)
+        for (p = 0; p < 8; p++) {
+            uint32_t v = 0;
+            for (x = 0; x < 32; x++)
+                if (kind[y * 32 + x] == PX_OPAQUE && (pix[y * 32 + x] >> p) & 1)
+                    v |= 0x80000000u >> x;
+            ob_be32(o, v);
+        }
+    for (p = PX_OPAQUE; p <= PX_SHADOW; p++)
+        for (y = 0; y < 32; y++) {
+            uint32_t v = 0;
+            for (x = 0; x < 32; x++)
+                if (kind[y * 32 + x] == p)
+                    v |= 0x80000000u >> x;
+            ob_be32(o, v);
+        }
+}
+
+void banks_write_fog(Agg *const *aggs, int naggs, const Quant *q, const char *(*outpath)(const char *name))
+{
+    size_t tlen, ilen;
+    uint8_t *til = agg_load_any(aggs, naggs, "CLOF32.TIL", &tlen);
+    uint8_t *icn = agg_load_any(aggs, naggs, "CLOP32.ICN", &ilen);
+    uint8_t pix[1024], kind[1024];
+    OutBuf o;
+    int i, k;
+    if (!til || !icn)
+        die("CLOF32.TIL or CLOP32.ICN missing");
+    if (rd_le16(til) < 4 || rd_le16(til + 2) != 32 || rd_le16(til + 4) != 32 || tlen < 6 + 4 * 1024)
+        die("CLOF32.TIL has an unexpected layout");
+    if (icn_count(icn, ilen) < 34)
+        die("CLOP32.ICN has fewer than 34 sprites");
+    ob_init(&o);
+    ob_bytes(&o, "H2FG", 4);
+    ob_be16(&o, 4 + 34);
+    ob_be16(&o, 32);
+    for (i = 0; i < 4; i++) {
+        for (k = 0; k < 1024; k++) {
+            pix[k] = q->map[til[6 + i * 1024 + k]];
+            kind[k] = PX_OPAQUE;
+        }
+        put_fog_cell(&o, pix, kind);
+    }
+    for (i = 0; i < 34; i++) {
+        Sprite s;
+        int x, y;
+        memset(pix, 0, sizeof pix);
+        memset(kind, PX_CLEAR, sizeof kind);
+        if (icn_decode(icn, ilen, i, &s) != 0)
+            die("CLOP32.ICN sprite %d is malformed", i);
+        for (y = 0; y < s.h; y++)
+            for (x = 0; x < s.w; x++) {
+                int cx = s.ox + x, cy = s.oy + y;
+                if (cx < 0 || cy < 0 || cx >= 32 || cy >= 32)
+                    continue;
+                kind[cy * 32 + cx] = s.kind[y * s.w + x];
+                pix[cy * 32 + cx] = q->map[s.pix[y * s.w + x]];
+            }
+        sprite_free(&s);
+        put_fog_cell(&o, pix, kind);
+    }
+    ob_save(&o, outpath("fog.bin"));
+    printf("  fog.bin: 4 + 34 fog cells, %lu bytes\n", (unsigned long)o.len);
+    ob_free(&o);
+    free(til);
+    free(icn);
+}

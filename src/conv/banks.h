@@ -11,6 +11,14 @@
  *              img: interleaved 8-plane image, (w+15)/16 words per plane row;
  *              mask/shadow: one plane each, same row size. Offsets point into the blob,
  *              0xFFFFFFFF if absent; a sprite's parts are contiguous, img first.
+ * fog.bin     "H2FG", u16 count (38), u16 32; count x 1280-byte entries, each a 32x32 cell:
+ *              1024 bytes image, interleaved 8 planes as in ground.bin (row: plane 0
+ *              longword .. plane 7 longword), 0 where not opaque; 32 x u32 mask (opaque
+ *              pixels: replace); 32 x u32 shadow (pixels to darken: set plane 7).
+ *              Entries 0..3: TIL CLOF32 0..3 (opaque, the full-fog tiles);
+ *              entries 4..37: ICN CLOP32 0..33 (the soft cloud edges) placed at their
+ *              offsets in the cell. Mirroring (fheroes2 "revert") flips the whole cell
+ *              horizontally; the engine does it. Bit 31 = leftmost pixel.
  * All values big-endian. */
 #ifndef H2_BANKS_H
 #define H2_BANKS_H
@@ -21,5 +29,7 @@
 
 void banks_write_ground(const uint8_t *til, size_t len, const Quant *q, int reserved,
                         const char *(*outpath)(const char *name));
+/* fog.bin from CLOF32.TIL and CLOP32.ICN (see above). */
+void banks_write_fog(Agg *const *aggs, int naggs, const Quant *q, const char *(*outpath)(const char *name));
 void banks_write_objects(Agg *const *aggs, int naggs, const Quant *q, const char *(*outpath)(const char *name));
 #endif

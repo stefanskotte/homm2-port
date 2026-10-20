@@ -40,7 +40,9 @@
 #include "assets.h"
 #include "blit.h"
 #include "display.h"
+#include "../game/fog.h"
 #include "dialog.h"
+#include "fogdraw.h"
 #include "heroview.h"
 #include "panelinfo.h"
 #include "text.h"
@@ -377,18 +379,39 @@ static BOOL load_panel(const char *dir, const char *name, Panel *pn)
 }
 
 /* The whole map in the panel's radar box: each tile's ground colour. */
-static void draw_radar(Panel *pn)
+static Fog fog;
+static World world;
+
+enum { RX = 64 + 16, RY = 16, RW = 144, RH = 144 };
+
+/* The radar pixels of map tiles tx0..tx1 x ty0..ty1. */
+static void draw_radar_area(Panel *pn, LONG tx0, LONG ty0, LONG tx1, LONG ty1)
 {
-    enum { RX = 64 + 16, RY = 16, RW = 144, RH = 144 };
-    int u, v, p;
-    for (v = 0; v < RH; v++)
-        for (u = 0; u < RW; u++) {
+    int u, v, p, u0, u1, v0, v1;
+    if (tx0 < 0) tx0 = 0;
+    if (ty0 < 0) ty0 = 0;
+    if (tx1 >= map_w) tx1 = map_w - 1;
+    if (ty1 >= map_h) ty1 = map_h - 1;
+    u0 = (int)(tx0 * RW / map_w);
+    u1 = (int)(((tx1 + 1) * RW + map_w - 1) / map_w);
+    v0 = (int)(ty0 * RH / map_h);
+    v1 = (int)(((ty1 + 1) * RH + map_h - 1) / map_h);
+    if (u1 > RW) u1 = RW;
+    if (v1 > RH) v1 = RH;
+    for (v = v0; v < v1; v++)
+        for (u = u0; u < u1; u++) {
             const SceneTile *t = &scene[(v * map_h / RH) * map_w + u * map_w / RW];
-            UBYTE c = ground_colour[t->variant & TILE_INDEX], bit = (UBYTE)(0x80 >> ((RX + u) & 7));
+            LONG ti = (LONG)(v * map_h / RH) * map_w + u * map_w / RW;
+            UBYTE c = fog.bits && fog_radar_hidden(&fog, (int)ti, world.human) ? 0 : ground_colour[t->variant & TILE_INDEX], bit = (UBYTE)(0x80 >> ((RX + u) & 7));
             ULONG o = (ULONG)(RY + v) * RING_W + ((RX + u) >> 3);
             for (p = 0; p < 8; p++)
                 pn->plane[p][o] = (UBYTE)((c >> p) & 1 ? pn->plane[p][o] | bit : pn->plane[p][o] & ~bit);
         }
+}
+
+static void draw_radar(Panel *pn)
+{
+    draw_radar_area(pn, 0, 0, map_w - 1, map_h - 1);
 }
 
 /* ---------------------------------------------------------------- test rig */
@@ -426,7 +449,6 @@ static void frame(LONG vx, LONG vy, int mode);
 
 #define HERO_FRAMES 2 /* display frames per hero animation frame: a tile in 16 frames */
 
-static World world;
 static Pathfinder pf;
 static Mover *movers;  /* the heroes, then the monsters */
 static UWORD nmovers;
@@ -477,6 +499,59 @@ static void monster_mover(UWORD k, ULONG anim, Mover *m)
         m->fx = (WORD)(sprites[m->flag].ox + 16), m->fy = (WORD)(sprites[m->flag].oy + 30);
 }
 
+/* Tiles uncovered by the fog wait here and are put a few per frame (a step can uncover a
+ * few dozen; all at once would not fit into the frame). */
+#define FOG_QUEUE 512
+#define FOG_PER_FRAME 6
+static ULONG fog_queue[FOG_QUEUE];
+static UWORD fog_q_head, fog_q_len;
+
+static void queue_tile(LONG tx, LONG ty)
+{
+    if (fog_q_len < FOG_QUEUE) {
+        fog_queue[(fog_q_head + fog_q_len) % FOG_QUEUE] = (ULONG)ty * map_w + tx;
+        fog_q_len++;
+    } else
+        redraw_tiles(tx, ty, tx, ty);
+}
+
+static void drain_fog_queue(void)
+{
+    int n;
+    for (n = 0; n < FOG_PER_FRAME && fog_q_len; n++) {
+        ULONG t = fog_queue[fog_q_head];
+        fog_q_head = (UWORD)((fog_q_head + 1) % FOG_QUEUE);
+        fog_q_len--;
+        redraw_tiles((LONG)(t % map_w), (LONG)(t / map_w), (LONG)(t % map_w), (LONG)(t / map_w));
+    }
+}
+
+/* The human player sees around (x, y) now: clear the fog and redraw what it uncovered. */
+static void reveal(LONG x, LONG y, unsigned radius, UBYTE colour)
+{
+    if (colour != world.human || !fog.bits)
+        return;
+    static UWORD before[24 * 24];
+    LONG r = (LONG)radius + 1, n = 2 * r + 1, tx, ty;
+    if (n > 24)
+        n = 24, r = 11;
+    for (ty = 0; ty < n; ty++)
+        for (tx = 0; tx < n; tx++) {
+            LONG mx = x - r + tx, my = y - r + ty;
+            before[ty * n + tx] = mx >= 0 && my >= 0 && mx < map_w && my < map_h ? fog.dir[my * map_w + mx] : 0;
+        }
+    if (fog_clear_radius(&fog, (int)x, (int)y, (int)radius, colour) > 0) {
+        /* Only the tiles whose fog changed. */
+        for (ty = 0; ty < n; ty++)
+            for (tx = 0; tx < n; tx++) {
+                LONG mx = x - r + tx, my = y - r + ty;
+                if (mx >= 0 && my >= 0 && mx < map_w && my < map_h && fog.dir[my * map_w + mx] != before[ty * n + tx])
+                    queue_tile(mx, my);
+            }
+        draw_radar_area(&panel, x - (LONG)radius, y - (LONG)radius, x + (LONG)radius, y + (LONG)radius);
+    }
+}
+
 /* Mover i changed: recompose where it was and where it is now. */
 static void update_mover(UWORD i)
 {
@@ -509,18 +584,26 @@ static LONG tile_step_x(UBYTE d) { return (d & (D_TOP_RIGHT | D_RIGHT | D_BOTTOM
 static LONG tile_step_y(UBYTE d) { return (d & (D_BOTTOM_LEFT | D_BOTTOM | D_BOTTOM_RIGHT)) ? 1 : (d & (D_TOP_LEFT | D_TOP | D_TOP_RIGHT)) ? -1 : 0; }
 
 /* Show the remaining route of hero i (or none) as marks. */
+static ULONG mark_tiles[MAX_PATH]; /* the tiles that have a mark */
+static UWORD mark_ids[MAX_PATH], nmarked;
+
+/* Redraw around tile t: its mark reaches into the neighbours. */
+static void redraw_mark(ULONG t)
+{
+    LONG x = (LONG)(t % map_w), y = (LONG)(t / map_w);
+    redraw_tiles(x - 1, y - 1, x + 1, y + 1);
+}
+
 static void set_marks(int i)
 {
-    LONG n = (LONG)map_w * map_h, k, x0 = map_w, y0 = map_h, x1 = -1, y1 = -1;
     const Hero *h = i >= 0 ? &world.heroes[i] : NULL;
-    for (k = 0; k < n; k++)
-        if (marks[k]) {
-            marks[k] = 0;
-            if (k % map_w < x0) x0 = k % map_w;
-            if (k % map_w > x1) x1 = k % map_w;
-            if (k / map_w < y0) y0 = k / map_w;
-            if (k / map_w > y1) y1 = k / map_w;
-        }
+    ULONG old_tiles[MAX_PATH];
+    UWORD old_ids[MAX_PATH], nold = nmarked, k;
+    memcpy(old_tiles, mark_tiles, nold * sizeof *old_tiles);
+    memcpy(old_ids, mark_ids, nold * sizeof *old_ids);
+    for (k = 0; k < nold; k++)
+        marks[old_tiles[k]] = 0;
+    nmarked = 0;
     if (h && h->path.dest >= 0) {
         LONG x = h->x, y = h->y;
         ULONG mp = h->move_points;
@@ -546,16 +629,25 @@ static void set_marks(int i)
             /* Do not mark the step the hero is walking now. */
             if (s == h->path.done && h->moving && (h->sprite % 9))
                 continue;
-            if ((id = sprite_id(s - h->path.done < green ? BANK_ROUTE : BANK_ROUTERED, idx)) >= 0)
+            if ((id = sprite_id(s - h->path.done < green ? BANK_ROUTE : BANK_ROUTERED, idx)) >= 0 && nmarked < MAX_PATH) {
                 marks[ti] = (UWORD)(id + 1);
-            if (x < x0) x0 = x;
-            if (x > x1) x1 = x;
-            if (y < y0) y0 = y;
-            if (y > y1) y1 = y;
+                mark_tiles[nmarked] = (ULONG)ti;
+                mark_ids[nmarked++] = (UWORD)(id + 1);
+            }
         }
     }
-    if (x1 >= 0)
-        redraw_tiles(x0 - 1, y0 - 1, x1 + 1, y1 + 1);
+    /* Redraw only where a mark went, came or changed. */
+    for (k = 0; k < nold; k++)
+        if (marks[old_tiles[k]] != old_ids[k])
+            redraw_mark(old_tiles[k]);
+    for (k = 0; k < nmarked; k++) {
+        UWORD j;
+        BOOL same = FALSE;
+        for (j = 0; j < nold && !same; j++)
+            same = old_tiles[j] == mark_tiles[k] && old_ids[j] == mark_ids[k];
+        if (!same)
+            redraw_mark(mark_tiles[k]);
+    }
 }
 
 /* Click on map tile (tx, ty): select a hero, plan a route, or start walking it. */
@@ -736,8 +828,11 @@ static void walk(int i)
         set_marks(i);
     } else {
         h->sprite++;
-        if (frame == 1)
+        if (frame == 1) {
             set_marks(i); /* the mark under the hero's feet goes */
+            /* fheroes2 Scout as the step starts: the hero sees from where it is going. */
+            reveal(h->x + tile_step_x(st->dir), h->y + tile_step_y(st->dir), fog_hero_scout_radius(&h->st), h->color);
+        }
     }
     update_hero(i);
 }
@@ -919,6 +1014,13 @@ static BOOL heroes_init(void)
     for (i = 0; i < nmon; i++)
         monster_mover(i, 0, &movers[world.nheroes + i]);
     Printf("%ld monsters on the map\n", (LONG)nmon);
+    if (world.human < 6) {
+        if (fog_init(&fog, map_w, map_h, world.human) != 0)
+            return FALSE;
+        fog_game_start(&fog, &world);
+        comp_set_fog(fog.dir);
+        draw_radar(&panel);
+    }
     comp_set_marks(marks);
     return comp_set_movers(movers, nmovers);
 }
@@ -930,9 +1032,15 @@ static void hero_test(LONG vx, LONG vy, int mode)
     Hero *h;
     LONG best = -1, x, y, f, walked;
     ULONG best_cost = 0;
+    int k;
     if (!world.nheroes)
         return;
     h = &world.heroes[0];
+    for (k = 0; k < world.nheroes; k++)
+        if (world.heroes[k].color == world.human) {
+            h = &world.heroes[k];
+            break;
+        }
     vx = h->x * TILE - SCREEN_W / 2;
     vy = h->y * TILE - band_px[mode] / 2;
     clamp(&vx, &vy, mode);
@@ -1122,6 +1230,7 @@ static void frame(LONG vx, LONG vy, int mode)
             walk(i);
         update_panel();
     }
+    drain_fog_queue();
     if (!still && ++frame_no % ANIM_FRAMES == 0) /* frames run, not frames passed: deterministic */
         animate(vx, vy, mode);
     us = us_since(t0);
@@ -1184,7 +1293,7 @@ int main(void)
     if (!load_panel((const char *)args[0], "panel.bin", &panel) || !load_panel((const char *)args[0], "mini.bin", &mini))
         goto out;
     draw_radar(&panel);
-    if (!text_load((const char *)args[0]) || !panelinfo_init(panel.plane, RING_W, mini.plane, RING_W))
+    if (!fogdraw_load((const char *)args[0]) || !text_load((const char *)args[0]) || !panelinfo_init(panel.plane, RING_W, mini.plane, RING_W))
         goto out;
 
     if (sprite_layout && !sprpanel_load((const char *)args[0]))
@@ -1360,6 +1469,8 @@ out:
     text_free();
     path_free(&pf);
     FreeVec(marks);
+    fog_free(&fog);
+    fogdraw_free();
     FreeVec(movers);
     FreeVec(mon_tile);
     FreeVec(mon_id);
