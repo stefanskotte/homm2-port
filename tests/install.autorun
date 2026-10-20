@@ -1,0 +1,26 @@
+FailAt 1000
+CD HOMM2:install/HoMM2-Install
+Stack 65536
+Setenv HOMM2SRC HOMM2:src-test
+Setenv HOMM2DEST HOMM2:dest-test
+Date >HOMM2:out/bench.txt
+Run >NIL: Installer Install-HoMM2 APPNAME "HoMM2" MINUSER NOVICE DEFUSER NOVICE NOPRETEND LOGFILE HOMM2:out/install.log
+Wait 8
+Echo >HOMM2:out/shot.welcome "0.5"
+Wait 3
+HOMM2:inclick 212 183
+Wait 20
+Echo >HOMM2:out/shot.converting "0.5"
+Wait 3
+; Wait for the maps: they are copied after the conversion.
+Lab waiting
+If NOT EXISTS HOMM2:dest-test/HoMM2/maps/BROKENA.MP2
+  Wait 10
+  Skip waiting BACK
+EndIf
+Wait 5
+Date >>HOMM2:out/bench.txt
+Echo >HOMM2:out/shot.finished "0.5"
+Wait 3
+List HOMM2:dest-test/HoMM2 ALL FILES >>HOMM2:out/bench.txt
+Echo >HOMM2:out/done "ok"

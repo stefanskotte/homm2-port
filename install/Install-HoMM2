@@ -1,0 +1,108 @@
+; Heroes of Might and Magic II for the Amiga: installation.
+;
+; Converts the user's own copy of the game (the PC CD, GOG files...) into the Amiga
+; version's data, and installs the game to the hard disk. Nothing of the original game
+; comes with this archive: the converter (files/h2conv) reads it from where the user
+; points the installer to.
+;
+; Graphics: AGA, OCS/ECS or RTG, chosen at average or expert level; the default is what
+; this machine has (an RTG card, else the chipset). Only AGA exists yet.
+
+(set @app-name "Heroes of Might and Magic II")
+
+(set #aga 0)
+(set #ocs 1)
+(set #rtg 2)
+
+; What this machine has.
+(set #chip (database "chiprev"))
+(set #has-rtg (if (or (exists "LIBS:Picasso96API.library") (exists "LIBS:cybergraphics.library")) 1 0))
+(set #detected (if #has-rtg #rtg (if (= #chip "AA") #aga #ocs)))
+
+(set #name-aga (cat "AGA (A1200, A4000)" (if (= #detected #aga) " - detected" "")))
+(set #name-ocs (cat "OCS/ECS, reduced colours (not available yet)" (if (= #detected #ocs) " - detected" "")))
+(set #name-rtg (cat "RTG graphics card (not available yet)" (if (= #detected #rtg) " - detected" "")))
+
+(welcome "Welcome to the installation of Heroes of Might and Magic II for the Amiga.\n\nYou need your own copy of the game: its files are converted for the Amiga during the installation.")
+
+(set #target
+    (askchoice
+        (prompt "Which graphics should the game use?")
+        (help "AGA: the A1200/A4000 chipset, 256 colours with hardware scrolling.\n\n"
+              "OCS/ECS: older chipsets, with fewer colours (later version).\n\n"
+              "RTG: a graphics card, with the original colours (later version).\n\n"
+              "The default is what this Amiga has, but you may choose AGA on a machine "
+              "with a graphics card too.")
+        (choices #name-aga #name-ocs #name-rtg)
+        (default #detected)))
+
+(if (<> #target #aga)
+    (message "This version of the game only has the AGA graphics yet: AGA will be installed."))
+
+; The original game files.
+(set #src-default (getenv "HOMM2SRC"))
+(if (= #src-default "") (set #src-default "CD0:"))
+(set #src
+    (askdir
+        (prompt "Where are the files of your Heroes of Might and Magic II?\n"
+                "Choose the drawer that holds the DATA and MAPS drawers (HEROES2.AGG is in DATA).")
+        (help @askdir-help)
+        (default #src-default)))
+(if (not (exists (tackon #src "DATA/HEROES2.AGG")))
+    (abort "There is no DATA/HEROES2.AGG in " #src ".\n\nChoose the drawer of the game that holds the DATA drawer."))
+
+; Where to.
+(set #dest-default (getenv "HOMM2DEST"))
+(if (= #dest-default "") (set #dest-default @default-dest))
+(set #dest
+    (askdir
+        (prompt "Where should the game be installed? A drawer called HoMM2 is made there.")
+        (help @askdir-help)
+        (default #dest-default)))
+(set #game (tackon #dest "HoMM2"))
+(set @default-dest #dest)
+
+(makedir #game (infos))
+(makedir (tackon #game "data"))
+(makedir (tackon #game "maps"))
+
+(copyfiles
+    (prompt "Copying the game")
+    (help @copyfiles-help)
+    (source "files/Heroes2")
+    (dest #game))
+
+; The conversion runs in steps so the progress bar moves: the palette first (the other steps
+; read it back), then the graphics banks.
+(set #data (tackon #game "data"))
+(procedure P_STEP #step #what #done
+    (working "Converting the game's graphics for the Amiga: " #what)
+    (set #rc (run (cat "files/h2conv -step " #step " \"" #src "\" \"" #data "\"") (safe)))
+    (if (<> #rc 0)
+        (abort "The conversion of the game files failed at " #what " (error " #rc ")."))
+    (complete #done)
+)
+(complete 0)
+(P_STEP "palette" "the palette" 12)
+(P_STEP "ground" "the terrain" 18)
+(P_STEP "objects1/8" "the map objects (1 of 8)" 24)
+(P_STEP "objects2/8" "the map objects (2 of 8)" 30)
+(P_STEP "objects3/8" "the map objects (3 of 8)" 36)
+(P_STEP "objects4/8" "the map objects (4 of 8)" 42)
+(P_STEP "objects5/8" "the map objects (5 of 8)" 48)
+(P_STEP "objects6/8" "the map objects (6 of 8)" 54)
+(P_STEP "objects7/8" "the map objects (7 of 8)" 60)
+(P_STEP "objects8/8" "the map objects (8 of 8)" 66)
+(P_STEP "fog" "the fog of war" 70)
+(P_STEP "battle" "the battlefields and creatures" 90)
+(P_STEP "ui" "the panels and fonts" 97)
+
+(copyfiles
+    (prompt "Copying the maps")
+    (help @copyfiles-help)
+    (source (tackon #src "MAPS"))
+    (dest (tackon #game "maps"))
+    (pattern "#?.(MP2|MX2)"))
+
+(complete 100)
+(exit "Heroes of Might and Magic II is installed in " #game ".")
