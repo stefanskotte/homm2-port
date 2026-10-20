@@ -57,6 +57,10 @@ void hero_mover(const World *w, const Hero *h, ULONG anim_index, Mover *m)
 
     m->tx = m->nx = h->x;
     m->ty = m->ny = h->y;
+    if (h->gone) {
+        m->body = m->flag = m->shadow = MV_NONE;
+        return;
+    }
     if (h->moving && h->path.done < h->path.len) {
         UBYTE d = h->path.steps[h->path.done].dir;
         m->nx += (d & (D_TOP_RIGHT | D_RIGHT | D_BOTTOM_RIGHT)) ? 1 : (d & (D_TOP_LEFT | D_LEFT | D_BOTTOM_LEFT)) ? -1 : 0;

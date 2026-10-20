@@ -39,6 +39,7 @@ typedef struct {
     uint8_t sprite;  /* fheroes2 _spriteIndex: 9 frames per direction (TOP, TOP_RIGHT, RIGHT,
                       * BOTTOM_RIGHT, BOTTOM; left directions mirror the right ones) */
     uint8_t moving;
+    uint8_t gone;    /* lost in battle: no longer on the map */
     uint16_t under;  /* main object type of its tile with the hero gone */
     char name[14];
     uint32_t move_points;
@@ -73,6 +74,8 @@ int world_load(World *w, const uint8_t *mp2, size_t len, int expansion, uint32_t
 uint32_t world_max_move_points(const World *w, const Hero *h);
 /* The next day begins (fheroes2 World::NewDay): weekly growth, income, rested heroes. */
 void world_new_day(World *w);
+/* Hero i is gone (lost a battle): off the map, back in the pool. */
+void world_remove_hero(World *w, int i);
 /* How many castles and towns colour owns. */
 void world_count_castles(const World *w, uint8_t color, int *castles, int *towns);
 void world_free(World *w);

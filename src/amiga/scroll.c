@@ -29,6 +29,7 @@
 #include <intuition/intuition.h>
 #include <proto/dos.h>
 #include <proto/exec.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "../common/layout.h"
@@ -41,6 +42,7 @@
 #include "blit.h"
 #include "display.h"
 #include "../game/action.h"
+#include "../game/fight.h"
 #include "../game/fog.h"
 #include "dialog.h"
 #include "fogdraw.h"
@@ -845,6 +847,25 @@ static void apply_changes(ActionResult *r)
     r->nchanged = 0;
 }
 
+/* The outcome of a battle, as the original's summary says it (quick combat: no screen yet). */
+static void battle_message(int i, const BattleResult *br, int won)
+{
+    static char body[160];
+    const Hero *h = &world.heroes[i];
+    ULONG lost = 0, killed = 0;
+    int k;
+    for (k = 0; k < ARMY_SLOTS; k++)
+        lost += br->killed[0][k], killed += br->killed[1][k];
+    if (won)
+        sprintf(body, "%s is victorious! Enemy creatures killed: %lu, your losses: %lu. Experience: %lu.",
+                h->name, (unsigned long)killed, (unsigned long)lost, (unsigned long)br->exp[0]);
+    else if (br->res[0] & (BR_RETREAT | BR_SURRENDER))
+        sprintf(body, "%s has fled the battle.", h->name);
+    else
+        sprintf(body, "%s is defeated. Your losses: %lu.", h->name, (unsigned long)lost);
+    message(won ? "Victory" : "Defeat", body);
+}
+
 /* Hero i visits tile (fheroes2 Heroes::Action), with all its dialogs. */
 static void visit(int i, LONG tile)
 {
@@ -878,9 +899,21 @@ static void visit(int i, LONG tile)
             continue;
         }
         if (r.battle.active) {
-            /* TODO: battles. Until they exist the hero wins without losses. */
-            message("Battle", "Battles are not in the game yet: you win this one.");
-            if (!action_battle_done(&world, &r, 1, NULL))
+            static BattleResult br;
+            int won = fight(&world, i, &r, &br, NULL, NULL); /* TODO: the battle screen */
+            if (won < 0) {
+                message("Battle", "Sieges are not in this version yet.");
+                break;
+            }
+            battle_message(i, &br, won);
+            if (world.heroes[i].gone) {
+                if (sel == i)
+                    sel = -1;
+                update_hero(i);
+            }
+            if (!action_battle_done(&world, &r, won, &br.army[1]))
+                break;
+            if (world.heroes[i].gone)
                 break;
             continue;
         }
@@ -1309,6 +1342,8 @@ static BOOL heroes_init(void)
 
 /* Scripted test: the first hero walks to a reachable tile some way off. Screenshots of the
  * planned route, of the walk half way and of the arrival. */
+static BOOL fight_test; /* HEROTEST walks to a monster instead */
+
 static void hero_test(LONG vx, LONG vy, int mode)
 {
     Hero *h;
@@ -1332,6 +1367,19 @@ static void hero_test(LONG vx, LONG vy, int mode)
     path_update(&pf, &world, h);
     /* An object to pick up within reach, if there is one; otherwise the dearest tile within
      * reach of this turn, up to 7 tiles away, where one can stand. */
+    /* The nearest monster anywhere (it may take days to get there). */
+    for (y = 0; y < map_h && fight_test; y++)
+        for (x = 0; x < map_w; x++) {
+            LONG t = y * map_w + x;
+            ULONG c;
+            if (world.types[t] != OBJ_MONSTER)
+                continue;
+            c = path_cost(&pf, (int32_t)t);
+            if (c && (best < 0 || c < best_cost))
+                best = t, best_cost = c;
+        }
+    if (fight_test && best >= 0)
+        goto found;
     for (k = 0; k < 2; k++) /* first an object with a dialog, then any */
     for (y = h->y - 7; y <= h->y + 7 && best < 0; y++)
         for (x = h->x - 7; x <= h->x + 7 && best < 0; x++) {
@@ -1356,6 +1404,7 @@ static void hero_test(LONG vx, LONG vy, int mode)
             if (c && c <= h->move_points && c > best_cost && pf.nodes[t].from >= 0)
                 best = t, best_cost = c;
         }
+found:
     Printf("hero %s (%ld,%ld) race %ld colour %ld: target (%ld,%ld) cost %ld of %ld points\n", (ULONG)h->name,
            (LONG)h->x, (LONG)h->y, (LONG)h->race, (LONG)h->color, best % map_w, best / map_w, best_cost, h->move_points);
     if (best < 0)
@@ -1367,15 +1416,23 @@ static void hero_test(LONG vx, LONG vy, int mode)
     display_wait_frame();
     shot("route");
     auto_dialogs = TRUE;
-    dialog_shot = "visit";
+    dialog_shot = fight_test ? "fight" : "visit";
     Printf("target object type %ld\n", (LONG)world.types[best]);
     map_click(best % map_w, best / map_w); /* go */
-    for (f = 0; h->moving && f < 3000; f++) {
+    for (f = 0; f < 6000; f++) {
         follow_hero(&vx, &vy, mode);
         clamp(&vx, &vy, mode);
         frame(vx, vy, mode);
-        if (f == h->path.len * 8)
+        if (f == h->path.len * 8 && !fight_test)
             shot("walk");
+        if (!h->moving) {
+            /* Out of points on the way: the next day, and on. */
+            if (!fight_test || h->gone || h->path.dest < 0 || h->path.done >= h->path.len)
+                break;
+            end_turn();
+            Printf("day %ld: on to the monster\n", (LONG)world.day);
+            h->moving = 1;
+        }
     }
     walked = f;
     for (f = 0; f < 4; f++)
@@ -1547,8 +1604,8 @@ static void frame(LONG vx, LONG vy, int mode)
 
 int main(void)
 {
-    static const char tmpl[] = "DIR/A,X/N,Y/N,MODE/K,BENCH/S,WAIT/N,TRACE/K,BLITSTRIPS/S,SPRITES/S,STILL/S,ANIMTEST/S,MAP/K/A,LABEL/K,HEROTEST/S";
-    LONG args[14] = { 0 };
+    static const char tmpl[] = "DIR/A,X/N,Y/N,MODE/K,BENCH/S,WAIT/N,TRACE/K,BLITSTRIPS/S,SPRITES/S,STILL/S,ANIMTEST/S,MAP/K/A,LABEL/K,HEROTEST/S,FIGHTTEST/S";
+    LONG args[15] = { 0 };
     struct RDArgs *rda = ReadArgs(tmpl, args, NULL);
     LONG vx = 0, vy = 0;
     int mode = M_PANEL, rc = RETURN_FAIL, b, f;
@@ -1641,7 +1698,8 @@ int main(void)
     display_wait_frame();
     memset(&stats, 0, sizeof stats);
 
-    if (args[13]) {
+    if (args[13] || args[14]) {
+        fight_test = args[14] != 0;
         hero_test(vx, vy, mode);
     } else if (args[4] || args[10]) {
         const Segment *s, *s0 = args[10] ? anim_script : script;

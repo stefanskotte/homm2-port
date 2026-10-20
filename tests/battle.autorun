@@ -1,0 +1,5 @@
+FailAt 1000
+CD HOMM2:
+Stack 65536
+battletest -n 10 >HOMM2:out/battle.txt
+Echo >HOMM2:out/done "ok"

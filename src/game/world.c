@@ -218,7 +218,27 @@ void world_new_day(World *w)
     }
     for (i = 0; i < w->nheroes; i++) {
         Hero *h = &w->heroes[i];
+        if (h->gone)
+            continue;
         h->move_points = world_max_move_points(w, h);
         h->moving = 0;
     }
+}
+
+void world_remove_hero(World *w, int i)
+{
+    Hero *h = &w->heroes[i];
+    int at = world_index(w, h->x, h->y);
+    if (h->gone)
+        return;
+    if (w->hero_at[at] == i + 1) {
+        w->hero_at[at] = 0;
+        w->types[at] = h->under;
+    }
+    w->taken[h->st.id] &= (uint8_t)~HP_TAKEN; /* fheroes2: a defeated hero can be hired again */
+    h->gone = 1;
+    h->moving = 0;
+    h->color = C_NONE;
+    h->path.len = h->path.done = 0;
+    h->path.dest = -1;
 }
