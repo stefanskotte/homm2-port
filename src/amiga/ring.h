@@ -50,7 +50,7 @@ static inline ULONG ring_addr(LONG x, LONG y)
 void ring_tile(Ring *r, WORD x, WORD y, const UWORD *tile, const RClip *c);
 /* Colour 0 over the clip rectangle (outside the map). */
 void ring_clear(Ring *r, const RClip *c);
-/* Masked sprite (interleaved image + 8x interleaved mask, as in sprites.bin). */
+/* Masked sprite (interleaved image + one-plane mask, as in the .obj banks). */
 void ring_sprite(Ring *r, WORD x, WORD y, UWORD w, UWORD h, const UWORD *img, const UWORD *mask, const RClip *c);
 /* Shadow: single-plane mask OR-ed into plane 7. */
 void ring_shadow(Ring *r, WORD x, WORD y, UWORD w, UWORD h, const UWORD *mask, const RClip *c);

@@ -7,11 +7,17 @@
 #include "assets.h"
 
 #define COMP_LONGS (8 * TILE)
+#define SLOTS 1024 /* 1 MB of composites: the ring window holds 374 tiles */
 
-static ULONG *store;      /* map_w * map_h composites */
-static UBYTE *have;       /* composed yet? */
+/* Composites are cached in a fixed number of slots, reused in turn: an XL map has 20736
+ * tiles, far more than fast RAM holds. An evicted tile is just composed again when a
+ * strip needs it (the ring keeps its pixels meanwhile). */
+static ULONG *store;      /* SLOTS composites */
+static UWORD *slot_of;    /* per map tile: slot + 1, 0 if not cached */
+static ULONG *slot_tile;  /* per slot: map tile + 1, 0 if free */
+static UWORD next_slot;
 static UBYTE *animated;   /* the tile or the one above it has an animated part */
-static ULONG *made_tick;  /* the tick an animated tile was composed for */
+static ULONG *made_tick;  /* per slot: the tick an animated tile was composed for */
 static ULONG tick;
 static ULONG blank[COMP_LONGS];
 static ULONG ncomposed;
@@ -20,13 +26,15 @@ BOOL comp_init(void)
 {
     ULONG n = (ULONG)map_w * map_h;
     ULONG i, k;
-    store = AllocVec(n * COMP_LONGS * 4, MEMF_ANY);
-    have = AllocVec(n, MEMF_ANY | MEMF_CLEAR);
+    store = AllocVec(SLOTS * COMP_LONGS * 4, MEMF_ANY);
+    slot_of = AllocVec(n * sizeof(UWORD), MEMF_ANY | MEMF_CLEAR);
+    slot_tile = AllocVec(SLOTS * sizeof(ULONG), MEMF_ANY | MEMF_CLEAR);
     animated = AllocVec(n, MEMF_ANY | MEMF_CLEAR);
-    made_tick = AllocVec(n * 4, MEMF_ANY | MEMF_CLEAR);
+    made_tick = AllocVec(SLOTS * sizeof(ULONG), MEMF_ANY | MEMF_CLEAR);
     ncomposed = 0;
+    next_slot = 0;
     tick = 0;
-    if (!store || !have || !animated || !made_tick)
+    if (!store || !slot_of || !slot_tile || !animated || !made_tick)
         return FALSE;
     for (i = 0; i < n; i++)
         for (k = 0; k < scene[i].nparts; k++)
@@ -42,11 +50,13 @@ BOOL comp_init(void)
 void comp_free(void)
 {
     FreeVec(store);
-    FreeVec(have);
+    FreeVec(slot_of);
+    FreeVec(slot_tile);
     FreeVec(animated);
     FreeVec(made_tick);
     store = NULL;
-    have = NULL;
+    slot_of = NULL;
+    slot_tile = NULL;
     animated = NULL;
     made_tick = NULL;
 }
@@ -75,15 +85,15 @@ static inline ULONG row32(const UBYTE *p, UWORD srow)
 static void compose_part(ULONG *c, UWORD id, WORD ox, WORD oy)
 {
     const SpriteRec *r = &sprites[id];
-    const UBYTE *base = sprite_fast_data();
-    UWORD srow = (UWORD)(((r->w + 15) >> 4) * 2);
+    const UBYTE *base = r->fast;
+    UWORD srow = r->srow;
     WORD y0 = oy < 0 ? -oy : 0, y1 = oy + (WORD)r->h > TILE ? TILE - oy : (WORD)r->h, y;
     int p;
 
     if (r->img != NO_DATA) {
         const UBYTE *img = base + r->img, *mask = base + r->mask;
         for (y = y0; y < y1; y++) {
-            ULONG m = row32(mask + (ULONG)y * srow * 8, srow) >> ox;
+            ULONG m = row32(mask + (ULONG)y * srow, srow) >> ox;
             const UBYTE *s = img + (ULONG)y * srow * 8;
             ULONG *d = c + oy + y;
             for (p = 0; p < 8; p++, s += srow, d += TILE)
@@ -110,14 +120,10 @@ static BOOL in_pass(UWORD layer, int pass)
 static void compose(ULONG *c, LONG tx, LONG ty)
 {
     const SceneTile *t = &scene[ty * map_w + tx];
-    const UBYTE *tile = tiles_fast + t->variant * 1024UL;
-    int pass, k, p, y;
+    int pass, k;
     UWORD n;
 
-    /* Terrain: interleaved, row y plane p at y * 32 + p * 4. */
-    for (y = 0; y < TILE; y++)
-        for (p = 0; p < 8; p++)
-            c[p * TILE + y] = *(const ULONG *)(tile + y * 32 + p * 4);
+    ground_tile(t->variant, c);
 
     /* Each pass over the tile above (its parts reach down into this one), then this tile. */
     for (pass = 0; pass < 4; pass++)
@@ -146,16 +152,26 @@ static void compose(ULONG *c, LONG tx, LONG ty)
 const ULONG *comp_get(LONG tx, LONG ty)
 {
     ULONG i;
+    UWORD s;
     if (tx < 0 || ty < 0 || tx >= map_w || ty >= map_h)
         return blank;
     i = (ULONG)ty * map_w + tx;
-    if (!have[i] || (animated[i] && made_tick[i] != tick)) {
-        compose(store + i * COMP_LONGS, tx, ty);
-        have[i] = 1;
-        made_tick[i] = tick;
+    s = slot_of[i];
+    if (!s) {
+        s = (UWORD)(next_slot + 1);
+        if (slot_tile[next_slot])
+            slot_of[slot_tile[next_slot] - 1] = 0; /* evict the slot's previous tile */
+        slot_tile[next_slot] = i + 1;
+        slot_of[i] = s;
+        next_slot = (UWORD)((next_slot + 1) % SLOTS);
+        made_tick[s - 1] = tick + 1; /* not composed yet */
+    }
+    if (made_tick[s - 1] != tick && (animated[i] || made_tick[s - 1] == tick + 1)) {
+        compose(store + (s - 1) * (ULONG)COMP_LONGS, tx, ty);
         ncomposed++;
     }
-    return store + i * COMP_LONGS;
+    made_tick[s - 1] = tick;
+    return store + (s - 1) * (ULONG)COMP_LONGS;
 }
 
 void ring_put_comp(Ring *r, LONG tx, LONG ty, const ULONG *comp, const RClip *c)

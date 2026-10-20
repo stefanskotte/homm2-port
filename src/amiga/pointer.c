@@ -21,7 +21,7 @@ static UWORD pw, ph;
 BOOL pointer_load(const char *dir, UBYTE *pal)
 {
     ULONG len;
-    UBYTE *f = load_file(dir, "pointer.bin", &len, MEMF_ANY);
+    UBYTE *f = load_data(dir, "pointer.bin", &len, MEMF_ANY);
     if (!f)
         return FALSE;
     pw = (UWORD)((f[4] << 8) | f[5]);

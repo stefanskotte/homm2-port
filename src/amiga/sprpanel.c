@@ -30,7 +30,7 @@ static void control(UWORD *s, UWORD x, UWORD vstart, UWORD vstop, BOOL attach)
 BOOL sprpanel_load(const char *dir)
 {
     ULONG len;
-    UBYTE *f = load_file(dir, "sprpanel.bin", &len, MEMF_ANY), *p, *pix;
+    UBYTE *f = load_data(dir, "sprpanel.bin", &len, MEMF_ANY), *p, *pix;
     UWORD sx, sw, sh;
     int b, n, fld, i, k, y;
 

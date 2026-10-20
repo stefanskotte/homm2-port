@@ -123,6 +123,8 @@ static void ctext(Img *d, const char *t, int cx, int y)
 static void radar(Img *d, const uint8_t *fb, const uint8_t *sh, int fw, int fh, int x, int y, int w, int h)
 {
     int u, v, a, b, c;
+    if (!fb) /* no map: the engine draws the radar */
+        return;
     for (v = 0; v < h; v++)
         for (u = 0; u < w; u++) {
             int x0 = u * fw / w, x1 = (u + 1) * fw / w, y0 = v * fh / h, y1 = (v + 1) * fh / h;

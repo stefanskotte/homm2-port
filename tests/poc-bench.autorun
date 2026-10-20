@@ -1,4 +1,0 @@
-; Run the POC benchmark on the baseline machine and leave its last frame up for a screenshot.
-CD HOMM2:
-poc poc-data FRAMES=16 X=20 Y=20 WAIT=8 SHOT=HOMM2:out/shot TRACE=HOMM2:out/trace.txt >HOMM2:out/bench.txt
-Echo >HOMM2:out/done "ok"

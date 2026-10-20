@@ -8,26 +8,30 @@
 #include <proto/timer.h>
 #include <string.h>
 
+#include "../conv/mp2.h"
 #include "blit.h"
 
 struct Device *TimerBase;
 
 UBYTE pal[768];
-UWORD ntiles;
-UBYTE *tiles_fast;
-static UBYTE **tile_chip; /* cached chip copy per tile */
-static ULONG *tile_gen;
+UWORD nground;
+static UBYTE *ground_file, *ground; /* nground x 1024 bytes, interleaved */
+UBYTE *ground_colour;
 UWORD nsprites;
 SpriteRec *sprites;
-static UBYTE *sprite_fast;
 UWORD map_w, map_h;
-UWORD *anim_of;
-AnimRec *anims;
-static UBYTE *anims_file;
 SceneTile *scene;
 UWORD *parts;
+UWORD *anim_of;
+AnimRec *anims;
 Pool sprite_pool, tile_pool;
-static UBYTE *tiles_file, *sprites_file, *scene_file;
+
+static UBYTE *bank[64];     /* object banks (<ICN>.obj) by ObjectIcnType, loaded on demand */
+static UWORD *id_of;        /* [64][256]: sprite id + 1 */
+static UWORD *anim_ids;     /* frame ids of all animations */
+static UWORD nanims, nanim_ids;
+static UBYTE **tile_chip;   /* chip copy per ground variant (index | flips) */
+static ULONG *tile_gen;
 
 static struct MsgPort *timer_port;
 static struct TimeRequest *timer_req;
@@ -36,7 +40,7 @@ static BPTR trace_fh;
 
 /* ---------------------------------------------------------------- loading */
 
-UBYTE *load_file(const char *dir, const char *name, ULONG *len, ULONG memflags)
+UBYTE *load_data(const char *dir, const char *name, ULONG *len, ULONG memflags)
 {
     char path[256];
     BPTR fh;
@@ -74,119 +78,198 @@ static BOOL fail(const char *why)
     return FALSE;
 }
 
-BOOL load_assets(const char *dir)
+BOOL load_install(const char *dir)
 {
-    ULONG len, i, blob_len;
-    UBYTE *p, *t, *s, *sc;
-
-    if (!(p = load_file(dir, "pal.bin", &len, MEMF_ANY)) || len != 768)
+    ULONG len;
+    UBYTE *p;
+    if (!(p = load_data(dir, "pal.bin", &len, MEMF_ANY)) || len != 768)
         return fail("pal.bin missing or not 768 bytes");
     CopyMem(p, pal, 768);
     FreeVec(p);
-
-    if (!(t = tiles_file = load_file(dir, "tiles.bin", &len, MEMF_ANY)) || memcmp(t, "H2TL", 4))
-        return fail("tiles.bin missing or bad");
-    ntiles = be16(t + 4);
-    tiles_fast = t + 8;
-    tile_chip = AllocVec(ntiles * sizeof(UBYTE *), MEMF_CLEAR);
-    tile_gen = AllocVec(ntiles * sizeof(ULONG), MEMF_CLEAR);
-
-    if (!(s = sprites_file = load_file(dir, "sprites.bin", &len, MEMF_ANY)) || memcmp(s, "H2SP", 4))
-        return fail("sprites.bin missing or bad");
-    nsprites = be16(s + 4);
-    sprites = AllocVec(nsprites * sizeof(SpriteRec), MEMF_CLEAR);
-    if (!tile_chip || !tile_gen || !sprites)
-        return fail("out of memory for asset tables");
-    p = s + 8;
-    blob_len = be32(p + nsprites * 20UL);
-    sprite_fast = p + nsprites * 20UL + 4;
-    for (i = 0; i < nsprites; i++, p += 20) {
-        SpriteRec *r = &sprites[i];
-        ULONG plane_row = ((be16(p + 4) + 15) >> 4) * 2, h = be16(p + 6);
-        r->ox = (WORD)be16(p);
-        r->oy = (WORD)be16(p + 2);
-        r->w = be16(p + 4);
-        r->h = h;
-        r->img = be32(p + 8);
-        r->mask = be32(p + 12);
-        r->shadow = be32(p + 16);
-        /* Image, mask and shadow are stored back to back in that order. */
-        /* A sprite can be empty (fully transparent, or only lightening, which is dropped). */
-        r->start = r->img != NO_DATA ? r->img : r->shadow != NO_DATA ? r->shadow : 0;
-        r->len = (r->img != NO_DATA ? 2 * plane_row * NPLANES * h : 0) + (r->shadow != NO_DATA ? plane_row * h : 0);
-        if (r->start + r->len > blob_len) {
-            Printf("sprite %ld lies outside the data (%ld+%ld > %ld)\n", i, r->start, r->len, blob_len);
-            return FALSE;
-        }
-    }
-
-    if (!(sc = scene_file = load_file(dir, "scene.bin", &len, MEMF_ANY)) || memcmp(sc, "H2SC", 4))
-        return fail("scene.bin missing or bad");
-    map_w = be16(sc + 4);
-    map_h = be16(sc + 6);
-    scene = AllocVec((ULONG)map_w * map_h * sizeof(SceneTile), MEMF_ANY);
-    if (!scene)
-        return fail("out of memory for the scene");
-    p = sc + 8;
-    for (i = 0; i < (ULONG)map_w * map_h; i++, p += 8) {
-        scene[i].variant = be16(p);
-        scene[i].nparts = be16(p + 2);
-        scene[i].first = be32(p + 4);
-    }
-    parts = (UWORD *)(p + 4); /* big-endian u16s, native on the 68k */
-
-    /* Animated sprites (optional: maps converted before animations existed have none). */
-    anim_of = AllocVec(nsprites * sizeof(UWORD), MEMF_CLEAR);
-    if (!anim_of)
-        return fail("out of memory for the animation table");
-    if ((anims_file = load_file(dir, "anims.bin", &len, MEMF_ANY)) && !memcmp(anims_file, "H2AN", 4)) {
-        UWORD n = be16(anims_file + 4);
-        const UWORD *q = (const UWORD *)(anims_file + 6);
-        anims = AllocVec(n * sizeof(AnimRec) + 4, MEMF_CLEAR);
-        if (!anims)
-            return fail("out of memory for the animation table");
-        for (i = 0; i < n; i++) {
-            UWORD base = q[0];
-            anims[i].n = q[1];
-            anims[i].ids = q + 2;
-            if (base < nsprites)
-                anim_of[base] = (UWORD)(i + 1);
-            q += 2 + anims[i].n;
-        }
-    }
+    if (!(ground_file = load_data(dir, "ground.bin", &len, MEMF_ANY)) || memcmp(ground_file, "H2GR", 4))
+        return fail("ground.bin missing or bad");
+    nground = be16(ground_file + 4);
+    ground = ground_file + 8;
+    ground_colour = ground + nground * 1024UL;
+    tile_chip = AllocVec(nground * 4UL * sizeof(UBYTE *), MEMF_CLEAR);
+    tile_gen = AllocVec(nground * 4UL * sizeof(ULONG), MEMF_CLEAR);
+    sprites = AllocVec(MAX_SPRITES * sizeof(SpriteRec), MEMF_CLEAR);
+    anim_of = AllocVec(MAX_SPRITES * sizeof(UWORD), MEMF_CLEAR);
+    anims = AllocVec(1024 * sizeof(AnimRec), MEMF_CLEAR);
+    anim_ids = AllocVec(MAX_SPRITES * sizeof(UWORD), MEMF_CLEAR);
+    id_of = AllocVec(64 * 256 * sizeof(UWORD), MEMF_CLEAR);
+    if (!tile_chip || !tile_gen || !sprites || !anim_of || !anims || !anim_ids || !id_of)
+        return fail("out of memory for the asset tables");
     return TRUE;
 }
 
-UBYTE *sprite_fast_data(void)
+/* The sprite id for ICN type t, image index i, loading its bank on first use; -1 if none. */
+static LONG sprite_for(const char *dir, unsigned t, unsigned i)
 {
-    return sprite_fast;
+    const UBYTE *b, *rec;
+    SpriteRec *r;
+    ULONG start = NO_DATA, end = 0, img, mask, shadow, h;
+    UWORD srow;
+
+    if (t >= 64 || i >= 256)
+        return -1;
+    if (id_of[t * 256 + i])
+        return id_of[t * 256 + i] - 1;
+    if (!bank[t]) {
+        char name[32];
+        ULONG len;
+        const char *base = mp2_icn_name(t);
+        if (!base)
+            return -1;
+        strcpy(name, base);
+        strcat(name, ".obj");
+        if (!(bank[t] = load_data(dir, name, &len, MEMF_ANY)) || memcmp(bank[t], "H2OB", 4))
+            return -1;
+    }
+    b = bank[t];
+    if (i >= be16(b + 4) || nsprites >= MAX_SPRITES)
+        return -1;
+    rec = b + 8 + i * 24;
+    r = &sprites[nsprites];
+    r->ox = (WORD)be16(rec);
+    r->oy = (WORD)be16(rec + 2);
+    r->w = be16(rec + 4);
+    r->h = be16(rec + 6);
+    r->frames = rec[8] & 0x1F;
+    srow = r->srow = (UWORD)(((r->w + 15) >> 4) * 2);
+    h = r->h;
+    img = be32(rec + 12);
+    mask = be32(rec + 16);
+    shadow = be32(rec + 20);
+    /* Image, mask and shadow are stored back to back: find the span holding them. */
+    if (img != NO_DATA) {
+        start = img;
+        end = mask + srow * h;
+    }
+    if (shadow != NO_DATA) {
+        if (start == NO_DATA)
+            start = shadow;
+        end = shadow + srow * h;
+    }
+    if (start == NO_DATA)
+        start = end = 0; /* fully transparent, or only lightening, which is dropped */
+    r->fast = (UBYTE *)b + 8 + be16(b + 4) * 24UL + 4 + start;
+    r->img = img != NO_DATA ? img - start : NO_DATA;
+    r->mask = img != NO_DATA ? mask - start : NO_DATA;
+    r->shadow = shadow != NO_DATA ? shadow - start : NO_DATA;
+    r->len = end - start;
+    id_of[t * 256 + i] = (UWORD)(++nsprites);
+    return nsprites - 1;
+}
+
+BOOL load_map(const char *dir, const char *mp2)
+{
+    ULONG len, i, np = 0;
+    UBYTE *data = load_data("", mp2, &len, MEMF_ANY);
+    Map m;
+    int k;
+
+    if (!data)
+        return FALSE;
+    if (mp2_load(data, len, &m) != 0) {
+        FreeVec(data);
+        return fail("not a valid MP2 map");
+    }
+    FreeVec(data);
+    map_w = (UWORD)m.w;
+    map_h = (UWORD)m.h;
+    scene = AllocVec((ULONG)m.w * m.h * sizeof(SceneTile), MEMF_ANY);
+    parts = AllocVec((ULONG)(m.num_parts + 1) * sizeof(UWORD), MEMF_ANY);
+    if (!scene || !parts)
+        return fail("out of memory for the map");
+    for (i = 0; i < (ULONG)m.w * m.h; i++) {
+        const MapTile *t = &m.tiles[i];
+        SceneTile *s = &scene[i];
+        s->variant = (UWORD)((t->terrain % nground) | ((t->terrain_flags & 1) ? TILE_VFLIP : 0) |
+                             ((t->terrain_flags & 2) ? TILE_HFLIP : 0));
+        s->first = np;
+        s->nparts = 0;
+        for (k = 0; k < t->num_parts; k++) {
+            const MapPart *p = &m.parts[t->first_part + k];
+            LONG id = sprite_for(dir, p->icn_type, p->index);
+            if (id < 0)
+                continue;
+            parts[np++] = (UWORD)((p->layer << 13) | id);
+            s->nparts++;
+            /* An animated part: its frames follow it in the ICN. */
+            if (p->animated && sprites[id].frames && !anim_of[id] && nanims < 1024) {
+                AnimRec *a = &anims[nanims];
+                UWORD f, n = sprites[id].frames;
+                a->ids = anim_ids + nanim_ids;
+                a->n = 0;
+                for (f = 1; f <= n && nanim_ids < MAX_SPRITES; f++) {
+                    LONG fid = sprite_for(dir, p->icn_type, p->index + f);
+                    if (fid >= 0)
+                        anim_ids[nanim_ids++] = (UWORD)fid, a->n++;
+                }
+                if (a->n)
+                    anim_of[id] = ++nanims;
+            }
+        }
+    }
+    mp2_free(&m);
+    return TRUE;
 }
 
 void assets_free(void)
 {
-    FreeVec(tiles_file);
-    FreeVec(sprites_file);
-    FreeVec(scene_file);
-    FreeVec(anims_file);
-    FreeVec(anims);
-    FreeVec(anim_of);
-    anims_file = NULL;
-    anims = NULL;
-    anim_of = NULL;
+    int t;
+    for (t = 0; t < 64; t++) {
+        FreeVec(bank[t]);
+        bank[t] = NULL;
+    }
+    FreeVec(ground_file);
     FreeVec(tile_chip);
     FreeVec(tile_gen);
     FreeVec(sprites);
+    FreeVec(anim_of);
+    FreeVec(anims);
+    FreeVec(anim_ids);
+    FreeVec(id_of);
     FreeVec(scene);
+    FreeVec(parts);
     if (sprite_pool.mem)
         FreeVec(sprite_pool.mem);
     if (tile_pool.mem)
         FreeVec(tile_pool.mem);
-    tiles_file = sprites_file = scene_file = NULL;
+    ground_file = NULL;
     tile_chip = NULL;
     tile_gen = NULL;
     sprites = NULL;
+    anim_of = NULL;
+    anims = NULL;
+    anim_ids = NULL;
+    id_of = NULL;
     scene = NULL;
+    parts = NULL;
     sprite_pool.mem = tile_pool.mem = NULL;
+}
+
+/* ---------------------------------------------------------------- ground tiles */
+
+static ULONG reverse32(ULONG v)
+{
+    v = ((v >> 1) & 0x55555555UL) | ((v & 0x55555555UL) << 1);
+    v = ((v >> 2) & 0x33333333UL) | ((v & 0x33333333UL) << 2);
+    v = ((v >> 4) & 0x0F0F0F0FUL) | ((v & 0x0F0F0F0FUL) << 4);
+    v = ((v >> 8) & 0x00FF00FFUL) | ((v & 0x00FF00FFUL) << 8);
+    return (v >> 16) | (v << 16);
+}
+
+void ground_tile(UWORD v, ULONG *out)
+{
+    const ULONG *t = (const ULONG *)(ground + (v & TILE_INDEX) * 1024UL);
+    int y, p;
+    for (y = 0; y < TILE; y++) {
+        const ULONG *row = t + ((v & TILE_VFLIP) ? TILE - 1 - y : y) * 8;
+        for (p = 0; p < 8; p++)
+            out[p * TILE + y] = (v & TILE_HFLIP) ? reverse32(row[p]) : row[p];
+    }
 }
 
 /* ---------------------------------------------------------------- chip caches */
@@ -215,12 +298,17 @@ static UBYTE *pool_alloc(Pool *pl, ULONG len)
     return m;
 }
 
+BOOL pools_init(ULONG sprite_bytes, ULONG tile_bytes)
+{
+    return pool_init(&sprite_pool, sprite_bytes) && pool_init(&tile_pool, tile_bytes);
+}
+
 SpriteRec *sprite_chip(UWORD id)
 {
     SpriteRec *r = &sprites[id];
     if (r->gen != sprite_pool.gen) {
         r->chip = pool_alloc(&sprite_pool, r->len);
-        CopyMem(sprite_fast + r->start, r->chip, r->len);
+        CopyMem(r->fast, r->chip, r->len);
         r->gen = sprite_pool.gen;
         sprite_pool.misses++;
         sprite_pool.bytes += r->len;
@@ -228,21 +316,22 @@ SpriteRec *sprite_chip(UWORD id)
     return r;
 }
 
-const UWORD *tile_in_chip(UWORD id)
+const UWORD *tile_in_chip(UWORD v)
 {
-    if (tile_gen[id] != tile_pool.gen) {
-        tile_chip[id] = pool_alloc(&tile_pool, 1024);
-        CopyMemQuick(tiles_fast + id * 1024UL, tile_chip[id], 1024);
-        tile_gen[id] = tile_pool.gen;
+    ULONG k = (v & TILE_INDEX) * 4UL + (v >> 14);
+    if (tile_gen[k] != tile_pool.gen) {
+        ULONG t[8 * TILE], *d;
+        int y, p;
+        ground_tile(v, t);
+        d = (ULONG *)(tile_chip[k] = pool_alloc(&tile_pool, 1024));
+        for (y = 0; y < TILE; y++)
+            for (p = 0; p < 8; p++)
+                d[y * 8 + p] = t[p * TILE + y];
+        tile_gen[k] = tile_pool.gen;
         tile_pool.misses++;
         tile_pool.bytes += 1024;
     }
-    return (const UWORD *)tile_chip[id];
-}
-
-BOOL pools_init(ULONG sprite_bytes, ULONG tile_bytes)
-{
-    return pool_init(&sprite_pool, sprite_bytes) && pool_init(&tile_pool, tile_bytes);
+    return (const UWORD *)tile_chip[k];
 }
 
 /* ---------------------------------------------------------------- timing */

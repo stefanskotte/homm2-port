@@ -1,6 +1,6 @@
-/* The converted map data (from h2conv) and its chip RAM caches, shared by the test programs.
- * Banks live in fast RAM; whatever the blitter needs is copied into bump-allocated chip
- * pools that are flushed when full. */
+/* The installed graphics banks (see src/conv/banks.h) and the map being played, read
+ * straight from its .MP2 file. Banks live in fast RAM; whatever the blitter needs is
+ * copied into bump-allocated chip pools that are flushed when full. */
 #ifndef H2_ASSETS_H
 #define H2_ASSETS_H
 
@@ -8,22 +8,36 @@
 
 #define TILE 32
 #define NO_DATA 0xFFFFFFFFUL
+#define MAX_SPRITES 8192 /* part ids are 13 bits */
 
-enum { L_OBJECT = 0, L_BACKGROUND = 1, L_SHADOW = 2, L_TERRAIN = 3, L_TOP = 4 };
+#include "../conv/mp2.h" /* the layers L_*, and the map reader */
 
 typedef struct {
     WORD ox, oy;
     UWORD w, h;
-    ULONG img, mask, shadow; /* offsets into the fast blob, NO_DATA if absent */
-    ULONG start, len;        /* contiguous span holding all three */
-    UBYTE *chip;             /* cached copy, valid while gen matches the pool's */
+    UWORD srow;              /* bytes per plane row: ((w + 15) / 16) * 2 */
+    UBYTE frames;            /* animation frames that follow it in its ICN */
+    UBYTE *fast;             /* its data in fast RAM: image, mask, shadow back to back */
+    ULONG img, mask, shadow; /* offsets from fast (and from chip), NO_DATA if absent */
+    ULONG len;
+    UBYTE *chip; /* cached copy, valid while gen matches the pool's */
     ULONG gen;
 } SpriteRec;
+
+/* Ground tile variant: GROUND32.TIL index plus flips. */
+#define TILE_VFLIP 0x4000
+#define TILE_HFLIP 0x8000
+#define TILE_INDEX 0x3FFF
 
 typedef struct {
     UWORD variant, nparts;
     ULONG first;
 } SceneTile;
+
+typedef struct {
+    UWORD n;          /* frames */
+    const UWORD *ids; /* their sprite ids */
+} AnimRec;
 
 typedef struct {
     UBYTE *mem;
@@ -32,33 +46,30 @@ typedef struct {
 } Pool;
 
 extern UBYTE pal[768];
-extern UWORD ntiles;
-extern UBYTE *tiles_fast; /* ntiles * 1024, interleaved */
+extern UWORD nground;
+extern UBYTE *ground_colour; /* per ground tile: its average colour, for the radar */
 extern UWORD nsprites;
 extern SpriteRec *sprites;
-typedef struct {
-    UWORD n;          /* frames */
-    const UWORD *ids; /* their sprite ids */
-} AnimRec;
-
 extern UWORD map_w, map_h;
+extern SceneTile *scene;
+extern UWORD *parts;   /* (layer << 13) | sprite id */
 extern UWORD *anim_of; /* per sprite id: index + 1 into anims, 0 if not animated */
 extern AnimRec *anims;
-extern SceneTile *scene;
-extern UWORD *parts; /* (layer << 13) | sprite id */
 extern Pool sprite_pool, tile_pool;
 
-/* name is used in messages. memflags as for AllocVec. */
-UBYTE *load_file(const char *dir, const char *name, ULONG *len, ULONG memflags);
-BOOL load_assets(const char *dir);
+/* A file from dir (dir may be "" for a full path); memflags as for AllocVec. */
+UBYTE *load_data(const char *dir, const char *name, ULONG *len, ULONG memflags);
+BOOL load_install(const char *dir);                /* pal.bin, ground.bin */
+BOOL load_map(const char *dir, const char *mp2);   /* the map, and the object banks it needs */
 BOOL pools_init(ULONG sprite_bytes, ULONG tile_bytes);
 void assets_free(void);
 
-/* The sprite blob in fast RAM: a SpriteRec's img/mask/shadow are offsets into it. */
-UBYTE *sprite_fast_data(void);
-/* The sprite with its data in chip RAM (base of the span: chip - start). */
+/* Ground tile variant v as 8 planes x 32 rows, one longword per plane row. */
+void ground_tile(UWORD v, ULONG *out);
+/* The sprite with its data in chip RAM. */
 SpriteRec *sprite_chip(UWORD id);
-const UWORD *tile_in_chip(UWORD id);
+/* Ground tile variant v in chip RAM, interleaved, for the blitter. */
+const UWORD *tile_in_chip(UWORD v);
 
 /* E-clock timing. */
 BOOL timer_open(void);

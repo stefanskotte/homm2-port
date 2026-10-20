@@ -1,4 +1,4 @@
 FailAt 1000
 CD HOMM2:
-scroll poc-data X=47 Y=58 ANIMTEST >HOMM2:out/bench.txt
+scroll data MAP=maps/BROKENA.MP2 X=47 Y=58 ANIMTEST >HOMM2:out/bench.txt
 Echo >HOMM2:out/done "ok"

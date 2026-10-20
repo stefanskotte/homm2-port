@@ -6,8 +6,9 @@
  * The display is scrolled by the hardware alone: per frame only the copper's bitplane
  * pointers and BPLCON1 fine scroll change; nothing on screen is copied or redrawn.
  *
- * usage: scroll DIR/A,X/N,Y/N,MODE/K,BENCH/S,WAIT/N,TRACE/K,BLITSTRIPS/S,SPRITES/S,STILL/S,ANIMTEST/S
- *   DIR    h2conv output: pal.bin tiles.bin sprites.bin scene.bin panel.bin mini.bin
+ * usage: scroll DIR/A,X/N,Y/N,MODE/K,BENCH/S,WAIT/N,TRACE/K,BLITSTRIPS/S,SPRITES/S,STILL/S,ANIMTEST/S,MAP/K/A,LABEL/K
+ *   DIR    the installed data (h2conv output): pal.bin ground.bin *.obj panel.bin mini.bin ...
+ *   MAP    the original .MP2 map to show
  *   X, Y   starting map tile (top left of the view)
  *   MODE   PANEL (default), MINI or FULL
  *   BENCH  run the scripted pan, report timings and ask the rig for screenshots
@@ -17,6 +18,7 @@
  *          map (sprpanel.h; needs data converted with h2conv -s)
  *   STILL  no map animation or colour cycling (the picture then matches h2conv's reference)
  *   ANIMTEST  stand still and ask for two screenshots a few animation ticks apart
+ *   LABEL  prefix for the screenshot names (several runs in one rig session)
  * Keys: cursors scroll, Space switches between the full panel and the mini panel (with
  * SPRITES: between the sprite panel and none), F toggles the panel off and on, Esc quits.
  * Mouse: the arrow button at the panel's top right does what Space does; pushing the
@@ -144,7 +146,7 @@ static void draw_region(const RClip *c)
                 for (n = 0; n < s->nparts; n++)
                     if (part_in_pass(pp[n] >> 13, pass)) {
                         SpriteRec *r = sprite_chip(pp[n] & 0x1FFF);
-                        UBYTE *base = r->chip - r->start;
+                        UBYTE *base = r->chip;
                         WORD x = (WORD)(tx * TILE + r->ox), y = (WORD)(ty * TILE + r->oy);
                         if (r->img != NO_DATA)
                             ring_sprite(&ring, x, y, r->w, r->h, (UWORD *)(base + r->img), (UWORD *)(base + r->mask), c);
@@ -339,7 +341,7 @@ static void show(LONG vx, LONG vy, int mode)
 static BOOL load_panel(const char *dir, const char *name, Panel *pn)
 {
     ULONG len, plane_bytes;
-    UBYTE *f = load_file(dir, name, &len, MEMF_ANY), *chip;
+    UBYTE *f = load_data(dir, name, &len, MEMF_ANY), *chip;
     int p;
     if (!f)
         return FALSE;
@@ -362,6 +364,21 @@ static BOOL load_panel(const char *dir, const char *name, Panel *pn)
         pn->plane[p] = chip + p * plane_bytes;
     FreeVec(f);
     return TRUE;
+}
+
+/* The whole map in the panel's radar box: each tile's ground colour. */
+static void draw_radar(Panel *pn)
+{
+    enum { RX = 64 + 16, RY = 16, RW = 144, RH = 144 };
+    int u, v, p;
+    for (v = 0; v < RH; v++)
+        for (u = 0; u < RW; u++) {
+            const SceneTile *t = &scene[(v * map_h / RH) * map_w + u * map_w / RW];
+            UBYTE c = ground_colour[t->variant & TILE_INDEX], bit = (UBYTE)(0x80 >> ((RX + u) & 7));
+            ULONG o = (ULONG)(RY + v) * RING_W + ((RX + u) >> 3);
+            for (p = 0; p < 8; p++)
+                pn->plane[p][o] = (UBYTE)((c >> p) & 1 ? pn->plane[p][o] | bit : pn->plane[p][o] & ~bit);
+        }
 }
 
 /* ---------------------------------------------------------------- test rig */
@@ -505,8 +522,8 @@ static void frame(LONG vx, LONG vy, int mode)
 
 int main(void)
 {
-    static const char tmpl[] = "DIR/A,X/N,Y/N,MODE/K,BENCH/S,WAIT/N,TRACE/K,BLITSTRIPS/S,SPRITES/S,STILL/S,ANIMTEST/S";
-    LONG args[11] = { 0 };
+    static const char tmpl[] = "DIR/A,X/N,Y/N,MODE/K,BENCH/S,WAIT/N,TRACE/K,BLITSTRIPS/S,SPRITES/S,STILL/S,ANIMTEST/S,MAP/K/A,LABEL/K";
+    LONG args[13] = { 0 };
     struct RDArgs *rda = ReadArgs(tmpl, args, NULL);
     LONG vx = 0, vy = 0;
     int mode = M_PANEL, rc = RETURN_FAIL, b, f;
@@ -530,11 +547,12 @@ int main(void)
     }
     if (sprite_layout && mode != M_FULL)
         mode = M_SPRITE;
-    if (!timer_open() || !load_assets((const char *)args[0]))
+    if (!timer_open() || !load_install((const char *)args[0]) || !load_map((const char *)args[0], (const char *)args[11]))
         goto out;
     trace("assets");
     if (!load_panel((const char *)args[0], "panel.bin", &panel) || !load_panel((const char *)args[0], "mini.bin", &mini))
         goto out;
+    draw_radar(&panel);
     if (sprite_layout && !sprpanel_load((const char *)args[0]))
         goto out;
     have_pointer = !sprite_layout && pointer_load((const char *)args[0], pal);
@@ -601,7 +619,8 @@ int main(void)
                 mode = state_mode(s->state);
             if (s->shot) {
                 char label[32];
-                strcpy(label, sprite_layout ? "spr-" : "");
+                strcpy(label, args[12] ? (const char *)args[12] : "");
+                strcat(label, sprite_layout ? "spr-" : "");
                 strcat(label, s->shot);
                 clamp(&vx, &vy, mode);
                 frame(vx, vy, mode);

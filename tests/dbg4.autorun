@@ -1,7 +1,0 @@
-FailAt 1000
-CD HOMM2:
-HOMM2:ver >HOMM2:out/ver.txt
-Echo >HOMM2:out/ver-rc "rc=$RC"
-SYS:hello_ns >HOMM2:out/ns-sys.txt
-Echo >HOMM2:out/ns-rc "rc=$RC"
-Echo >HOMM2:out/done "ok"

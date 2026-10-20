@@ -26,6 +26,7 @@
 #include <string.h>
 
 #include "agg.h"
+#include "banks.h"
 #include "icn.h"
 #include "io.h"
 #include "mp2.h"
@@ -581,13 +582,16 @@ int main(int argc, char **argv)
     ob_save(&o, outpath("remap.bin"));
     ob_free(&o);
 
-    if (argc > 3) {
-        til = agg_load_any(aggs, naggs, "GROUND32.TIL", &tillen);
-        if (!til)
-            die("GROUND32.TIL missing");
+    til = agg_load_any(aggs, naggs, "GROUND32.TIL", &tillen);
+    if (!til)
+        die("GROUND32.TIL missing");
+    banks_write_ground(til, tillen, &q, sprite_panel ? UI_SPRITE_COLOURS : UI_RESERVED_COLOURS, outpath);
+    banks_write_objects(aggs, naggs, &q, outpath);
+    if (argc > 3)
         convert_map(argv[3], til, tillen);
-        free(til);
-    }
+    else
+        ui_build(aggs, naggs, &q, NULL, NULL, 0, 0, sprite_panel, outpath);
+    free(til);
 
     for (i = 0; i < 64; i++)
         free(icn_data[i]);

@@ -1,8 +1,8 @@
-# HoMM2 for Amiga -- proof of concept build.
-#   make            host converter + Amiga POC
-#   make convert    run the converter on orig/gog for MAP into build/hd/poc
-#   make test       boot the A1200/030 rig and run the full-redraw benchmark
-#   make scrolltest boot the rig and run the scrolling benchmark (with screenshots)
+# HoMM2 for Amiga -- build.
+#   make            host converter, Amiga converter, the scroller
+#   make convert    install orig/gog into build/hd (data/ as the installer would, maps/),
+#                   and host reference renders of MAP into build/conv-out
+#   make scrolltest boot the A1200/030 rig and run the scrolling benchmark (with screenshots)
 ROOT    := $(CURDIR)
 # The toolchain's bundled NDK 3.2 headers are used: the inline/ stubs in NDK3.2R4 miscompile
 # with this gcc (library offsets come out positive). NDK3.2/ stays the API reference.
@@ -15,20 +15,15 @@ HOSTCFLAGS := -std=c99 -O2 -Wall -Wextra
 MAP     ?= orig/gog/MAPS/BROKENA.MP2
 
 CONV_SRC := $(wildcard src/conv/*.c)
-POC_SRC  := src/amiga/poc.c src/amiga/assets.c src/amiga/blit.c
-SCROLL_SRC := src/amiga/scroll.c src/amiga/assets.c src/amiga/blit.c src/amiga/display.c src/amiga/mapcomp.c \
+SCROLL_SRC := src/amiga/scroll.c src/amiga/assets.c src/conv/mp2.c src/conv/io.c src/amiga/blit.c src/amiga/display.c src/amiga/mapcomp.c \
               src/amiga/pointer.c src/amiga/ring.c src/amiga/sprpanel.c
 AMIGA_H  := $(wildcard src/amiga/*.h) src/common/layout.h
 
-all: build/host/h2conv build/hd/poc build/hd/scroll build/hd/h2conv
+all: build/host/h2conv build/hd/scroll build/hd/h2conv
 
 build/host/h2conv: $(CONV_SRC) $(wildcard src/conv/*.h) src/common/layout.h
 	@mkdir -p $(dir $@)
 	$(HOSTCC) $(HOSTCFLAGS) -o $@ $(CONV_SRC) -lm
-
-build/hd/poc: $(POC_SRC) $(AMIGA_H)
-	@mkdir -p $(dir $@)
-	$(CC68) $(CFLAGS68) -o $@ $(POC_SRC)
 
 build/hd/scroll: $(SCROLL_SRC) $(AMIGA_H)
 	@mkdir -p $(dir $@)
@@ -46,18 +41,18 @@ build/hd/h2conv: $(CONV_SRC) $(wildcard src/conv/*.h) src/common/layout.h
 	$(CC68) -noixemul -m68030 -msoft-float -O2 -std=gnu99 -Wall -o $@ $(CONV_SRC) -lm
 
 convert: build/host/h2conv
-	@mkdir -p build/hd/poc-data build/hd/poc-spr
-	build/host/h2conv orig/gog build/hd/poc-data $(MAP)
-	build/host/h2conv -s orig/gog build/hd/poc-spr $(MAP)
-	rm -f build/hd/poc-data/*.ppm build/hd/poc-spr/*.ppm
-
-test: all convert
-	emu/run.sh tests/poc-bench.autorun 600 poc
+	@mkdir -p build/hd/data build/hd/data-spr build/hd/maps build/conv-out
+	build/host/h2conv orig/gog build/hd/data
+	build/host/h2conv -s orig/gog build/hd/data-spr
+	rm -f build/hd/data/*.ppm build/hd/data-spr/*.ppm
+	cp orig/gog/MAPS/*.MP2 build/hd/maps/
+	build/host/h2conv orig/gog build/conv-out $(MAP) >/dev/null
 
 scrolltest: all convert
 	emu/run.sh tests/scroll-bench.autorun 600 scroll
 
 clean:
-	rm -rf build/host build/hd/poc build/hd/scroll build/hd/h2conv build/hd/copdump build/hd/disptest build/hd/poc-data build/hd/poc-spr
+	rm -rf build/host build/hd/scroll build/hd/h2conv build/hd/copdump build/hd/disptest build/hd/data build/hd/data-spr \
+	       build/hd/maps build/conv-out
 
-.PHONY: all convert test scrolltest clean
+.PHONY: all convert scrolltest clean

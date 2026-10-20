@@ -1,5 +1,0 @@
-FailAt 1000
-CD HOMM2:
-HOMM2:poc HOMM2:poc-data FRAMES=2 X=20 Y=20 WAIT=3 SHOT=HOMM2:out/shot TRACE=HOMM2:out/trace.txt >HOMM2:out/bench.txt
-Echo >HOMM2:out/poc-rc "rc=$RC"
-Echo >HOMM2:out/done "ok"

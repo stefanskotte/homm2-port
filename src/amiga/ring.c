@@ -218,13 +218,14 @@ static void emit_sprite(Ring *r, LONG off, const void *ctx)
 {
     const SpriteJob *j = ctx;
     WORD smod = (WORD)(j->srow * 8 - j->sp.words * 2), dmod = (WORD)(RING_W - j->sp.words * 2);
+    WORD mmod = (WORD)(j->srow - j->sp.words * 2); /* one-plane mask */
     int p;
     blit_wait();
     CUSTOM->bltcon0 = (j->sp.shift << ASHIFTSHIFT) | USE_A | USE_B | USE_C | USE_D | MT_COOKIE;
     CUSTOM->bltcon1 = j->sp.shift << BSHIFTSHIFT;
     CUSTOM->bltafwm = j->sp.fwm;
     CUSTOM->bltalwm = j->sp.lwm;
-    CUSTOM->bltamod = smod;
+    CUSTOM->bltamod = mmod;
     CUSTOM->bltbmod = smod;
     CUSTOM->bltcmod = dmod;
     CUSTOM->bltdmod = dmod;
@@ -252,7 +253,7 @@ void ring_sprite(Ring *r, WORD x, WORD y, UWORD w, UWORD h, const UWORD *img, co
     j.srow = (UWORD)(((w + 15) >> 4) * 2);
     soff = (ULONG)sy * j.srow * 8 + j.sp.k0 * 2;
     j.img = (const UBYTE *)img + soff;
-    j.mask = (const UBYTE *)mask + soff;
+    j.mask = (const UBYTE *)mask + (ULONG)sy * j.srow + j.sp.k0 * 2;
     j.lines = (UWORD)n;
     place(r, (LONG)(y + sy) * RING_W + j.sp.dstart * 2, (ULONG)(n - 1) * RING_W + j.sp.words * 2, emit_sprite, &j);
 }
