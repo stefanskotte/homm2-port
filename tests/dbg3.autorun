@@ -1,0 +1,6 @@
+FailAt 1000
+CD HOMM2:
+hello_ns >HOMM2:out/ns.txt
+hello_000 >HOMM2:out/000.txt
+hello_sf >HOMM2:out/sf.txt
+Echo >HOMM2:out/done "ok"

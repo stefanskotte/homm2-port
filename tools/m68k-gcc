@@ -1,0 +1,7 @@
+#!/bin/bash
+# Run bebbo's m68k-amigaos toolchain from the amigadev/crosstools docker image.
+# Usage: tools/m68k-gcc <tool> args...   e.g. tools/m68k-gcc m68k-amigaos-gcc -O2 ...
+# The repo is mounted at the same path, so absolute and relative paths work unchanged.
+root=$(cd "$(dirname "$0")/.." && pwd)
+exec docker run --rm --platform linux/amd64 -v "$root:$root" -w "$PWD" \
+  amigadev/crosstools:m68k-amigaos "/opt/m68k-amigaos/bin/$@"

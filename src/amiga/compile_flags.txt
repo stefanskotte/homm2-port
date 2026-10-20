@@ -1,0 +1,6 @@
+-I/Users/sfs/Devel/homm2/NDK3.2/NDK3.2R4/Include_H
+-D__amigaos__
+-D_NO_INLINE
+-std=gnu99
+-m32
+-Wno-pointer-sign

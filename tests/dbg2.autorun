@@ -1,0 +1,7 @@
+FailAt 1000
+CD HOMM2:
+hello >HOMM2:out/hello.txt
+Echo >HOMM2:out/hellorc "rc=$RC"
+HOMM2:poc >HOMM2:out/noargs.txt
+Echo >HOMM2:out/noargsrc "rc=$RC"
+Echo >HOMM2:out/done "ok"

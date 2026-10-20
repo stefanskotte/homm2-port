@@ -1,0 +1,34 @@
+/* Reduces the game's 256-colour palette to the Amiga "128 + 128 shadow" layout.
+ *
+ * New palette layout:
+ *   0          black
+ *   1..17      the 17 colour-cycling entries, copied exactly (cycled at runtime)
+ *   18..127    110 colours chosen by weighted k-means over the art's colour usage
+ *   128..255   entry i-128, darkened the way the original shadow transform does it
+ * A shadow is then just bit 7 set: a single-bitplane OR blit into plane 7. */
+#ifndef H2_QUANT_H
+#define H2_QUANT_H
+
+#include <stdint.h>
+
+#define Q_FIRST_CYCLE 1
+#define Q_NUM_CYCLE 17
+#define Q_FIRST_FREE (Q_FIRST_CYCLE + Q_NUM_CYCLE)
+#define Q_BASE 128
+
+typedef struct {
+    uint8_t rgb[256][3]; /* 8-bit RGB of the new palette */
+    uint8_t map[256];    /* original index -> new index (0..127) */
+    double mean_err, max_err;
+} Quant;
+
+/* Cycling ranges of the original palette: {start, length, forward}. */
+extern const uint8_t q_cycle_sets[4][3];
+
+/* pal6: original palette (768 bytes, 6-bit components).
+ * hist: how often each original index is used by the art.
+ * dark: original strong-darkening transform (orig index -> orig index), or NULL to
+ *       approximate it by halving the colour. */
+void quant_build(const uint8_t *pal6, const uint32_t hist[256], const uint8_t *dark, Quant *q);
+
+#endif

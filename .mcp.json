@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "winuae-emu": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["/Users/sfs/Devel/mcp-winuae-emu/dist/index.js"],
+      "env": {
+        "WINUAE_PATH": "/Users/sfs/Devel/homm2/emu/bin/winuae",
+        "WINUAE_CONFIG": "/Users/sfs/Devel/homm2/emu/a1200-030.uae"
+      }
+    }
+  }
+}

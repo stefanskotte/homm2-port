@@ -1,0 +1,13 @@
+# User-supplied, copyrighted game data and its derivatives -- never commit these
+*.exe
+*.lzx
+*.AGG
+*.agg
+build/
+emu/dh0/
+emu/bin/
+emu/out/
+emu/shots/
+.DS_Store
+NDK3.2/
+orig/
