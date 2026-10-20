@@ -41,6 +41,16 @@ Mockup: `build/mockup/targets/compare.png`, made locally from the user's own dat
   - Half-bright gives shadows exactly the way the AGA version does them (one extra
     plane).
   - But all the art has to be scaled down by 2, and that blurs text and small objects.
+  - Refinement (suggested by a demo coder): run it as **lowres interlaced 320x480** rather
+    than 320x240. Lowres-laced pixels are twice as wide as hires-laced ones, so art halved
+    horizontally only keeps the original proportions and the full 640x480 layout; only the
+    horizontal detail is lost. The text then needs a redrawn narrow font.
+  - EHB is the same shadow scheme as the AGA build (the top plane halves the colour), only
+    with 32 base colours instead of 128, so the converter and renderer share the logic.
+  - Six lowres planes leave the CPU more chip-bus slots than four hires planes.
+- **Hybrid:** the copper can switch BPLCON0 at the split line, so the map band can be
+  lowres EHB (colour) and the panel hires with 16 colours (readable text, palette per band).
+  Dialogs drawn over the map would still be lowres.
 - **Hires with 32 colours** would look good, but OCS/ECS cannot show 5 planes in hires.
 
 **Bandwidth and CPU:**

@@ -74,8 +74,8 @@ static void put_obj(OutBuf *o, const uint8_t *d, size_t len, const Quant *q)
     ob_free(&blob);
 }
 
-static unsigned long write_obj(Agg *const *aggs, int naggs, const Quant *q, const char *base,
-                               const char *(*outpath)(const char *name))
+unsigned long icn_write_obj(Agg *const *aggs, int naggs, const Quant *q, const char *base,
+                            const char *(*outpath)(const char *name))
 {
     char name[32];
     size_t len;
@@ -540,26 +540,26 @@ void battle_write(Agg *const *aggs, int naggs, const Quant *q, const char *(*out
     unsigned i, nmon = 0;
     char name[16];
     for (i = 0; i < BTERRAIN_COUNT; i++) {
-        bg += write_obj(aggs, naggs, q, battle_bg_icn(i), outpath);
-        obj += write_obj(aggs, naggs, q, battle_frng_icn(i), outpath);
+        bg += icn_write_obj(aggs, naggs, q, battle_bg_icn(i), outpath);
+        obj += icn_write_obj(aggs, naggs, q, battle_frng_icn(i), outpath);
     }
-    obj += write_obj(aggs, naggs, q, "FRNG0001", outpath);
+    obj += icn_write_obj(aggs, naggs, q, "FRNG0001", outpath);
     for (i = 1; i <= BATTLE_COVRS; i++) {
         snprintf(name, sizeof name, "COVR%04u", i);
-        obj += write_obj(aggs, naggs, q, name, outpath);
+        obj += icn_write_obj(aggs, naggs, q, name, outpath);
     }
     for (i = 0; i < 32; i++) {
         snprintf(name, sizeof name, "COBJ%04u", i);
-        obj += write_obj(aggs, naggs, q, name, outpath);
+        obj += icn_write_obj(aggs, naggs, q, name, outpath);
     }
     for (i = 0; i < sizeof misc / sizeof *misc; i++)
-        obj += write_obj(aggs, naggs, q, misc[i], outpath);
+        obj += icn_write_obj(aggs, naggs, q, misc[i], outpath);
     for (i = 0; i < BATTLE_HERO_RACES; i++) {
-        heroes += write_obj(aggs, naggs, q, battle_hero_icn(i, 0), outpath);
-        heroes += write_obj(aggs, naggs, q, battle_hero_icn(i, 1), outpath);
+        heroes += icn_write_obj(aggs, naggs, q, battle_hero_icn(i, 0), outpath);
+        heroes += icn_write_obj(aggs, naggs, q, battle_hero_icn(i, 1), outpath);
     }
     for (i = 0; i < 7; i++)
-        heroes += write_obj(aggs, naggs, q, battle_flag_icn(i), outpath);
+        heroes += icn_write_obj(aggs, naggs, q, battle_flag_icn(i), outpath);
     for (i = 1; i < BATTLE_MONSTERS; i++) {
         int nf = 0;
         unsigned long n = write_monster(aggs, naggs, q, i, outpath, &nf);

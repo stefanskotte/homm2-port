@@ -6,7 +6,7 @@
  * The display is scrolled by the hardware alone: per frame only the copper's bitplane
  * pointers and BPLCON1 fine scroll change; nothing on screen is copied or redrawn.
  *
- * usage: scroll DIR/A,X/N,Y/N,MODE/K,BENCH/S,WAIT/N,TRACE/K,BLITSTRIPS/S,SPRITES/S,STILL/S,ANIMTEST/S,MAP/K/A,LABEL/K,HEROTEST/S
+ * usage: scroll DIR/A,X/N,Y/N,MODE/K,BENCH/S,WAIT/N,TRACE/K,BLITSTRIPS/S,SPRITES/S,STILL/S,ANIMTEST/S,MAP/K/A,LABEL/K,HEROTEST/S,FIGHTTEST/S,CASTLETEST/S
  *   DIR    the installed data (h2conv output): pal.bin ground.bin *.obj panel.bin mini.bin ...
  *   MAP    the original .MP2 map to show
  *   X, Y   starting map tile (top left of the view)
@@ -20,6 +20,9 @@
  *   ANIMTEST  stand still and ask for two screenshots a few animation ticks apart
  *   LABEL  prefix for the screenshot names (several runs in one rig session)
  *   HEROTEST  select the first hero, plan a route, walk it, with screenshots on the way
+ *   FIGHTTEST  the same, walking to the nearest monster
+ *   CASTLETEST  open the human player's first castle, build and recruit by script, with
+ *          screenshots of the town, the build menu, the info and recruit dialogs
  * Keys: cursors scroll, Space switches between the full panel and the mini panel (with
  * SPRITES: between the sprite panel and none), F toggles the panel off and on, Esc quits.
  * Mouse: the arrow button at the panel's top right does what Space does; pushing the
@@ -46,6 +49,7 @@
 #include "../game/fight.h"
 #include "../game/fog.h"
 #include "battlescreen.h"
+#include "castlescreen.h"
 #include "dialog.h"
 #include "fogdraw.h"
 #include "heroview.h"
@@ -894,6 +898,44 @@ static void battle_message(int i, const BattleResult *br, int won)
     message(won ? "Victory" : "Defeat", body);
 }
 
+static void update_panel(void);
+static void update_lists(BOOL force);
+static CastleScreenCtx castle_ctx;
+
+/* The castle screen for castle c (Castle::OpenDialog), hero the visiting hero or -1. The
+ * panel shows what changed afterwards. */
+static void open_castle(int c, int hero)
+{
+    CastleScreenCtx *cc = &castle_ctx;
+    CsHookFn hook = cc->hook;
+    void *hook_user = cc->hook_user;
+    memset(cc, 0, sizeof *cc);
+    cc->dir = data_dir;
+    cc->palette = pal;
+    cc->pointer = have_pointer;
+    cc->world = &world;
+    cc->castle = c;
+    cc->hero = hero;
+    cc->restore = battle_restore;
+    cc->hook = hook;
+    cc->hook_user = hook_user;
+    if (castlescreen_run(cc) < 0) {
+        message(world.castles[c].name, "There is not enough memory for the castle screen.");
+        return;
+    }
+    Printf("castle %s: open %ld ms, %ld frames (%ld late), drawing avg %ld.%ld ms worst %ld.%ld ms; chip %ld KB "
+           "(free before %ld KB), fast %ld KB\n",
+           (ULONG)world.castles[c].name, cc->open_us / 1000, cc->frames, cc->late,
+           cc->frames ? cc->draw_us / cc->frames / 1000 : 0, cc->frames ? (cc->draw_us / cc->frames / 100) % 10 : 0,
+           cc->worst_us / 1000, (cc->worst_us / 100) % 10, cc->chip_used / 1024, cc->chip_free_before / 1024,
+           cc->fast_used / 1024);
+    if (hero >= 0)
+        update_hero(hero);
+    panelinfo_invalidate();
+    update_lists(TRUE);
+    update_panel();
+}
+
 /* Hero i visits tile (fheroes2 Heroes::Action), with all its dialogs. */
 static void visit(int i, LONG tile)
 {
@@ -909,6 +951,8 @@ static void visit(int i, LONG tile)
         apply_changes(&r);
         if (r.event == AE_CLEAR_FOG)
             reveal(r.event_arg % map_w, r.event_arg / map_w, 20, world.heroes[i].color);
+        if (r.event == AE_OPEN_CASTLE && world.heroes[i].color == world.human && !auto_dialogs)
+            open_castle(r.event_arg, i);
         r.event = AE_NONE;
         if (r.q.kind != AQ_NONE) {
             int choice, yes = act_dialog(&r.q.msg, DLG_YES_NO) == DLG_BUTTON_YES;
@@ -1247,9 +1291,14 @@ static void panel_click(int mode, WORD x, WORD y)
         if (hit >= 0 && hit < LIST_SLOTS && hit < nhero_list)
             select_hero(hero_list[hit]);
         else if (hit >= LIST_SLOTS && hit - LIST_SLOTS < ncastle_list) {
-            const Castle *c = &world.castles[castle_list[hit - LIST_SLOTS]];
-            sel_castle = castle_list[hit - LIST_SLOTS];
-            center_on(c->x, c->y);
+            int ci = castle_list[hit - LIST_SLOTS];
+            const Castle *c = &world.castles[ci];
+            if (sel_castle == ci) /* CastleIcons: a click on the selected castle opens it */
+                open_castle(ci, world.hero_at[world_index(&world, c->x, c->y)] - 1);
+            else {
+                sel_castle = ci;
+                center_on(c->x, c->y);
+            }
         }
         for (k = 0; k < 8; k++) {
             WORD bx = (WORD)(336 + (k % 4) * 36), by = (WORD)(16 + (k / 4) * 36);
@@ -1556,6 +1605,228 @@ found:
     }
 }
 
+/* Scripted test of the castle screen (CASTLETEST): the human player's first castle, with
+ * the first hero as its visitor. The hook clicks through: the castle building (the build
+ * menu; a town's tent: the buy dialog), a building that can be built (its info dialog, OK),
+ * a dwelling (the recruit dialog, MAX, OK), a troop swap between garrison and hero, EXIT. */
+enum { CT_TOWN, CT_ANIM, CT_MENU, CT_INFO, CT_BUILT, CT_RECRUIT, CT_RECRUITED, CT_SWAP, CT_EXIT, CT_DONE };
+
+static struct {
+    int step, wait, frames;
+    CsInput ev[4];
+    int nev, iev;
+    int race;
+    BOOL swap_only;
+} ct;
+
+static void ct_click(WORD x, WORD y)
+{
+    ct.ev[0].kind = CS_IN_MOVE, ct.ev[0].x = x, ct.ev[0].y = y;
+    ct.ev[1].kind = CS_IN_DOWN, ct.ev[1].x = x, ct.ev[1].y = y;
+    ct.ev[2].kind = CS_IN_UP, ct.ev[2].x = x, ct.ev[2].y = y;
+    ct.nev = 3;
+    ct.iev = 0;
+}
+
+static void ct_shot(const char *label)
+{
+    display_wait_frame();
+    display_wait_frame();
+    shot(label);
+}
+
+static int castle_hook(void *u, int phase, CsInput *in)
+{
+    Castle *c = &world.castles[*(int *)u];
+    const Kingdom *k = &world.kingdoms[c->color];
+    WORD x, y;
+    if (ct.iev < ct.nev) {
+        *in = ct.ev[ct.iev++];
+        return 1;
+    }
+    if (++ct.frames > 3000) { /* stuck: leave */
+        in->kind = CS_IN_KEY, in->code = 0x45;
+        return 1;
+    }
+    if (ct.wait > 0) {
+        ct.wait--;
+        return 0;
+    }
+    switch (ct.step) {
+    case CT_TOWN:
+        if (phase != CS_PHASE_TOWN)
+            break;
+        ct_shot("town");
+        ct.step = CT_ANIM;
+        ct.wait = 7; /* more than one animation tick (200 ms) */
+        break;
+    case CT_ANIM:
+        ct_shot("anim");
+        if (castlescreen_building_pos(ct.race, castle_is_castle(c) ? BUILD_CASTLE : BUILD_TENT, &x, &y)) {
+            ct_click(x, y);
+            Printf("castle test: click the %s at (%ld,%ld)\n", (ULONG)(castle_is_castle(c) ? "castle" : "tent"), (LONG)x, (LONG)y);
+        }
+        ct.step = castle_is_castle(c) ? CT_MENU : CT_INFO;
+        ct.wait = 12;
+        break;
+    case CT_MENU: {
+        static const ULONG want[] = { DWELLING_MONSTER2, DWELLING_MONSTER3, BUILD_WELL, BUILD_STATUE, BUILD_TAVERN,
+                                      BUILD_THIEVESGUILD, BUILD_MARKETPLACE, BUILD_MAGEGUILD1, DWELLING_MONSTER4,
+                                      BUILD_MOAT, BUILD_LEFTTURRET, BUILD_RIGHTTURRET, BUILD_WEL2, BUILD_SPEC, BUILD_CAPTAIN };
+        unsigned i;
+        if (phase != CS_PHASE_MENU)
+            break;
+        ct_shot("menu");
+        for (i = 0; i < sizeof want / sizeof *want; i++)
+            if (castle_can_build(c, k, want[i]) == BS_ALLOW_BUILD && castlescreen_menu_pos(want[i], &x, &y)) {
+                Printf("castle test: build menu, click building %08lx at (%ld,%ld)\n", want[i], (LONG)x, (LONG)y);
+                ct_click(x, y);
+                break;
+            }
+        if (i == sizeof want / sizeof *want) { /* nothing to build: leave the menu */
+            PutStr("castle test: nothing can be built today\n");
+            castlescreen_exit_pos(&x, &y);
+            ct_click(x, y);
+            ct.step = CT_BUILT;
+        } else
+            ct.step = CT_INFO;
+        ct.wait = 12;
+        break;
+    }
+    case CT_INFO:
+        if (phase != CS_PHASE_INFO)
+            break;
+        ct_shot("info");
+        if (castlescreen_dialog_ok_pos(&x, &y))
+            ct_click(x, y);
+        ct.step = CT_BUILT;
+        ct.wait = 15;
+        break;
+    case CT_BUILT:
+        if (phase != CS_PHASE_TOWN)
+            break;
+        ct_shot("built");
+        if (castlescreen_building_pos(ct.race, DWELLING_MONSTER1, &x, &y))
+            ct_click(x, y);
+        ct.step = CT_RECRUIT;
+        ct.wait = 12;
+        break;
+    case CT_RECRUIT:
+        if (phase != CS_PHASE_RECRUIT)
+            break;
+        castlescreen_recruit_pos(CS_RB_MAX, &x, &y);
+        ct_click(x, y);
+        ct.step = CT_RECRUITED;
+        ct.wait = 8;
+        break;
+    case CT_RECRUITED:
+        if (phase != CS_PHASE_RECRUIT)
+            break;
+        ct_shot("recruit");
+        castlescreen_recruit_pos(CS_RB_OK, &x, &y);
+        ct_click(x, y);
+        ct.step = CT_SWAP;
+        ct.wait = 15;
+        break;
+    case CT_SWAP:
+        if (phase != CS_PHASE_TOWN)
+            break;
+        if (!ct.swap_only)
+            ct_shot("recruited");
+        if (castle_ctx.hero < 0) { /* no visiting hero: no swap */
+            castlescreen_exit_pos(&x, &y);
+            ct_click(x, y);
+            ct.step = CT_DONE;
+            break;
+        }
+        /* the garrison's first troop to the hero's last slot: two clicks */
+        ct_click(112 + 41, 262 + 46);
+        ct.ev[3].kind = CS_IN_UP, ct.ev[3].x = 112 + 4 * 88 + 41, ct.ev[3].y = 361 + 46;
+        ct.ev[2].kind = CS_IN_UP;
+        ct.nev = 4;
+        ct.step = CT_EXIT;
+        ct.wait = 10;
+        break;
+    case CT_EXIT:
+        if (phase != CS_PHASE_TOWN)
+            break;
+        ct_shot("swap");
+        castlescreen_exit_pos(&x, &y);
+        ct_click(x, y);
+        ct.step = CT_DONE;
+        break;
+    default:
+        break;
+    }
+    return 0;
+}
+
+static void castle_test(LONG vx, LONG vy, int mode)
+{
+    static int ci;
+    int k, hero = -1, f;
+    Castle *c;
+    ci = -1;
+    for (k = 0; k < world.ncastles; k++)
+        if (world.castles[k].color == world.human) {
+            ci = k;
+            break;
+        }
+    if (ci < 0) {
+        PutStr("castle test: the human player has no castle\n");
+        return;
+    }
+    c = &world.castles[ci];
+    for (k = 0; k < world.nheroes; k++)
+        if (world.heroes[k].color == world.human && !world.heroes[k].gone) {
+            hero = k;
+            break;
+        }
+    vx = c->x * TILE - SCREEN_W / 2;
+    vy = c->y * TILE - band_px[mode] / 2;
+    clamp(&vx, &vy, mode);
+    view_x = vx, view_y = vy;
+    for (f = 0; f < 4; f++)
+        frame(vx, vy, mode);
+    Printf("castle test: %s (%ld,%ld) race %ld, %s, buildings %08lx, hero %ld; gold %ld; chip free %ld KB, fast free %ld KB\n",
+           (ULONG)c->name, (LONG)c->x, (LONG)c->y, (LONG)c->race, (ULONG)(castle_is_castle(c) ? "castle" : "town"),
+           c->buildings, (LONG)hero, world.kingdoms[world.human].res[RS_GOLD], AvailMem(MEMF_CHIP) / 1024,
+           AvailMem(MEMF_FAST) / 1024);
+    memset(&ct, 0, sizeof ct);
+    ct.race = c->race;
+    castle_ctx.hook = castle_hook;
+    castle_ctx.hook_user = &ci;
+    /* As the player does it: select the castle in the panel's list, then click it again. */
+    for (k = 0; k < 2 && ct.step == CT_TOWN; k++) {
+        panel_click(M_PANEL, 248 + 28, 32 + 16);
+        for (f = 0; f < 3; f++)
+            frame(vx, vy, mode);
+    }
+    if (ct.step == CT_TOWN)
+        PutStr("castle test: the panel's castle list did not open the castle\n");
+    /* Again with the first hero as the visitor: a troop goes from the garrison to the hero. */
+    memset(&ct, 0, sizeof ct);
+    ct.race = c->race;
+    ct.step = CT_SWAP;
+    ct.swap_only = TRUE;
+    open_castle(ci, hero);
+    castle_ctx.hook = NULL;
+    Printf("castle test: built %ld, recruited %ld, step %ld; buildings %08lx; gold %ld; garrison", (LONG)castle_ctx.built,
+           (LONG)castle_ctx.recruited, (LONG)ct.step, c->buildings, world.kingdoms[world.human].res[RS_GOLD]);
+    for (k = 0; k < ARMY_SLOTS; k++)
+        Printf(" %ld:%ld", (LONG)c->army.t[k].monster, (LONG)c->army.t[k].count);
+    if (hero >= 0) {
+        PutStr("; hero");
+        for (k = 0; k < ARMY_SLOTS; k++)
+            Printf(" %ld:%ld", (LONG)world.heroes[hero].st.army.t[k].monster, (LONG)world.heroes[hero].st.army.t[k].count);
+    }
+    Printf("\nchip free after %ld KB, fast free after %ld KB\n", AvailMem(MEMF_CHIP) / 1024, AvailMem(MEMF_FAST) / 1024);
+    for (f = 0; f < 4; f++)
+        frame(vx, vy, mode);
+    display_wait_frame();
+    shot("map");
+}
+
 /* ---------------------------------------------------------------- main */
 
 /* Script panel states, mapped to the layout's modes: on, the alternative, off; or a click
@@ -1688,8 +1959,8 @@ static void frame(LONG vx, LONG vy, int mode)
 
 int main(void)
 {
-    static const char tmpl[] = "DIR/A,X/N,Y/N,MODE/K,BENCH/S,WAIT/N,TRACE/K,BLITSTRIPS/S,SPRITES/S,STILL/S,ANIMTEST/S,MAP/K/A,LABEL/K,HEROTEST/S,FIGHTTEST/S";
-    LONG args[15] = { 0 };
+    static const char tmpl[] = "DIR/A,X/N,Y/N,MODE/K,BENCH/S,WAIT/N,TRACE/K,BLITSTRIPS/S,SPRITES/S,STILL/S,ANIMTEST/S,MAP/K/A,LABEL/K,HEROTEST/S,FIGHTTEST/S,CASTLETEST/S";
+    LONG args[16] = { 0 };
     struct RDArgs *rda = ReadArgs(tmpl, args, NULL);
     LONG vx = 0, vy = 0;
     int mode = M_PANEL, rc = RETURN_FAIL, b, f;
@@ -1785,7 +2056,9 @@ int main(void)
     display_wait_frame();
     memset(&stats, 0, sizeof stats);
 
-    if (args[13] || args[14]) {
+    if (args[15])
+        castle_test(vx, vy, mode);
+    else if (args[13] || args[14]) {
         fight_test = args[14] != 0;
         hero_test(vx, vy, mode);
     } else if (args[4] || args[10]) {
@@ -1919,6 +2192,7 @@ out:
         FreeMem(mini.plane[0], mini.size);
     comp_free();
     battlescreen_free();
+    castlescreen_free();
     panelinfo_free();
     panellist_free();
     text_free();

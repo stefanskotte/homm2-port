@@ -101,6 +101,7 @@ void bgfx_show(void);
 void bgfx_frame(UWORD budget_ms);
 BOOL bgfx_busy(void); /* a scripted animation (not idling) is still running */
 BOOL bgfx_missile_flying(void); /* a missile (or a mage's bolt) is on its way: e.g. for sounds */
+ULONG bgfx_blows(void); /* attacks whose blow landed so far (the targets wince/die): for sounds */
 /* Stop the battle clock (e.g. while a dialog is open over the battlefield), and go on. */
 void bgfx_freeze(BOOL on);
 const BgfxStats *bgfx_stats(void);

@@ -1,7 +1,9 @@
 /* The battle screen (see battlescreen.h). Interaction ported from fheroes2 (GPL-2.0-or-later):
  * battle/battle_interface.cpp (HumanBattleTurn, GetBattleCursor, RedrawActionAttackPart2's
  * damage text, RedrawActionMorale / Luck / SkipStatus, ProcessingHeroDialogResult) and
- * battle/battle_dialogs.cpp (GetSummaryParams, DialogBattleSummary's casualties). */
+ * battle/battle_dialogs.cpp (GetSummaryParams, DialogBattleSummary's casualties); the sounds as
+ * battle_interface.cpp plays them, from monster/monster_info.cpp's monsterSounds and
+ * agg/m82.cpp's M82::FromSpell. */
 #include "battlescreen.h"
 
 #include <devices/inputevent.h>
@@ -14,6 +16,7 @@
 
 #include "../game/monster.h"
 #include "assets.h"
+#include "audio.h"
 #include "battlegfx.h"
 #include "dialog.h"
 #include "display.h"
@@ -144,6 +147,190 @@ static void status_bottom(const char *s)
     bgfx_status(NULL, bottom_text);
 }
 
+/* ---------------------------------------------------------------- sounds */
+
+/* fheroes2 monsterSounds by MON_* (the same ids): melee attack, death, movement, wince,
+ * ranged attack, takeoff, landing, explosion. */
+enum { SND_ATTK, SND_KILL, SND_MOVE, SND_WNCE, SND_SHOT, SND_TKOF, SND_LAND, SND_EXPL };
+static const short mon_snd[MON_COUNT][8] = {
+    { M82_NONE, M82_NONE, M82_NONE, M82_NONE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Unknown Monster */
+    { M82_PSNTATTK, M82_PSNTKILL, M82_PSNTMOVE, M82_PSNTWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Peasant */
+    { M82_ARCHATTK, M82_ARCHKILL, M82_ARCHMOVE, M82_ARCHWNCE, M82_ARCHSHOT, M82_NONE, M82_NONE, M82_NONE }, /* Archer */
+    { M82_ARCHATTK, M82_ARCHKILL, M82_ARCHMOVE, M82_ARCHWNCE, M82_ARCHSHOT, M82_NONE, M82_NONE, M82_NONE }, /* Ranger */
+    { M82_PIKEATTK, M82_PIKEKILL, M82_PIKEMOVE, M82_PIKEWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Pikeman */
+    { M82_PIKEATTK, M82_PIKEKILL, M82_PIKEMOVE, M82_PIKEWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Veteran Pikeman */
+    { M82_SWDMATTK, M82_SWDMKILL, M82_SWDMMOVE, M82_SWDMWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Swordsman */
+    { M82_SWDMATTK, M82_SWDMKILL, M82_SWDMMOVE, M82_SWDMWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Master Swordsman */
+    { M82_CAVLATTK, M82_CAVLKILL, M82_CAVLMOVE, M82_CAVLWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Cavalry */
+    { M82_CAVLATTK, M82_CAVLKILL, M82_CAVLMOVE, M82_CAVLWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Champion */
+    { M82_PLDNATTK, M82_PLDNKILL, M82_PLDNMOVE, M82_PLDNWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Paladin */
+    { M82_PLDNATTK, M82_PLDNKILL, M82_PLDNMOVE, M82_PLDNWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Crusader */
+    { M82_GBLNATTK, M82_GBLNKILL, M82_GBLNMOVE, M82_GBLNWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Goblin */
+    { M82_ORC_ATTK, M82_ORC_KILL, M82_ORC_MOVE, M82_ORC_WNCE, M82_ORC_SHOT, M82_NONE, M82_NONE, M82_NONE }, /* Orc */
+    { M82_ORC_ATTK, M82_ORC_KILL, M82_ORC_MOVE, M82_ORC_WNCE, M82_ORC_SHOT, M82_NONE, M82_NONE, M82_NONE }, /* Orc Chief */
+    { M82_WOLFATTK, M82_WOLFKILL, M82_WOLFMOVE, M82_WOLFWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Wolf */
+    { M82_OGREATTK, M82_OGREKILL, M82_OGREMOVE, M82_OGREWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Ogre */
+    { M82_OGREATTK, M82_OGREKILL, M82_OGREMOVE, M82_OGREWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Ogre Lord */
+    { M82_TRLLATTK, M82_TRLLKILL, M82_TRLLMOVE, M82_TRLLWNCE, M82_TRLLSHOT, M82_NONE, M82_NONE, M82_NONE }, /* Troll */
+    { M82_TRLLATTK, M82_TRLLKILL, M82_TRLLMOVE, M82_TRLLWNCE, M82_TRLLSHOT, M82_NONE, M82_NONE, M82_NONE }, /* War Troll */
+    { M82_CYCLATTK, M82_CYCLKILL, M82_CYCLMOVE, M82_CYCLWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Cyclops */
+    { M82_SPRTATTK, M82_SPRTKILL, M82_SPRTMOVE, M82_SPRTWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Sprite */
+    { M82_DWRFATTK, M82_DWRFKILL, M82_DWRFMOVE, M82_DWRFWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Dwarf */
+    { M82_DWRFATTK, M82_DWRFKILL, M82_DWRFMOVE, M82_DWRFWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Battle Dwarf */
+    { M82_ELF_ATTK, M82_ELF_KILL, M82_ELF_MOVE, M82_ELF_WNCE, M82_ELF_SHOT, M82_NONE, M82_NONE, M82_NONE }, /* Elf */
+    { M82_ELF_ATTK, M82_ELF_KILL, M82_ELF_MOVE, M82_ELF_WNCE, M82_ELF_SHOT, M82_NONE, M82_NONE, M82_NONE }, /* Grand Elf */
+    { M82_DRUIATTK, M82_DRUIKILL, M82_DRUIMOVE, M82_DRUIWNCE, M82_DRUISHOT, M82_NONE, M82_NONE, M82_NONE }, /* Druid */
+    { M82_DRUIATTK, M82_DRUIKILL, M82_DRUIMOVE, M82_DRUIWNCE, M82_DRUISHOT, M82_NONE, M82_NONE, M82_NONE }, /* Greater Druid */
+    { M82_UNICATTK, M82_UNICKILL, M82_UNICMOVE, M82_UNICWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Unicorn */
+    { M82_PHOEATTK, M82_PHOEKILL, M82_PHOEMOVE, M82_PHOEWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Phoenix */
+    { M82_CNTRATTK, M82_CNTRKILL, M82_CNTRMOVE, M82_CNTRWNCE, M82_CNTRSHOT, M82_NONE, M82_NONE, M82_NONE }, /* Centaur */
+    { M82_GARGATTK, M82_GARGKILL, M82_GARGMOVE, M82_GARGWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Gargoyle */
+    { M82_GRIFATTK, M82_GRIFKILL, M82_GRIFMOVE, M82_GRIFWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Griffin */
+    { M82_MINOATTK, M82_MINOKILL, M82_MINOMOVE, M82_MINOWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Minotaur */
+    { M82_MINOATTK, M82_MINOKILL, M82_MINOMOVE, M82_MINOWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Minotaur King */
+    { M82_HYDRATTK, M82_HYDRKILL, M82_HYDRMOVE, M82_HYDRWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Hydra */
+    { M82_DRGNATTK, M82_DRGNKILL, M82_DRGNMOVE, M82_DRGNWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Green Dragon */
+    { M82_DRGNATTK, M82_DRGNKILL, M82_DRGNMOVE, M82_DRGNWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Red Dragon */
+    { M82_DRGNATTK, M82_DRGNKILL, M82_DRGNMOVE, M82_DRGNWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Black Dragon */
+    { M82_HALFATTK, M82_HALFKILL, M82_HALFMOVE, M82_HALFWNCE, M82_HALFSHOT, M82_NONE, M82_NONE, M82_NONE }, /* Halfling */
+    { M82_BOARATTK, M82_BOARKILL, M82_BOARMOVE, M82_BOARWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Boar */
+    { M82_GOLMATTK, M82_GOLMKILL, M82_GOLMMOVE, M82_GOLMWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Iron Golem */
+    { M82_GOLMATTK, M82_GOLMKILL, M82_GOLMMOVE, M82_GOLMWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Steel Golem */
+    { M82_ROC_ATTK, M82_ROC_KILL, M82_ROC_MOVE, M82_ROC_WNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Roc */
+    { M82_MAGEATTK, M82_MAGEKILL, M82_MAGEMOVE, M82_MAGEWNCE, M82_MAGESHOT, M82_NONE, M82_NONE, M82_NONE }, /* Mage */
+    { M82_MAGEATTK, M82_MAGEKILL, M82_MAGEMOVE, M82_MAGEWNCE, M82_MAGESHOT, M82_NONE, M82_NONE, M82_NONE }, /* Archmage */
+    { M82_TITNATTK, M82_TITNKILL, M82_TITNMOVE, M82_TITNWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Giant */
+    { M82_TITNATTK, M82_TITNKILL, M82_TITNMOVE, M82_TITNWNCE, M82_TITNSHOT, M82_NONE, M82_NONE, M82_NONE }, /* Titan */
+    { M82_SKELATTK, M82_SKELKILL, M82_SKELMOVE, M82_SKELWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Skeleton */
+    { M82_ZOMBATTK, M82_ZOMBKILL, M82_ZOMBMOVE, M82_ZOMBWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Zombie */
+    { M82_ZOMBATTK, M82_ZOMBKILL, M82_ZOMBMOVE, M82_ZOMBWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Mutant Zombie */
+    { M82_MUMYATTK, M82_MUMYKILL, M82_MUMYMOVE, M82_MUMYWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Mummy */
+    { M82_MUMYATTK, M82_MUMYKILL, M82_MUMYMOVE, M82_MUMYWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Royal Mummy */
+    { M82_VAMPATTK, M82_VAMPKILL, M82_VAMPMOVE, M82_VAMPWNCE, M82_NONE, M82_VAMPEXT1, M82_VAMPEXT2, M82_NONE }, /* Vampire */
+    { M82_VAMPATTK, M82_VAMPKILL, M82_VAMPMOVE, M82_VAMPWNCE, M82_NONE, M82_VAMPEXT1, M82_VAMPEXT2, M82_NONE }, /* Vampire Lord */
+    { M82_LICHATTK, M82_LICHKILL, M82_LICHMOVE, M82_LICHWNCE, M82_LICHSHOT, M82_NONE, M82_NONE, M82_LICHEXPL }, /* Lich */
+    { M82_LICHATTK, M82_LICHKILL, M82_LICHMOVE, M82_LICHWNCE, M82_LICHSHOT, M82_NONE, M82_NONE, M82_LICHEXPL }, /* Power Lich */
+    { M82_BONEATTK, M82_BONEKILL, M82_BONEMOVE, M82_BONEWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Bone Dragon */
+    { M82_ROGUATTK, M82_ROGUKILL, M82_ROGUMOVE, M82_ROGUWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Rogue */
+    { M82_NMADATTK, M82_NMADKILL, M82_NMADMOVE, M82_NMADWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Nomad */
+    { M82_GHSTATTK, M82_GHSTKILL, M82_GHSTMOVE, M82_GHSTWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Ghost */
+    { M82_GENIATTK, M82_GENIKILL, M82_GENIMOVE, M82_GENIWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Genie */
+    { M82_MEDSATTK, M82_MEDSKILL, M82_MEDSMOVE, M82_MEDSWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Medusa */
+    { M82_EELMATTK, M82_EELMKILL, M82_EELMMOVE, M82_EELMWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Earth Elemental */
+    { M82_AELMATTK, M82_AELMKILL, M82_AELMMOVE, M82_AELMWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Air Elemental */
+    { M82_FELMATTK, M82_FELMKILL, M82_FELMMOVE, M82_FELMWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Fire Elemental */
+    { M82_WELMATTK, M82_WELMKILL, M82_WELMMOVE, M82_WELMWNCE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Water Elemental */
+    { M82_NONE, M82_NONE, M82_NONE, M82_NONE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Random Monster */
+    { M82_NONE, M82_NONE, M82_NONE, M82_NONE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Random Monster 1 */
+    { M82_NONE, M82_NONE, M82_NONE, M82_NONE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Random Monster 2 */
+    { M82_NONE, M82_NONE, M82_NONE, M82_NONE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Random Monster 3 */
+    { M82_NONE, M82_NONE, M82_NONE, M82_NONE, M82_NONE, M82_NONE, M82_NONE, M82_NONE }, /* Random Monster 4 */
+};
+
+static int mon_sound(int unit, int kind)
+{
+    unsigned m = unit >= 0 && unit < bt->nunits ? bt->u[unit].monster : 0;
+    return m < MON_COUNT ? mon_snd[m][kind] : M82_NONE;
+}
+
+/* M82::FromSpell */
+static int spell_sound(int spell)
+{
+    switch (spell) {
+    case SPELL_FIREBALL: case SPELL_FIREBLAST: return M82_FIREBALL;
+    case SPELL_LIGHTNINGBOLT: return M82_LIGHTBLT;
+    case SPELL_CHAINLIGHTNING: return M82_CHAINLTE;
+    case SPELL_TELEPORT: return M82_TELEIN;
+    case SPELL_CURE: return M82_CURE;
+    case SPELL_MASSCURE: return M82_MASSCURE;
+    case SPELL_RESURRECT: case SPELL_ANIMATEDEAD: return M82_RESURECT;
+    case SPELL_RESURRECTTRUE: return M82_RESURTRU;
+    case SPELL_HASTE: return M82_HASTE;
+    case SPELL_MASSHASTE: return M82_MASSHAST;
+    case SPELL_SLOW: return M82_SLOW;
+    case SPELL_MASSSLOW: return M82_MASSSLOW;
+    case SPELL_BLIND: return M82_BLIND;
+    case SPELL_BLESS: return M82_BLESS;
+    case SPELL_MASSBLESS: return M82_MASSBLES;
+    case SPELL_STONESKIN: return M82_STONSKIN;
+    case SPELL_STEELSKIN: return M82_STELSKIN;
+    case SPELL_CURSE: return M82_CURSE;
+    case SPELL_MASSCURSE: return M82_MASSCURS;
+    case SPELL_ANTIMAGIC: return M82_ANTIMAGK;
+    case SPELL_DISPEL: case SPELL_MASSDISPEL: return M82_DIPMAGK;
+    case SPELL_ARROW: return M82_MAGCAROW;
+    case SPELL_BERSERKER: return M82_BERZERK;
+    case SPELL_ARMAGEDDON: return M82_ARMGEDN;
+    case SPELL_ELEMENTALSTORM: return M82_STORM;
+    case SPELL_METEORSHOWER: return M82_METEOR;
+    case SPELL_PARALYZE: case SPELL_PETRIFY: return M82_PARALIZE;
+    case SPELL_HYPNOTIZE: return M82_HYPNOTIZ;
+    case SPELL_COLDRAY: return M82_COLDRAY;
+    case SPELL_COLDRING: return M82_COLDRING;
+    case SPELL_DISRUPTINGRAY: return M82_DISRUPTR;
+    case SPELL_DEATHRIPPLE: case SPELL_DEATHWAVE: return M82_MNRDEATH;
+    case SPELL_DRAGONSLAYER: return M82_DRGNSLAY;
+    case SPELL_BLOODLUST: return M82_BLOODLUS;
+    case SPELL_MIRRORIMAGE: return M82_MIRRORIM;
+    case SPELL_SHIELD: return M82_SHIELD;
+    case SPELL_MASSSHIELD: return M82_MASSSHIE;
+    case SPELL_SUMMONEELEMENT: case SPELL_SUMMONAELEMENT: case SPELL_SUMMONFELEMENT: case SPELL_SUMMONWELEMENT:
+        return M82_SUMNELM;
+    case SPELL_EARTHQUAKE: return M82_ERTHQUAK;
+    case SPELL_HAUNT: return M82_H2MINE;
+    default: return M82_NONE;
+    }
+}
+
+/* The targets' sounds wait for the blow (RedrawActionAttackPart2: playSoundIfNotPlaying, each
+ * sound once); a moving unit's sound is played again whenever it ended (RedrawActionMove at
+ * battle speeds over 8: sound by sound); the battle music follows the PREBATTL sound
+ * (Interface::Redraw). */
+static short blow_snd[8];
+static int nblow;
+static ULONG blow_mark;
+static short move_snd = M82_NONE;
+static ULONG move_h, prebattle_h;
+static BOOL music_due;
+
+static void snd(int id, int pri)
+{
+    if (id >= 0)
+        sfx_play(id, SFX_ANY, pri);
+}
+
+static void blow_add(int id)
+{
+    int i;
+    if (id < 0)
+        return;
+    for (i = 0; i < nblow; i++)
+        if (blow_snd[i] == id)
+            return;
+    if (nblow < 8)
+        blow_snd[nblow++] = (short)id;
+}
+
+static void blow_play(void)
+{
+    int i;
+    for (i = 0; i < nblow; i++)
+        snd(blow_snd[i], SFX_PRI_HIGH);
+    nblow = 0;
+}
+
+static void sound_tick(void)
+{
+    if (nblow && bgfx_blows() != blow_mark)
+        blow_play();
+    if (move_snd >= 0 && !sfx_playing(move_h))
+        move_h = sfx_play(move_snd, SFX_ANY, SFX_PRI_LOW);
+    if (music_due && !sfx_playing(prebattle_h)) {
+        music_due = FALSE;
+        music_restart(MUS_BATTLE1 + (int)((now() >> 3) % 3)); /* MUS::GetBattleRandom (not the battle's seed) */
+    }
+}
+
 /* ---------------------------------------------------------------- frames and input */
 
 static void push(UBYTE kind, UWORD code, WORD x, WORD y)
@@ -206,6 +393,7 @@ static void frame(void)
 {
     BsInput in;
     bgfx_frame(FRAME_MS);
+    sound_tick();
     display_wait_frame();
     pump();
     if (ctx->hook) {
@@ -243,6 +431,8 @@ static void wait_idle(void)
         frame();
         anim_input();
     }
+    blow_play(); /* the blow never showed: the sounds anyway */
+    move_snd = M82_NONE; /* the last step's sound plays out */
     phase = was;
 }
 
@@ -388,11 +578,13 @@ static void sync(void)
                 bgfx_unit_count(i, u->count);
             vis_set(i);
         } else if (vis[i].present && !vis[i].dead) {
+            blow_add(mon_sound(i, SND_KILL));
             bgfx_unit_kill(i);
             vis[i].dead = 1;
             killing = 1;
         }
     }
+    blow_play();
     if (killing)
         wait_idle();
     /* no corpse: elementals, mirror images */
@@ -435,16 +627,24 @@ static int animate_attack(const BattleEvents *ev, int i)
             hits[nh].result = (UBYTE)((e->flags & BEF_DIED) ? BGFX_HIT_KILL : BGFX_HIT_WINCE);
             nh++;
         }
+        if (e->unit >= 0)
+            blow_add((e->flags & BEF_DIED) ? mon_sound(e->unit, SND_KILL) : e->value ? mon_sound(e->unit, SND_WNCE) : M82_RSBRYFZL);
         if (victim < 0)
             victim = e->unit;
         damage += e->value;
         killed += e->value2;
     }
+    /* Unit::M82Attk: the shot for archers that are not in melee; the Lich's cloud bursts with the hit */
+    snd(ranged && mon_sound(ai, SND_SHOT) >= 0 ? mon_sound(ai, SND_SHOT) : mon_sound(ai, SND_ATTK), SFX_PRI_HIGH);
+    if (ranged)
+        blow_add(mon_sound(ai, SND_EXPL));
     if (a->target >= 0) {
         BOOL breath = !ranged && monster_has(bt->u[ai].monster, MF_TWO_CELL_MELEE_ATTACK);
+        blow_mark = bgfx_blows();
         bgfx_attack(ai, a->target, (BOOL)ranged, breath, hits, nh);
         wait_idle();
     }
+    blow_play();
     /* counts after the blow, as fheroes2 updates them with the wince */
     for (j = i + 1; j <= last; j++) {
         const BattleEvent *e = &ev->ev[j];
@@ -492,6 +692,7 @@ static int animate_spell_damage(const BattleEvents *ev, int i, int spell)
         last = j;
         damage += e->value;
         killed += e->value2;
+        blow_add((e->flags & BEF_DIED) ? mon_sound(e->unit, SND_KILL) : mon_sound(e->unit, SND_WNCE));
         if (e->flags & BEF_DIED) {
             bgfx_unit_kill(e->unit);
             vis[e->unit].dead = 1;
@@ -502,6 +703,7 @@ static int animate_spell_damage(const BattleEvents *ev, int i, int spell)
         }
         bgfx_unit_count(e->unit, vis[e->unit].count);
     }
+    blow_play();
     wait_idle();
     if (killed)
         fmt(msg, sizeof msg, "The %s does %ld damage, %ld creatures perish.", (ULONG)(spell > 0 ? spell_info((unsigned)spell)->name : "spell"),
@@ -525,6 +727,8 @@ static void animate(const BattleEvents *ev)
             int k;
             for (k = 0; k < e->npath && k < BATTLE_MAX_PATH; k++)
                 path[k] = e->path[k];
+            move_snd = (short)mon_sound(u, SND_MOVE);
+            move_h = 0;
             bgfx_unit_move(u, path, e->npath);
             wait_idle();
             vis[u].head = (BYTE)e->a;
@@ -532,8 +736,12 @@ static void animate(const BattleEvents *ev)
             break;
         }
         case BE_FLY:
+            /* RedrawActionFly: takeoff (vampires), the flight, landing */
+            move_h = mon_sound(u, SND_TKOF) >= 0 ? sfx_play(mon_sound(u, SND_TKOF), SFX_ANY, SFX_PRI_NORMAL) : 0;
+            move_snd = (short)mon_sound(u, SND_MOVE);
             bgfx_unit_fly(u, e->a);
             wait_idle();
+            snd(mon_sound(u, SND_LAND), SFX_PRI_NORMAL);
             vis[u].head = (BYTE)e->a;
             vis[u].reflect = 0xFF; /* placed again by sync() */
             break;
@@ -551,6 +759,7 @@ static void animate(const BattleEvents *ev)
             break;
         case BE_DIED:
             if (u >= 0 && u < nvis && vis[u].present && !vis[u].dead) {
+                snd(mon_sound(u, SND_KILL), SFX_PRI_HIGH);
                 bgfx_unit_kill(u);
                 vis[u].dead = 1;
                 wait_idle();
@@ -559,11 +768,13 @@ static void animate(const BattleEvents *ev)
         case BE_MORALE_GOOD:
             fmt(msg, sizeof msg, "High morale enables the %s to attack again.", (ULONG)mname(u, bt->u[u].count));
             status_top(msg);
+            snd(M82_GOODMRLE, SFX_PRI_HIGH);
             frames(12); /* TODO: the MORALEG animation */
             break;
         case BE_MORALE_BAD:
             fmt(msg, sizeof msg, "Low morale causes the %s to freeze in panic.", (ULONG)mname(u, bt->u[u].count));
             status_top(msg);
+            snd(M82_BADMRLE, SFX_PRI_HIGH);
             bgfx_unit_wince(u); /* TODO: the MORALEB animation */
             wait_idle();
             break;
@@ -572,6 +783,7 @@ static void animate(const BattleEvents *ev)
             fmt(msg, sizeof msg, e->type == BE_LUCK_GOOD ? "Good luck shines on the %s." : "Bad luck descends on the %s.",
                 (ULONG)mname(u, bt->u[u].count));
             status_top(msg);
+            snd(e->type == BE_LUCK_GOOD ? M82_GOODLUCK : M82_BADLUCK, SFX_PRI_HIGH);
             frames(8); /* TODO: the rainbow / cloud */
             break;
         case BE_SKIP:
@@ -581,6 +793,8 @@ static void animate(const BattleEvents *ev)
             break;
         case BE_SPELL:
             spell = e->a;
+            if (spell != SPELL_TELEPORT) /* RedrawActionTeleportSpell has its own two */
+                snd(spell_sound(spell), SFX_PRI_HIGH);
             if (u < 0) {
                 fmt(msg, sizeof msg, "%s casts %s.", (ULONG)force_name(e->side), (ULONG)spell_info((unsigned)e->a)->name);
                 status_top(msg);
@@ -597,6 +811,7 @@ static void animate(const BattleEvents *ev)
         case BE_RESIST:
             fmt(msg, sizeof msg, "The %s resist the spell!", (ULONG)mname_plural(u));
             status_top(msg);
+            snd(M82_RSBRYFZL, SFX_PRI_HIGH);
             break;
         case BE_SPELL_APPLY:
             if (e->value2 && u >= 0 && u < nvis) {
@@ -606,6 +821,9 @@ static void animate(const BattleEvents *ev)
             }
             break;
         case BE_TELEPORT:
+            snd(M82_TELPTOUT, SFX_PRI_HIGH);
+            frames(6);
+            snd(M82_TELPTIN, SFX_PRI_HIGH);
             bgfx_unit_place(u, e->a, bt->u[u].reflect);
             vis[u].head = (BYTE)e->a;
             vis[u].reflect = bt->u[u].reflect;
@@ -974,6 +1192,7 @@ static void result_dialog(const BattleResult *r)
     s.title = title;
     s.body = body;
     s.buttons = DLG_OK;
+    music_play_once((res1 & BR_WINS) ? MUS_BATTLEWIN : MUS_BATTLELOSE); /* DialogBattleSummary */
     bgfx_hero_anim(hs, (res1 & BR_WINS) ? BGFX_HERO_JOY : BGFX_HERO_SORROW);
     frames(10);
     run_dialog(&s, BS_PHASE_RESULT);
@@ -1061,6 +1280,12 @@ int battlescreen_fight(Battle *b, BattleResult *r, void *vctx)
         set_mouse(mx, my);
     }
     phase = BS_PHASE_ANIM;
+    /* Interface: ResetAudio, the PREBATTL sound, then a random battle theme */
+    nblow = 0;
+    move_snd = M82_NONE;
+    music_stop();
+    prebattle_h = sfx_play(M82_PREBATTL, SFX_ANY, SFX_PRI_HIGH);
+    music_due = TRUE;
     frames(2);
 
     while (!b->over && b->cur >= 0 && !quick) {
@@ -1095,6 +1320,8 @@ int battlescreen_fight(Battle *b, BattleResult *r, void *vctx)
     if (ctx->shown && !ctx->no_result_dialog)
         result_dialog(r);
 
+    music_due = FALSE;
+    move_snd = M82_NONE;
     st = bgfx_stats();
     ctx->frames = st->frames;
     ctx->late = st->late;

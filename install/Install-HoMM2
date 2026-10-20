@@ -62,6 +62,24 @@
 (set #game (tackon #dest "HoMM2"))
 (set @default-dest #dest)
 
+; The music (optional): saimon69's Amiga music pack of Protracker modules. Without it the
+; game has the sound effects, but no music. HOMM2MUS names it for unattended installs.
+(set #mus-default (getenv "HOMM2MUS"))
+(set #mus "")
+(if (askbool
+        (prompt "Do you have the Amiga music pack for Heroes of Might and Magic II (Protracker modules)?\n\n"
+                "Without it the game has its sound effects, but no music.")
+        (help "The music pack is a separate download: a drawer \"mus\" with a drawer \"protracker\" "
+              "of modules 02.mod, 03.mod... Its modules are copied, and data/music/tracks.txt "
+              "tells which plays when (you can edit it later).")
+        (choices "Yes, install the music" "No music")
+        (default (if (= #mus-default "") 0 1)))
+    (set #mus
+        (askdir
+            (prompt "Where is the music pack? Choose the drawer that holds the \"mus\" drawer.")
+            (help @askdir-help)
+            (default (if (= #mus-default "") #src #mus-default)))))
+
 (makedir #game (infos))
 (makedir (tackon #game "data"))
 (makedir (tackon #game "maps"))
@@ -94,8 +112,23 @@
 (P_STEP "objects7/8" "the map objects (7 of 8)" 60)
 (P_STEP "objects8/8" "the map objects (8 of 8)" 66)
 (P_STEP "fog" "the fog of war" 70)
-(P_STEP "battle" "the battlefields and creatures" 90)
+(P_STEP "battle" "the battlefields and creatures" 84)
+(P_STEP "town" "the towns and castles" 93)
 (P_STEP "ui" "the panels and fonts" 97)
+
+; The sound: the effects for Paula (sfx.bin), then the music pack's modules (music/).
+(procedure P_SOUND #args #what #done #fatal
+    (working "Converting the game's sound for the Amiga: " #what)
+    (set #rc (run (cat "files/h2sound " #args " \"" #src "\" \"" #data "\"") (safe)))
+    (if (<> #rc 0)
+        (if #fatal
+            (abort "The conversion of the sound effects failed (error " #rc ").")
+            (message "No music modules were found in " #mus ": the game will have no music.")))
+    (complete #done)
+)
+(P_SOUND "" "the sound effects" 98 1)
+(if (<> #mus "")
+    (P_SOUND (cat "-n -m \"" #mus "\"") "the music" 99 0))
 
 (copyfiles
     (prompt "Copying the maps")

@@ -13,3 +13,13 @@ NDK3.2/
 orig/
 ref/
 emu/.rig.lock/
+*.zip
+CD01.img
+*.img
+
+# Converted sounds and the user's music pack (installed data)
+*.mod
+*.MOD
+*.82M
+sfx.bin
+tools/.venv/

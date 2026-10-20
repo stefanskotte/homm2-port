@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "../amiga/assets.h"
+#include "../amiga/audio.h"
 #include "../amiga/battlegfx.h"
 #include "../amiga/battlescreen.h"
 #include "../amiga/display.h"
@@ -336,6 +337,12 @@ static int run(int mode, const char *dir)
     battlescreen_fight(&battle, &result, &c);
     report(mode == 1 ? "ai" : mode == 2 ? "human" : "retreat", &c, &result, us_since(t0) / 1000);
     Printf("         human turns %ld, dialogs %ld\n", (LONG)sc.turns, (LONG)sc.dialogs);
+    {
+        const AudioStats *as = audio_stats();
+        Printf("         sound: %ld effects loaded (%ld KB, avg %ld us, worst %ld us), %ld hits, %ld evictions, %ld refused; %ld modules loaded (last %ld ms)\n",
+               as->loads, as->load_bytes / 1024, as->loads ? as->load_us / as->loads : 0, as->worst_load_us, as->hits,
+               as->evictions, as->refused, as->mod_loads, as->mod_load_us / 1000);
+    }
     /* the caller would show its own display now: a blank one is on */
     return 1;
 }
@@ -362,6 +369,10 @@ int main(void)
     if (!load_install(dir))
         goto out;
     pointer_load(dir, pal);
+    /* the sound as the game has it: the effect cache, the music when there is room */
+    if (audio_open(dir))
+        Printf("sound: effects %ld (cache %ld KB chip), music %ld; chip free %ld KB\n", (ULONG)audio_stats()->sfx,
+               audio_stats()->chip_cache / 1024, (ULONG)audio_stats()->music, AvailMem(MEMF_CHIP) / 1024);
     Printf("chip free %ld KB (largest %ld KB), fast free %ld KB at the start; the battle screen needs %ld KB chip\n",
            AvailMem(MEMF_CHIP) / 1024, AvailMem(MEMF_CHIP | MEMF_LARGEST) / 1024, AvailMem(MEMF_FAST) / 1024,
            battlescreen_need_chip() / 1024);
@@ -383,6 +394,7 @@ int main(void)
     rc = RETURN_OK;
 
 out:
+    audio_close();
     display_show(NULL, NULL);
     display_wait_frame();
     display_close();

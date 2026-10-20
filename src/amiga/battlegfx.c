@@ -1198,9 +1198,12 @@ void bgfx_unit_fly(int ui, int dest)
 
 /* ---- attacks: RedrawActionAttackPart1 / Part2, RedrawMissileAnimation ---- */
 
+static ULONG blows; /* hit_targets calls: bgfx_blows */
+
 static void hit_targets(BUnit *a, ULONG t)
 {
     int i;
+    blows++;
     for (i = 0; i < a->ntargets; i++) {
         BUnit *d;
         if (a->targets[i].unit < 0 || a->targets[i].unit >= nunits)
@@ -1433,6 +1436,7 @@ BOOL bgfx_unit_add(int ui, const BgfxUnitDesc *d)
 }
 
 BOOL bgfx_missile_flying(void) { return missile.on; }
+ULONG bgfx_blows(void) { return blows; }
 
 BOOL bgfx_busy(void)
 {

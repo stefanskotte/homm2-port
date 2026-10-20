@@ -131,7 +131,7 @@ void text_draw_clip(UBYTE *const plane[8], UWORD bpr, const TextClip *c, WORD x,
                     int colour)
 {
     const UBYTE *gl[MAX_GLYPHS], *map;
-    WORD gx[MAX_GLYPHS], x0, x1, y0, y1, yy, top = 0x7FFF, bottom = -0x7FFF;
+    WORD gx[MAX_GLYPHS], x0, x1, y0, y1, yy, top = 0x7FFF, bottom = -0x7FFF, left = 0x7FFF, right = -0x7FFF;
     const Font *f;
     int n = 0, i;
     UWORD b0, nb;
@@ -153,11 +153,21 @@ void text_draw_clip(UBYTE *const plane[8], UWORD bpr, const TextClip *c, WORD x,
                 top = t;
             if (t + g[1] > bottom)
                 bottom = (WORD)(t + g[1]);
+            if (gx0 < left)
+                left = gx0;
+            if (gx0 + g[0] > right)
+                right = (WORD)(gx0 + g[0]);
         }
         x += g[4];
     }
     if (!n)
         return;
+    /* Only the bytes the glyphs cover are converted: in interleaved planes the bytes past a
+     * plane row belong to the next plane. */
+    if (left > x0)
+        x0 = left;
+    if (right < x1)
+        x1 = right;
     y0 = c->y0 > top ? c->y0 : top;
     y1 = c->y1 < bottom ? c->y1 : bottom;
     if (y0 < 0)

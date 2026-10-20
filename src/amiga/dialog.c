@@ -93,6 +93,11 @@ static void blit(Canvas *cv, const SpriteRec *r, WORD x, WORD y)
         blit_rows(cv, r, x, y, 0, (WORD)r->h);
 }
 
+void canvas_blit(Canvas *cv, const void *sprite_rec, WORD x, WORD y)
+{
+    blit(cv, (const SpriteRec *)sprite_rec, x, y);
+}
+
 void canvas_sprite(Canvas *cv, UWORD bank, UWORD index, WORD x, WORD y, BOOL offsets)
 {
     const SpriteRec *r = piece(bank, index);
@@ -149,9 +154,13 @@ BOOL dialog_layout(Dialog *d, const DlgSpec *s, WORD screen_h)
         if (ih > icon_h)
             icon_h = ih;
     }
+    d->icon_h = icon_h;
+    if (s->icons_wrap && s->nicons > 4)
+        icon_h = (WORD)(2 * icon_h + 4);
     /* The text height, as fheroes2 sizes a Dialog::Message box. */
-    h = (WORD)(d->title_h + d->nlines * NORMAL_LINE + (icon_h ? SPACER + icon_h : 0) + SPACER);
-    h += BUTTON_AREA_H;
+    h = (WORD)(s->top_h + d->title_h + d->nlines * NORMAL_LINE + (icon_h ? SPACER + icon_h : 0) + SPACER);
+    if (s->buttons != DLG_NO_BUTTONS)
+        h += BUTTON_AREA_H;
     middle = h <= 2 * ACTIVE_H ? 0 : (WORD)(h - 2 * ACTIVE_H);
 
     d->cv.w = (UWORD)(((lw + rw) + 8 + 15) & ~15); /* room to align x to a byte */
@@ -165,10 +174,11 @@ BOOL dialog_layout(Dialog *d, const DlgSpec *s, WORD screen_h)
     d->area_y = (WORD)(top - ACTIVE_H);
     d->area_w = BOX_W;
     d->area_h = (WORD)(2 * ACTIVE_H + middle);
-    d->body_y = (WORD)(d->area_y + d->title_h + 2);
+    d->top_y = (WORD)(d->area_y + 2);
+    d->body_y = (WORD)(d->area_y + s->top_h + d->title_h + 2);
     d->icons_y = (WORD)(d->body_y + d->nlines * NORMAL_LINE + SPACER);
 
-    d->nbuttons = s->buttons == DLG_YES_NO ? 2 : 1;
+    d->nbuttons = s->buttons == DLG_NO_BUTTONS ? 0 : s->buttons == DLG_OK ? 1 : 2;
     d->button_w = wid(BANK_SYSTEM, s->buttons == DLG_YES_NO ? 5 : 1);
     d->button_h = hgt(BANK_SYSTEM, s->buttons == DLG_YES_NO ? 5 : 1);
     d->button_y = (WORD)(d->area_y + d->area_h - d->button_h);
@@ -191,7 +201,8 @@ static void draw_buttons(Dialog *d)
 {
     int b;
     for (b = 0; b < d->nbuttons; b++) {
-        UWORD base = d->spec->buttons == DLG_YES_NO ? (UWORD)(b ? 7 : 5) : 1;
+        /* SYSTEM.ICN: 1 OKAY, 3 CANCEL, 5 YES, 7 NO; pressed is the next image */
+        UWORD base = d->spec->buttons == DLG_YES_NO ? (UWORD)(b ? 7 : 5) : (UWORD)(b ? 3 : 1);
         blit(&d->cv, piece(BANK_SYSTEM, (UWORD)(base + (d->pressed == b))), d->button_x[b], d->button_y);
     }
 }
@@ -219,7 +230,7 @@ void dialog_render(Dialog *d)
     blit(&d->cv, piece(BANK_BUYBUILD, RB), lw, (WORD)(top + middle));
 
     if (s->title)
-        text_draw_box(d->cv.plane, d->cv.bpr, d->area_x, (WORD)(d->area_y + 2), BOX_W, NORMAL_LINE, s->title,
+        text_draw_box(d->cv.plane, d->cv.bpr, d->area_x, (WORD)(d->area_y + 2 + s->top_h), BOX_W, NORMAL_LINE, s->title,
                       UI_FONT_NORMAL, UI_TEXT_YELLOW, UI_ALIGN_CENTRE);
     for (i = 0; i < d->nlines; i++)
         text_draw_box(d->cv.plane, d->cv.bpr, d->area_x, (WORD)(d->body_y + i * NORMAL_LINE), BOX_W, NORMAL_LINE,
@@ -227,10 +238,16 @@ void dialog_render(Dialog *d)
     /* Icons spread evenly across the box, captions centred under them. */
     for (i = 0; i < s->nicons; i++) {
         const SpriteRec *r = piece(s->icons[i].bank, s->icons[i].index);
-        WORD cell = (WORD)(BOX_W / s->nicons), cx = (WORD)(d->area_x + cell * i + cell / 2);
+        int two = s->icons_wrap && s->nicons > 4, row = two && i >= (s->nicons + 1) / 2;
+        int per = two ? (row ? s->nicons - (s->nicons + 1) / 2 : (s->nicons + 1) / 2) : s->nicons;
+        int k = row ? i - (s->nicons + 1) / 2 : i;
+        WORD cell = (WORD)(BOX_W / per), cx = (WORD)(d->area_x + cell * k + cell / 2);
+        WORD iy = (WORD)(d->icons_y + (row ? d->icon_h + 4 : 0));
+        /* icons stand on a common base line, as Resource::BoxSprite draws them */
+        WORD by = (WORD)(iy + d->icon_h - SMALL_LINE - 4);
         if (r)
-            blit(&d->cv, r, (WORD)(cx - (WORD)r->w / 2), d->icons_y);
-        text_draw_box(d->cv.plane, d->cv.bpr, (WORD)(cx - cell / 2), (WORD)(d->icons_y + (r ? (WORD)r->h : 0) + 2), cell,
+            blit(&d->cv, r, (WORD)(cx - (WORD)r->w / 2), (WORD)(by - (WORD)r->h));
+        text_draw_box(d->cv.plane, d->cv.bpr, (WORD)(cx - cell / 2), (WORD)(by + 2), cell,
                       SMALL_LINE, s->icons[i].caption, UI_FONT_SMALL, UI_TEXT_WHITE, UI_ALIGN_CENTRE);
     }
     draw_buttons(d);

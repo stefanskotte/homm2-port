@@ -3,6 +3,7 @@ CD HOMM2:install/HoMM2-Install
 Stack 65536
 Setenv HOMM2SRC HOMM2:src-test
 Setenv HOMM2DEST HOMM2:dest-test
+Setenv HOMM2MUS HOMM2:mus-test
 Date >HOMM2:out/bench.txt
 Run >NIL: Installer Install-HoMM2 APPNAME "HoMM2" MINUSER NOVICE DEFUSER NOVICE NOPRETEND LOGFILE HOMM2:out/install.log
 Wait 8

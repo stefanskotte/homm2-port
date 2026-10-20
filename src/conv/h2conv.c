@@ -23,6 +23,7 @@
  *   font.bin     the game fonts for the engine's text drawing (see font.h)
  *   fog.bin      the fog of war cells (see banks.h)
  *   battle banks <ICN>.obj and <monster ICN>.mon (see battledef.h)
+ *   town banks <ICN>.obj: the castle screen (see town.h)
  * All multi-byte values in the .bin files are big-endian. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,6 +37,7 @@
 #include "mp2.h"
 #include "planar.h"
 #include "quant.h"
+#include "town.h"
 #include "../common/layout.h"
 #include "ui.h"
 
@@ -548,7 +550,7 @@ int main(int argc, char **argv)
     }
     /* -step NAME: one step of the conversion, for the installer's progress bar. "palette"
      * first (it writes pal.bin and remap.bin, which the other steps read back), then
-     * "ground", "objects K/N" for K = 1..N, "fog", "battle", "ui". */
+     * "ground", "objects K/N" for K = 1..N, "fog", "battle", "town", "ui". */
     if (argc > 2 && !strcmp(argv[1], "-step")) {
         step = argv[2];
         if (!strncmp(step, "objects", 7) && sscanf(step + 7, "%u/%u", &part, &parts) == 2 && part >= 1 && part <= parts)
@@ -559,7 +561,7 @@ int main(int argc, char **argv)
         argv += 2;
     }
     if (argc < 3) {
-        fprintf(stderr, "usage: h2conv [-s] [-step palette|ground|objectsK/N|fog|battle|ui] <game dir> <out dir> [map file]\n");
+        fprintf(stderr, "usage: h2conv [-s] [-step palette|ground|objectsK/N|fog|battle|town|ui] <game dir> <out dir> [map file]\n");
         return 10;
     }
     snprintf(outdir, sizeof outdir, "%s", argv[2]);
@@ -600,6 +602,8 @@ int main(int argc, char **argv)
             banks_write_fog(aggs, naggs, &q, outpath);
         else if (!strcmp(step, "battle"))
             battle_write(aggs, naggs, &q, outpath);
+        else if (!strcmp(step, "town"))
+            town_write(aggs, naggs, &q, outpath);
         else if (!strcmp(step, "ui"))
             ui_build(aggs, naggs, &q, NULL, NULL, 0, 0, sprite_panel, outpath);
         else
@@ -656,6 +660,7 @@ int main(int argc, char **argv)
     banks_write_objects(aggs, naggs, &q, outpath);
     banks_write_fog(aggs, naggs, &q, outpath);
     battle_write(aggs, naggs, &q, outpath);
+    town_write(aggs, naggs, &q, outpath);
     if (argc > 3)
         convert_map(argv[3], til, tillen);
     else
