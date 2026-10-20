@@ -68,7 +68,9 @@ enum {
     BANK_FROTH = 84,
     BANK_ROUTE = 85,
     BANK_ROUTERED = 86, /* ROUTE recoloured red: route steps beyond this turn */
-    BANK_COUNT = 87
+    /* Dialogs: frame pieces, buttons, and the icons of what a hero gets. */
+    BANK_BUYBUILD = 87, BANK_SYSTEM, BANK_RESOURCE, BANK_ARTIFACT, BANK_EXPMRL, BANK_PRIMSKIL, BANK_SECSKILL, BANK_REQUESTS,
+    BANK_COUNT
 };
 const char *bank_icn_name(unsigned bank); /* NULL if unused */
 

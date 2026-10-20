@@ -52,6 +52,9 @@ void ring_tile(Ring *r, WORD x, WORD y, const UWORD *tile, const RClip *c);
 void ring_clear(Ring *r, const RClip *c);
 /* Masked sprite (interleaved image + one-plane mask, as in the .obj banks). */
 void ring_sprite(Ring *r, WORD x, WORD y, UWORD w, UWORD h, const UWORD *img, const UWORD *mask, const RClip *c);
+/* Copy a rectangle between the ring and a linear 8-plane bitmap (bpr bytes per row): map
+ * pixel x a multiple of 8, wbytes bytes wide. to_ring FALSE reads the ring. */
+void ring_copy_rect(Ring *r, LONG x, LONG y, UWORD wbytes, UWORD h, UBYTE *const lin[8], UWORD bpr, BOOL to_ring);
 /* Shadow: single-plane mask OR-ed into plane 7. */
 void ring_shadow(Ring *r, WORD x, WORD y, UWORD w, UWORD h, const UWORD *mask, const RClip *c);
 

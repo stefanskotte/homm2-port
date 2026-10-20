@@ -291,3 +291,26 @@ void ring_shadow(Ring *r, WORD x, WORD y, UWORD w, UWORD h, const UWORD *mask, c
     j.lines = (UWORD)n;
     place(r, (LONG)(y + sy) * RING_W + j.sp.dstart * 2, (ULONG)(n - 1) * RING_W + j.sp.words * 2, emit_shadow, &j);
 }
+
+void ring_copy_rect(Ring *r, LONG x, LONG y, UWORD wbytes, UWORD h, UBYTE *const lin[8], UWORD bpr, BOOL to_ring)
+{
+    UWORD row, k;
+    int p;
+    for (row = 0; row < h; row++) {
+        ULONG a0 = ring_addr(x, y + row);
+        for (p = 0; p < 8; p++) {
+            UBYTE *pl = r->plane[p], *l = lin[p] + (ULONG)row * bpr;
+            ULONG a = a0;
+            for (k = 0; k < wbytes; k++, a++) {
+                if (a >= RING_N)
+                    a -= RING_N;
+                if (to_ring) {
+                    pl[a] = l[k];
+                    if (a < RING_W)
+                        pl[a + RING_N] = l[k]; /* the guard mirrors the start */
+                } else
+                    l[k] = pl[a];
+            }
+        }
+    }
+}

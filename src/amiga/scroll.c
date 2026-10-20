@@ -40,6 +40,7 @@
 #include "assets.h"
 #include "blit.h"
 #include "display.h"
+#include "dialog.h"
 #include "heroview.h"
 #include "panelinfo.h"
 #include "text.h"
@@ -741,6 +742,85 @@ static void walk(int i)
     update_hero(i);
 }
 
+/* ---------------------------------------------------------------- dialogs */
+
+static LONG view_x, view_y; /* where the view is: dialogs sit on it */
+static int view_mode;
+static const char *dialog_shot; /* the test rig's screenshot label for the next dialog */
+
+/* Show a dialog over the map until a button is clicked (or Return / Esc); returns it. */
+static int run_dialog(const DlgSpec *spec)
+{
+    Dialog d;
+    struct Window *w = display_window();
+    LONG mx, my;
+    int result = DLG_NONE;
+    if (!dialog_layout(&d, spec, (WORD)band_px[view_mode]))
+        return DLG_NONE;
+    mx = floor_div(view_x, 8) * 8 + d.x; /* byte aligned in the map */
+    my = view_y + d.y;
+    ring_copy_rect(&ring, mx, my, d.cv.bpr, d.cv.h, d.cv.plane, d.cv.bpr, FALSE);
+    dialog_render(&d);
+    ring_copy_rect(&ring, mx, my, d.cv.bpr, d.cv.h, d.cv.plane, d.cv.bpr, TRUE);
+    if (dialog_shot) {
+        show(view_x, view_y, view_mode);
+        display_wait_frame();
+        display_wait_frame();
+        shot(dialog_shot);
+        dialog_shot = NULL;
+        result = DLG_BUTTON_OK;
+    }
+    while (result == DLG_NONE) {
+        struct IntuiMessage *m;
+        show(view_x, view_y, view_mode);
+        display_wait_frame();
+        while ((m = (struct IntuiMessage *)GetMsg(w->UserPort))) {
+            ULONG cls = m->Class;
+            UWORD code = m->Code;
+            WORD px = (WORD)(m->MouseX + (view_x - floor_div(view_x, 8) * 8)), py = m->MouseY;
+            ReplyMsg((struct Message *)m);
+            if (have_pointer && (cls == IDCMP_MOUSEMOVE || cls == IDCMP_MOUSEBUTTONS))
+                pointer_move(m->MouseX, m->MouseY);
+            if (cls == IDCMP_MOUSEBUTTONS && code == SELECTDOWN && dialog_hit(&d, px, py) != DLG_NONE) {
+                dialog_press(&d, dialog_hit(&d, px, py));
+                ring_copy_rect(&ring, mx, my, d.cv.bpr, d.cv.h, d.cv.plane, d.cv.bpr, TRUE);
+            } else if (cls == IDCMP_MOUSEBUTTONS && code == SELECTUP && d.pressed != DLG_NONE) {
+                if (dialog_hit(&d, px, py) == d.pressed)
+                    result = d.pressed;
+                else {
+                    dialog_press(&d, DLG_NONE);
+                    ring_copy_rect(&ring, mx, my, d.cv.bpr, d.cv.h, d.cv.plane, d.cv.bpr, TRUE);
+                }
+            } else if (cls == IDCMP_RAWKEY && !(code & IECODE_UP_PREFIX)) {
+                if ((code & 0x7F) == 0x44 || (code & 0x7F) == 0x43)
+                    result = DLG_BUTTON_OK; /* Return: OK / Yes */
+                else if ((code & 0x7F) == 0x45 && spec->buttons == DLG_YES_NO)
+                    result = DLG_BUTTON_NO;
+            }
+        }
+    }
+    /* The map comes back from the composites. */
+    {
+        RClip c = { (WORD)mx, (WORD)my, (WORD)(mx + d.cv.w), (WORD)(my + d.cv.h) };
+        c.x0 &= ~15;
+        c.x1 = (WORD)((c.x1 + 15) & ~15);
+        put_region(&c);
+    }
+    dialog_free(&d);
+    return result;
+}
+
+/* A plain message with OK. */
+static void message(const char *title, const char *body)
+{
+    DlgSpec s;
+    memset(&s, 0, sizeof s);
+    s.title = title;
+    s.body = body;
+    s.buttons = DLG_OK;
+    run_dialog(&s);
+}
+
 /* ---------------------------------------------------------------- turns */
 
 static const char *race_names[6] = { "Knight", "Barbarian", "Sorceress", "Warlock", "Wizard", "Necromancer" };
@@ -894,6 +974,8 @@ static void hero_test(LONG vx, LONG vy, int mode)
         frame(vx, vy, mode);
     display_wait_frame();
     shot("arrived");
+    dialog_shot = "dialog";
+    message("Campfire", "Ransacking an enemy camp, you discover a hidden cache of treasures.");
     Printf("arrived at (%ld,%ld) after %ld frames, %ld points left; %ld late frames\n", (LONG)h->x, (LONG)h->y, walked,
            h->move_points, stats.late);
     /* A route longer than the points left: its far part is drawn red. */
@@ -1024,6 +1106,9 @@ static void animate(LONG vx, LONG vy, int mode)
 
 static void frame(LONG vx, LONG vy, int mode)
 {
+    view_x = vx;
+    view_y = vy;
+    view_mode = mode;
     ULONG t0 = now(), us, before = display_frames();
     ULONG b0 = ring.blits;
     if (mode == M_SPRITE)

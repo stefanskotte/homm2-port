@@ -1,0 +1,252 @@
+#include "dialog.h"
+
+#include <exec/memory.h>
+#include <proto/exec.h>
+#include <string.h>
+
+#include "../common/layout.h"
+#include "assets.h"
+#include "text.h"
+
+#define BOX_W 244       /* fheroes2 boxAreaWidthPx */
+#define WINDOW_W (BOX_W + (16 + 6) * 2)
+#define ACTIVE_H 35     /* fheroes2 activeAreaHeight */
+#define BUTTON_AREA_H 40
+#define SPACER 10
+#define NORMAL_LINE 17  /* font.bin line spacing of the normal font */
+#define SMALL_LINE 11
+
+/* BUYBUILD.ICN pieces: right top, right middle, right bottom, left top, left middle, left bottom. */
+enum { RT = 0, RM = 1, RB = 2, LT = 4, LM = 5, LB = 6 };
+
+static const SpriteRec *piece(UWORD bank, UWORD index)
+{
+    LONG id = sprite_id(bank, index);
+    return id < 0 ? NULL : &sprites[id];
+}
+
+static WORD wid(UWORD bank, UWORD index)
+{
+    const SpriteRec *r = piece(bank, index);
+    return r ? (WORD)r->w : 0;
+}
+
+static WORD hgt(UWORD bank, UWORD index)
+{
+    const SpriteRec *r = piece(bank, index);
+    return r ? (WORD)r->h : 0;
+}
+
+static WORD max3(WORD a, WORD b, WORD c)
+{
+    return a > b ? (a > c ? a : c) : (b > c ? b : c);
+}
+
+/* 8 bits of a bit row of n bytes from bit off (any value; outside reads as 0). */
+static UBYTE bits8(const UBYTE *row, LONG n, LONG off)
+{
+    LONG b = off >= 0 ? off >> 3 : -((7 - off) >> 3);
+    UWORD sh = (UWORD)(off - b * 8);
+    UWORD v = (UWORD)(((b >= 0 && b < n) ? row[b] : 0) << 8 | ((b + 1 >= 0 && b + 1 < n) ? row[b + 1] : 0));
+    return (UBYTE)(v >> (8 - sh));
+}
+
+/* Rows sy0..sy1 of a sprite with its top left at (x, y) of the canvas, its own offsets
+ * ignored; clipped. Image through its mask, shadow pixels darkened (bit 7). */
+static void blit_rows(Canvas *cv, const SpriteRec *r, WORD x, WORD y, WORD sy0, WORD sy1)
+{
+    UWORD srow = r->srow;
+    WORD sy, bx0, bx1, bx;
+    int p;
+    if (!r)
+        return;
+    if (sy1 > (WORD)r->h)
+        sy1 = (WORD)r->h;
+    bx0 = x < 0 ? 0 : (WORD)(x >> 3);
+    bx1 = (WORD)((x + (WORD)r->w + 7) >> 3);
+    if (bx1 > (WORD)cv->bpr)
+        bx1 = (WORD)cv->bpr;
+    for (sy = sy0; sy < sy1; sy++) {
+        WORD dy = (WORD)(y + sy - sy0);
+        ULONG o = (ULONG)dy * cv->bpr;
+        if (dy < 0 || dy >= (WORD)cv->h)
+            continue;
+        for (bx = bx0; bx < bx1; bx++) {
+            LONG off = (LONG)bx * 8 - x;
+            if (r->img != NO_DATA) {
+                UBYTE m = bits8(r->fast + r->mask + (ULONG)sy * srow, srow, off);
+                if (m) {
+                    const UBYTE *s = r->fast + r->img + (ULONG)sy * srow * 8;
+                    for (p = 0; p < 8; p++, s += srow)
+                        cv->plane[p][o + bx] = (UBYTE)((cv->plane[p][o + bx] & ~m) | (bits8(s, srow, off) & m));
+                }
+            }
+            if (r->shadow != NO_DATA)
+                cv->plane[7][o + bx] |= bits8(r->fast + r->shadow + (ULONG)sy * srow, srow, off);
+        }
+    }
+}
+
+static void blit(Canvas *cv, const SpriteRec *r, WORD x, WORD y)
+{
+    if (r)
+        blit_rows(cv, r, x, y, 0, (WORD)r->h);
+}
+
+/* Greedy word wrap of s into lines no wider than w. */
+static int wrap(Dialog *d, const char *s, WORD w, int font)
+{
+    int n = 0;
+    while (*s && n < DLG_MAX_LINES) {
+        char line[64];
+        int len = 0, last_space = -1, k;
+        while (*s == ' ')
+            s++;
+        while (s[len] && s[len] != '\n' && len < 63) {
+            line[len] = s[len];
+            line[len + 1] = 0;
+            if (s[len] == ' ')
+                last_space = len;
+            if (text_width(line, font) > (UWORD)w) {
+                if (last_space > 0)
+                    len = last_space;
+                break;
+            }
+            len++;
+        }
+        for (k = 0; k < len; k++)
+            d->lines[n][k] = s[k];
+        d->lines[n][len] = 0;
+        n++;
+        s += len;
+        if (*s == '\n')
+            s++;
+    }
+    return n;
+}
+
+BOOL dialog_layout(Dialog *d, const DlgSpec *s, WORD screen_h)
+{
+    WORD lw = max3(wid(BANK_BUYBUILD, LT), wid(BANK_BUYBUILD, LM), wid(BANK_BUYBUILD, LB));
+    WORD rw = max3(wid(BANK_BUYBUILD, RT), wid(BANK_BUYBUILD, RM), wid(BANK_BUYBUILD, RB));
+    WORD top = hgt(BANK_BUYBUILD, RT), bottom = hgt(BANK_BUYBUILD, RB), h, middle, icon_h = 0;
+    int i;
+
+    memset(d, 0, sizeof *d);
+    d->spec = s;
+    d->pressed = DLG_NONE;
+    d->nlines = wrap(d, s->body ? s->body : "", BOX_W, UI_FONT_NORMAL);
+    d->title_h = s->title ? NORMAL_LINE + SPACER : 0;
+    for (i = 0; i < s->nicons; i++) {
+        WORD ih = hgt(s->icons[i].bank, s->icons[i].index) + SMALL_LINE + 4;
+        if (ih > icon_h)
+            icon_h = ih;
+    }
+    /* The text height, as fheroes2 sizes a Dialog::Message box. */
+    h = (WORD)(d->title_h + d->nlines * NORMAL_LINE + (icon_h ? SPACER + icon_h : 0) + SPACER);
+    h += BUTTON_AREA_H;
+    middle = h <= 2 * ACTIVE_H ? 0 : (WORD)(h - 2 * ACTIVE_H);
+
+    d->cv.w = (UWORD)(((lw + rw) + 8 + 15) & ~15); /* room to align x to a byte */
+    d->cv.h = (UWORD)(top + middle + bottom);
+    d->cv.bpr = (UWORD)(d->cv.w / 8);
+    d->x = (WORD)(((640 - WINDOW_W) / 2 - (lw - WINDOW_W / 2)) & ~7);
+    d->y = (WORD)((screen_h - (WORD)d->cv.h) / 2);
+    if (d->y < 0)
+        d->y = 0;
+    d->area_x = (WORD)((WINDOW_W - BOX_W) / 2 + lw - WINDOW_W / 2);
+    d->area_y = (WORD)(top - ACTIVE_H);
+    d->area_w = BOX_W;
+    d->area_h = (WORD)(2 * ACTIVE_H + middle);
+    d->body_y = (WORD)(d->area_y + d->title_h + 2);
+    d->icons_y = (WORD)(d->body_y + d->nlines * NORMAL_LINE + SPACER);
+
+    d->nbuttons = s->buttons == DLG_YES_NO ? 2 : 1;
+    d->button_w = wid(BANK_SYSTEM, s->buttons == DLG_YES_NO ? 5 : 1);
+    d->button_h = hgt(BANK_SYSTEM, s->buttons == DLG_YES_NO ? 5 : 1);
+    d->button_y = (WORD)(d->area_y + d->area_h - d->button_h);
+    if (d->nbuttons == 1)
+        d->button_x[0] = (WORD)(d->area_x + (BOX_W - d->button_w) / 2);
+    else {
+        d->button_x[0] = (WORD)(d->area_x + 10);
+        d->button_x[1] = (WORD)(d->area_x + BOX_W - 10 - d->button_w);
+    }
+
+    d->cv.mem = AllocVec((ULONG)d->cv.bpr * d->cv.h * 8, MEMF_ANY | MEMF_CLEAR);
+    if (!d->cv.mem)
+        return FALSE;
+    for (i = 0; i < 8; i++)
+        d->cv.plane[i] = d->cv.mem + (ULONG)i * d->cv.bpr * d->cv.h;
+    return TRUE;
+}
+
+static void draw_buttons(Dialog *d)
+{
+    int b;
+    for (b = 0; b < d->nbuttons; b++) {
+        UWORD base = d->spec->buttons == DLG_YES_NO ? (UWORD)(b ? 7 : 5) : 1;
+        blit(&d->cv, piece(BANK_SYSTEM, (UWORD)(base + (d->pressed == b))), d->button_x[b], d->button_y);
+    }
+}
+
+void dialog_render(Dialog *d)
+{
+    const DlgSpec *s = d->spec;
+    WORD lw = max3(wid(BANK_BUYBUILD, LT), wid(BANK_BUYBUILD, LM), wid(BANK_BUYBUILD, LB));
+    WORD top = hgt(BANK_BUYBUILD, RT), y, left, i;
+    WORD middle = (WORD)(d->area_h - 2 * ACTIVE_H);
+
+    /* The frame: top, middle pieces in 35-line chunks from their 10th line, bottom. */
+    blit(&d->cv, piece(BANK_BUYBUILD, LT), (WORD)(lw - wid(BANK_BUYBUILD, LT)), 0);
+    blit(&d->cv, piece(BANK_BUYBUILD, RT), lw, 0);
+    y = top;
+    for (left = middle; left > 0; left -= ACTIVE_H, y += ACTIVE_H) {
+        WORD n = left >= ACTIVE_H ? ACTIVE_H : left;
+        const SpriteRec *l = piece(BANK_BUYBUILD, LM), *r = piece(BANK_BUYBUILD, RM);
+        if (l)
+            blit_rows(&d->cv, l, (WORD)(lw - (WORD)l->w), y, 10, (WORD)(10 + n));
+        if (r)
+            blit_rows(&d->cv, r, lw, y, 10, (WORD)(10 + n));
+    }
+    blit(&d->cv, piece(BANK_BUYBUILD, LB), (WORD)(lw - wid(BANK_BUYBUILD, LB)), (WORD)(top + middle));
+    blit(&d->cv, piece(BANK_BUYBUILD, RB), lw, (WORD)(top + middle));
+
+    if (s->title)
+        text_draw_box(d->cv.plane, d->cv.bpr, d->area_x, (WORD)(d->area_y + 2), BOX_W, NORMAL_LINE, s->title,
+                      UI_FONT_NORMAL, UI_TEXT_YELLOW, UI_ALIGN_CENTRE);
+    for (i = 0; i < d->nlines; i++)
+        text_draw_box(d->cv.plane, d->cv.bpr, d->area_x, (WORD)(d->body_y + i * NORMAL_LINE), BOX_W, NORMAL_LINE,
+                      d->lines[i], UI_FONT_NORMAL, UI_TEXT_WHITE, UI_ALIGN_CENTRE);
+    /* Icons spread evenly across the box, captions centred under them. */
+    for (i = 0; i < s->nicons; i++) {
+        const SpriteRec *r = piece(s->icons[i].bank, s->icons[i].index);
+        WORD cell = (WORD)(BOX_W / s->nicons), cx = (WORD)(d->area_x + cell * i + cell / 2);
+        if (r)
+            blit(&d->cv, r, (WORD)(cx - (WORD)r->w / 2), d->icons_y);
+        text_draw_box(d->cv.plane, d->cv.bpr, (WORD)(cx - cell / 2), (WORD)(d->icons_y + (r ? (WORD)r->h : 0) + 2), cell,
+                      SMALL_LINE, s->icons[i].caption, UI_FONT_SMALL, UI_TEXT_WHITE, UI_ALIGN_CENTRE);
+    }
+    draw_buttons(d);
+}
+
+int dialog_hit(const Dialog *d, WORD sx, WORD sy)
+{
+    int b;
+    WORD x = (WORD)(sx - d->x), y = (WORD)(sy - d->y);
+    for (b = 0; b < d->nbuttons; b++)
+        if (x >= d->button_x[b] && x < d->button_x[b] + d->button_w && y >= d->button_y && y < d->button_y + d->button_h)
+            return b;
+    return DLG_NONE;
+}
+
+void dialog_press(Dialog *d, int b)
+{
+    d->pressed = b;
+    draw_buttons(d);
+}
+
+void dialog_free(Dialog *d)
+{
+    FreeVec(d->cv.mem);
+    d->cv.mem = NULL;
+}
