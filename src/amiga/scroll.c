@@ -40,6 +40,7 @@
 #include "assets.h"
 #include "blit.h"
 #include "display.h"
+#include "../game/action.h"
 #include "../game/fog.h"
 #include "dialog.h"
 #include "fogdraw.h"
@@ -50,6 +51,9 @@
 #include "pointer.h"
 #include "ring.h"
 #include "sprpanel.h"
+
+/* libnix swaps to a stack this big at startup, whatever the shell gave us. */
+unsigned long __stack = 65536;
 
 enum { M_PANEL, M_MINI, M_FULL, M_SPRITE };
 static const UWORD band_px[4] = { 320, 452, 480, 480 }; /* screen lines of map per mode */
@@ -489,6 +493,10 @@ static void monster_mover(UWORD k, ULONG anim, Mover *m)
     m->tx = m->nx = (WORD)(t % map_w);
     m->ty = m->ny = (WORD)(t / map_w);
     m->shadow = MV_NONE;
+    if (mon_id[k] == 0xFF) {
+        m->body = m->flag = MV_NONE; /* gone */
+        return;
+    }
     id = sprite_id(ICN_MINIMON, base);
     m->body = id < 0 ? MV_NONE : (UWORD)id;
     id = sprite_id(ICN_MINIMON, base + 1 + monster_seq[(anim + (ULONG)m->tx * m->ty) % 15]);
@@ -755,6 +763,131 @@ static void turn_step(Hero *h, UBYTE target)
     h->sprite = (UBYTE)sp;
 }
 
+/* ---------------------------------------------------------------- object visits */
+
+static void reveal(LONG x, LONG y, unsigned radius, UBYTE colour);
+static void update_mover(UWORD i);
+static int run_dialog(const DlgSpec *spec);
+static void message(const char *title, const char *body);
+
+/* The icons of what a message gives, as fheroes2's dialogs show them. */
+static void reward_icons(const ActMessage *m, DlgSpec *s)
+{
+    int k;
+    for (k = 0; k < m->nrewards && s->nicons < DLG_MAX_ICONS; k++) {
+        const ActReward *r = &m->rewards[k];
+        DlgIcon *ic = &s->icons[s->nicons];
+        LONG v = r->value;
+        int n = 0;
+        char *c = ic->caption;
+        ic->caption[0] = 0;
+        switch (r->kind) {
+        case AR_RESOURCE: ic->bank = BANK_RESOURCE, ic->index = r->id; break;
+        case AR_ARTIFACT: ic->bank = BANK_ARTIFACT, ic->index = r->id; v = 0; break;
+        case AR_EXPERIENCE: ic->bank = BANK_EXPMRL, ic->index = 4; break;
+        case AR_PRIMARY: ic->bank = BANK_PRIMSKIL, ic->index = (UWORD)(r->id - PS_ATTACK); break;
+        case AR_SECONDARY: ic->bank = BANK_SECSKILL, ic->index = r->id; v = 0; break;
+        case AR_LUCK: ic->bank = BANK_EXPMRL, ic->index = (UWORD)(r->value > 0 ? 0 : 1); v = 0; break;
+        case AR_MORALE: ic->bank = BANK_EXPMRL, ic->index = (UWORD)(r->value > 0 ? 2 : 3); v = 0; break;
+        default: continue; /* spells: no icons yet */
+        }
+        if (v) {
+            /* The amount, signed like the original's captions. */
+            ULONG a = (ULONG)(v < 0 ? -v : v), d = 1000000000UL;
+            if (v < 0)
+                c[n++] = '-';
+            while (d > a && d > 1)
+                d /= 10;
+            for (; d; d /= 10)
+                c[n++] = (char)('0' + a / d % 10);
+            if (r->per_day) {
+                memcpy(c + n, " / day", 6);
+                n += 6;
+            }
+            c[n] = 0;
+        }
+        s->nicons++;
+    }
+}
+
+static int act_dialog(const ActMessage *m, int buttons)
+{
+    static DlgSpec s;
+    memset(&s, 0, sizeof s);
+    s.title = m->title[0] ? m->title : NULL;
+    s.body = m->text;
+    s.buttons = buttons;
+    reward_icons(m, &s);
+    return run_dialog(&s);
+}
+
+/* Bring the map up to date after a visit: rebuilt tiles, monsters gone, routes. */
+static void apply_changes(ActionResult *r)
+{
+    int k;
+    UWORD m;
+    for (k = 0; k < r->nchanged; k++) {
+        LONG t = r->changed[k], x = t % map_w, y = t / map_w;
+        scene_update_tile(&world.map, (ULONG)t);
+        comp_tile_changed(x, y);
+        for (m = (UWORD)world.nheroes; m < nmovers; m++)
+            if (mon_tile[m - world.nheroes] == (ULONG)t && world.types[t] != OBJ_MONSTER && mon_id[m - world.nheroes] != 0xFF) {
+                mon_id[m - world.nheroes] = 0xFF; /* defeated, joined or fled */
+                update_mover(m);
+            }
+        redraw_tiles(x - 1, y - 1, x + 1, y + 1);
+    }
+    if (r->nchanged || r->object_gone)
+        path_reset(&pf);
+    r->nchanged = 0;
+}
+
+/* Hero i visits tile (fheroes2 Heroes::Action), with all its dialogs. */
+static void visit(int i, LONG tile)
+{
+    static ActionResult r; /* 3.4 KB: not on the stack */
+    if (!action_visit(&world, i, (int)tile, &r))
+        return;
+    for (;;) {
+        int k;
+        for (k = 0; k < r.nmsg; k++)
+            if (r.msg[k].style == AMS_DIALOG)
+                act_dialog(&r.msg[k], DLG_OK);
+        r.nmsg = 0;
+        apply_changes(&r);
+        if (r.event == AE_CLEAR_FOG)
+            reveal(r.event_arg % map_w, r.event_arg / map_w, 20, world.heroes[i].color);
+        r.event = AE_NONE;
+        if (r.q.kind != AQ_NONE) {
+            int choice, yes = act_dialog(&r.q.msg, DLG_YES_NO) == DLG_BUTTON_YES;
+            switch (r.q.kind) {
+            case AQ_RECRUIT: {
+                /* TODO: the recruit dialog; for now all that can be paid for. */
+                LONG most = (LONG)r.q.max, q = funds_quotient(world.kingdoms[world.heroes[i].color].res, r.q.cost);
+                choice = yes ? (int)(q < most ? q : most) : 0;
+                break;
+            }
+            case AQ_SKILL: choice = PS_ATTACK; break; /* TODO: the Arena's choice of skill */
+            default: choice = yes; break;
+            }
+            if (!action_answer(&world, &r, choice))
+                break;
+            continue;
+        }
+        if (r.battle.active) {
+            /* TODO: battles. Until they exist the hero wins without losses. */
+            message("Battle", "Battles are not in the game yet: you win this one.");
+            if (!action_battle_done(&world, &r, 1, NULL))
+                break;
+            continue;
+        }
+        break;
+    }
+    apply_changes(&r);
+    update_hero(i);
+    set_marks(i);
+}
+
 static void stop_hero(Hero *h)
 {
     h->moving = 0;
@@ -791,14 +924,15 @@ static void walk(int i)
             update_hero(i);
             return;
         }
-        if (obj_need_stay_front(world.types[ny * map_w + nx])) {
-            /* An object visited from the next tile: the action happens here (TODO). */
+        if (action_stay_in_front(&world, i, (int)(ny * map_w + nx))) {
+            /* An object visited from the tile in front of it. */
             h->move_points -= st->penalty;
             h->path.done = h->path.len;
             h->path.dest = -1;
             stop_hero(h);
             set_marks(i);
             update_hero(i);
+            visit(i, ny * map_w + nx);
             return;
         }
         h->sprite++;
@@ -820,9 +954,13 @@ static void walk(int i)
         if (h->path.done >= h->path.len) {
             h->path.dest = -1;
             stop_hero(h);
+            set_marks(i);
+            update_hero(i);
+            visit(i, to);
+            return;
         } else if (h->path.steps[h->path.done].dir == h->dir && h->move_points >= h->path.steps[h->path.done].penalty) {
             LONG ax = nx + tile_step_x(h->dir), ay = ny + tile_step_y(h->dir);
-            if (!obj_need_stay_front(world.types[ay * map_w + ax]))
+            if (!action_stay_in_front(&world, i, (int)(ay * map_w + ax)))
                 h->sprite++; /* keep walking the same way: skip the standing frame */
         }
         set_marks(i);
@@ -842,11 +980,12 @@ static void walk(int i)
 static LONG view_x, view_y; /* where the view is: dialogs sit on it */
 static int view_mode;
 static const char *dialog_shot; /* the test rig's screenshot label for the next dialog */
+static BOOL auto_dialogs;       /* test rig: dialogs answer themselves (Yes / OK) */
 
 /* Show a dialog over the map until a button is clicked (or Return / Esc); returns it. */
 static int run_dialog(const DlgSpec *spec)
 {
-    Dialog d;
+    static Dialog d; /* 1.7 KB: not on the stack */
     struct Window *w = display_window();
     LONG mx, my;
     int result = DLG_NONE;
@@ -863,6 +1002,14 @@ static int run_dialog(const DlgSpec *spec)
         display_wait_frame();
         shot(dialog_shot);
         dialog_shot = NULL;
+        result = DLG_BUTTON_OK;
+    }
+    if (auto_dialogs) {
+        int f;
+        for (f = 0; f < 25; f++) {
+            show(view_x, view_y, view_mode);
+            display_wait_frame();
+        }
         result = DLG_BUTTON_OK;
     }
     while (result == DLG_NONE) {
@@ -1048,7 +1195,20 @@ static void hero_test(LONG vx, LONG vy, int mode)
         frame(vx, vy, mode);
     map_click(h->x, h->y);
     path_update(&pf, &world, h);
-    /* The dearest tile within reach of this turn, up to 7 tiles away, where one can stand. */
+    /* An object to pick up within reach, if there is one; otherwise the dearest tile within
+     * reach of this turn, up to 7 tiles away, where one can stand. */
+    for (k = 0; k < 2; k++) /* first an object with a dialog, then any */
+    for (y = h->y - 7; y <= h->y + 7 && best < 0; y++)
+        for (x = h->x - 7; x <= h->x + 7 && best < 0; x++) {
+            LONG t = y * map_w + x;
+            ULONG c;
+            if (x < 0 || y < 0 || x >= map_w || y >= map_h || !obj_is_pickup(world.types[t]) ||
+                (fog.bits && fog_is(&fog, (int)t, world.human)) || (k == 0 && world.types[t] == OBJ_RESOURCE))
+                continue;
+            c = path_cost(&pf, (int32_t)t);
+            if (c && c <= h->move_points)
+                best = t, best_cost = c;
+        }
     for (y = h->y - 7; y <= h->y + 7; y++)
         for (x = h->x - 7; x <= h->x + 7; x++) {
             LONG t = y * map_w + x;
@@ -1056,6 +1216,8 @@ static void hero_test(LONG vx, LONG vy, int mode)
             if (x < 0 || y < 0 || x >= map_w || y >= map_h || world.hero_at[t] || obj_need_stay_front(world.types[t]))
                 continue;
             c = path_cost(&pf, (int32_t)t);
+            if (best_cost && obj_is_pickup(world.types[best]))
+                continue;
             if (c && c <= h->move_points && c > best_cost && pf.nodes[t].from >= 0)
                 best = t, best_cost = c;
         }
@@ -1069,6 +1231,9 @@ static void hero_test(LONG vx, LONG vy, int mode)
         frame(vx, vy, mode);
     display_wait_frame();
     shot("route");
+    auto_dialogs = TRUE;
+    dialog_shot = "visit";
+    Printf("target object type %ld\n", (LONG)world.types[best]);
     map_click(best % map_w, best / map_w); /* go */
     for (f = 0; h->moving && f < 3000; f++) {
         follow_hero(&vx, &vy, mode);
@@ -1082,8 +1247,8 @@ static void hero_test(LONG vx, LONG vy, int mode)
         frame(vx, vy, mode);
     display_wait_frame();
     shot("arrived");
-    dialog_shot = "dialog";
-    message("Campfire", "Ransacking an enemy camp, you discover a hidden cache of treasures.");
+    Printf("funds after: gold %ld wood %ld ore %ld\n", world.kingdoms[world.human].res[RS_GOLD],
+           world.kingdoms[world.human].res[RS_WOOD], world.kingdoms[world.human].res[RS_ORE]);
     Printf("arrived at (%ld,%ld) after %ld frames, %ld points left; %ld late frames\n", (LONG)h->x, (LONG)h->y, walked,
            h->move_points, stats.late);
     /* A route longer than the points left: its far part is drawn red. */

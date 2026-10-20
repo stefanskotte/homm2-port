@@ -52,6 +52,8 @@ void comp_set_marks(const UWORD *marks);
 /* The fog of war over the map (fog.h dir cache of the human player), NULL for none. Fogged
  * tiles get the fog clouds over everything. */
 void comp_set_fog(const UWORD *fog_dir);
+/* Tile (tx, ty) of the scene was rebuilt (scene_update_tile): recompose it and the tile below. */
+void comp_tile_changed(LONG tx, LONG ty);
 /* Compose (tx, ty) again the next time it is asked for. */
 void comp_dirty(LONG tx, LONG ty);
 

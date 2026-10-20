@@ -352,6 +352,23 @@ void comp_mover_tiles(const Mover *m, LONG *tx0, LONG *ty0, LONG *tx1, LONG *ty1
         span(tx0, tx1, bx, m->sx, sprites[m->shadow].w), span(ty0, ty1, by, m->sy, sprites[m->shadow].h);
 }
 
+void comp_tile_changed(LONG tx, LONG ty)
+{
+    ULONG i = (ULONG)ty * map_w + tx;
+    UWORD k;
+    if (tx < 0 || ty < 0 || tx >= map_w || ty >= map_h)
+        return;
+    for (k = 0; k < scene[i].nparts; k++)
+        if (anim_of[parts[scene[i].first + k] & 0x1FFF]) {
+            animated[i] = 1;
+            if (i + map_w < (ULONG)map_w * map_h)
+                animated[i + map_w] = 1;
+            break;
+        }
+    comp_dirty(tx, ty);
+    comp_dirty(tx, ty + 1);
+}
+
 void comp_dirty(LONG tx, LONG ty)
 {
     UWORD s;

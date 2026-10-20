@@ -1,0 +1,181 @@
+/* What a hero does to the adventure map object it visits, ported from fheroes2
+ * (GPL-2.0-or-later): Heroes::Action and the ActionTo... functions of heroes/heroes_action.cpp,
+ * Army::GetJoinSolution (army/army.cpp), Army(tile) for the guards of objects, World::CaptureObject
+ * / CountCapturedMines (world/world.cpp) and the object tables of maps/mp2.cpp.
+ *
+ * The rules run without a user interface: every dialog fheroes2 would show comes back as an
+ * ActMessage (title, English text, reward icons), a choice the player has to make as an
+ * ActQuestion and a battle as an ActBattle request. The caller shows the messages in order and
+ * then, if there is a question, asks it and calls action_answer(); if there is a battle request,
+ * it runs the battle and calls action_battle_done(). Both continue the same visit and refill the
+ * result (messages, changes) with what follows. A visit is over when action_pending() is 0.
+ *
+ * Effects (resources, artifacts, experience, skills, map changes) are applied to the World as
+ * fheroes2 applies them; ActionResult also reports them for the UI: res_delta (the kingdom's
+ * resource change in this step), changed[] (map tiles whose parts changed: redraw them; World.pass/types are
+ * already updated) and `event` for screens the caller opens (castle, hero meeting...).
+ *
+ * Object state the MP2 file does not hold lives in tilestate.h (call tilestate_init after
+ * world_load). Random numbers come from w->seed. */
+#ifndef H2_ACTION_H
+#define H2_ACTION_H
+
+#include <stdint.h>
+
+#include "army.h"
+#include "kingdom.h"
+#include "world.h"
+
+#define ACT_TEXT 512     /* longest message text including the terminator */
+#define ACT_REWARDS 6
+#define ACT_MESSAGES 4
+#define ACT_CHANGED 48
+
+/* Reward icons (fheroes2 DialogElement kinds). */
+enum {
+    AR_RESOURCE,   /* id RS_*, value amount (per_day: "%{count} / day" under the icon) */
+    AR_ARTIFACT,   /* id ART_* */
+    AR_EXPERIENCE, /* value */
+    AR_PRIMARY,    /* id PS_*, value +1 */
+    AR_SECONDARY,  /* id SK_*, value level SKL_* */
+    AR_SPELL,      /* id fheroes2 Spell id */
+    AR_LUCK,       /* value +1 / -1 per icon (fheroes2 shows one icon per point) */
+    AR_MORALE,     /* value +1 / -1 */
+    AR_MONSTER     /* id MON_* (upgraded troops at a Hill Fort...), value count or 0 */
+};
+
+typedef struct {
+    uint8_t kind;    /* AR_* */
+    uint8_t id;
+    uint8_t per_day;
+    int32_t value;
+} ActReward;
+
+/* Message styles. */
+enum {
+    AMS_DIALOG, /* a standard message box (fheroes2 showStandardTextMessage / showMessage) */
+    AMS_STATUS  /* the status panel shows the resource found (OBJ_RESOURCE pickup) */
+};
+
+typedef struct {
+    uint16_t object;  /* object type the message is about (MP2 type; 0 if none) */
+    uint8_t variant;  /* which of that object's messages (see the AV_* comments in action.c) */
+    uint8_t style;    /* AMS_* */
+    char title[48];   /* the dialog header, usually MP2::StringObject; may be empty */
+    char text[ACT_TEXT];
+    uint8_t nrewards;
+    ActReward rewards[ACT_REWARDS];
+} ActMessage;
+
+/* Questions. */
+enum {
+    AQ_NONE,
+    AQ_YES_NO,       /* choice 1 = yes, 0 = no */
+    AQ_GOLD_OR_EXP,  /* Dialog::SelectGoldOrExp: choice 1 = keep the gold (value_a), 0 = experience (value_b) */
+    AQ_RECRUIT,      /* Dialog::RecruitMonster: choice = how many (0..max) of monster to recruit; cost per unit in cost[] */
+    AQ_SKILL         /* Arena: choice = PS_ATTACK, PS_DEFENSE or PS_POWER */
+};
+
+typedef struct {
+    uint8_t kind;      /* AQ_* */
+    ActMessage msg;    /* the question's text and icons */
+    uint32_t value_a, value_b;
+    uint8_t monster;   /* AQ_RECRUIT */
+    uint32_t max;      /* AQ_RECRUIT: available (the UI limits it further by the funds) */
+    int32_t cost[RS_COUNT]; /* AQ_RECRUIT: price of one */
+} ActQuestion;
+
+/* A battle the caller has to run: the visiting hero attacks `army` (monsters of the object, a
+ * castle's garrison or another hero's army). */
+typedef struct {
+    uint8_t active;
+    Army army;          /* the defenders (for a hero: a copy of its army) */
+    int32_t tile;       /* where the battle takes place (fheroes2 Battle::Loader's map index) */
+    int16_t castle;     /* castle index, -1 */
+    int16_t enemy_hero; /* hero index, -1 */
+} ActBattle;
+
+/* Screens the caller opens (the visit continues without waiting for them). */
+enum {
+    AE_NONE,
+    AE_OPEN_CASTLE,    /* event_arg: castle index (castle->trainHeroInMageGuild too, TODO) */
+    AE_MEET_HERO,      /* event_arg: the other hero's index (Heroes::MeetingDialog) */
+    AE_MARKETPLACE,    /* Trading Post: Dialog::Marketplace(kingdom, fromTradingPost = true) */
+    AE_THIEVES_GUILD,  /* Oracle: Dialog::ThievesGuild(true) */
+    AE_PUZZLE,         /* Obelisk: the kingdom's puzzle map dialog */
+    AE_CLEAR_FOG,      /* Observation tower: ClearFog(event_arg tile, radius 20 (OBSERVATION_TOWER), colour) */
+    AE_BOARD_BOAT      /* the hero moved onto the boat on tile event_arg */
+};
+
+typedef struct {
+    int nmsg;
+    ActMessage msg[ACT_MESSAGES];
+    ActQuestion q;
+    ActBattle battle;
+    uint8_t event;          /* AE_* */
+    int32_t event_arg;
+    int32_t res_delta[RS_COUNT]; /* the kingdom's funds changed by this much in this step */
+    int nchanged;
+    int32_t changed[ACT_CHANGED]; /* map tiles to redraw */
+    uint8_t hero_changed;   /* the hero's stats, army, artifacts or move points changed */
+    uint8_t object_gone;    /* the object was removed from the map */
+    /* Private: where the visit continues. */
+    uint8_t pend;
+    uint16_t pend_type;
+    int16_t hero;
+    int32_t tile;
+    uint32_t pend_a, pend_b;
+} ActionResult;
+
+/* Heroes::Action for the object on `tile`. The hero stands on the tile or, for objects it does
+ * not step on (action_stay_in_front), next to it. The object type is World.types[tile] (with a
+ * hero there: OBJ_HERO; for the hero's own tile the type under it). Returns 1 if there was an
+ * action (out filled), 0 if nothing happens there. */
+int action_visit(World *w, int hero, int tile, ActionResult *out);
+
+/* 1 while the visit waits for action_answer (a question) or action_battle_done (a battle). */
+static inline int action_pending(const ActionResult *r) { return r->pend != 0; }
+
+/* The player's answer to r->q (see AQ_*). Clears r's messages, changed tiles and event and
+ * continues the visit. Returns 1 if it continued. */
+int action_answer(World *w, ActionResult *r, int choice);
+
+/* The battle of r->battle is over. won: the attacking hero won. left: what remains of the
+ * defenders (NULL = nothing). The battle's experience, casualties and a lost hero are the
+ * battle's business (fheroes2 BattleLose, IncreaseExperience); this applies what the object
+ * does after it: removes a defeated monster, captures the castle or mine, gives the prize... */
+int action_battle_done(World *w, ActionResult *r, int won, const Army *left);
+
+/* isNeedStayFrontObject: the hero acts on `tile` from the tile next to it instead of stepping
+ * on it (pickups, monsters, boats, enemy castles with defenders, heroes...). TODO: disembarking. */
+int action_stay_in_front(const World *w, int hero, int tile);
+
+/* World::CountCapturedMines for each resource: out[RS_*] = sawmills (wood), alchemist labs
+ * (mercury) and mines of each resource the colour owns, for kingdom_income(). */
+void action_mines_owned(const World *w, uint8_t color, uint8_t out[RS_COUNT]);
+/* Lighthouses the colour owns (herostats_max_move_points_ex). */
+unsigned action_lighthouses_owned(const World *w, uint8_t color);
+/* World::ColorCapturedObject: the owner of a capture object or dwelling (C_NONE if none). */
+uint8_t action_owner(const World *w, int tile);
+
+/* World::CaptureObject(tile, color): set the owner and its flag sprites. changed tiles are
+ * appended to r (may be NULL). For a castle the castle changes colour too. */
+void action_capture(World *w, int tile, uint8_t color, ActionResult *r);
+
+/* The luck and morale bonuses of the objects the hero visited (getObjectLuckModifiers /
+ * getObjectMoraleModifiers over the hero's Visit::LOCAL list). */
+int action_luck_bonus(const World *w, int hero);
+int action_morale_bonus(const World *w, int hero);
+
+/* World::NewDay / NewWeek for map objects: call after the day counter advanced. new_week also
+ * clears the Stables bonus of every hero (HeroStats.visited_stables). */
+void action_new_day(World *w);
+void action_new_week(World *w);
+
+/* Map::info sign / bottle text (MapSign::LoadFromMP2), or one of fheroes2's default texts. */
+const char *action_sign_text(const World *w, int tile);
+
+/* The object's name (MP2::StringObject). */
+const char *action_object_name(unsigned type);
+
+#endif

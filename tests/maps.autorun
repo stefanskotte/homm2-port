@@ -1,7 +1,11 @@
 FailAt 1000
 CD HOMM2:
+Stack 65536
 scroll data MAP=maps/ARRAX.MX2 X=4 Y=4 ANIMTEST LABEL=s- >HOMM2:out/s.txt
+Stack 65536
 scroll data MAP=maps/Alteris.mp2 X=40 Y=40 ANIMTEST LABEL=l- >HOMM2:out/l.txt
+Stack 65536
 scroll data MAP=maps/Betrayal.mp2 X=60 Y=60 ANIMTEST LABEL=xl- >HOMM2:out/xl.txt
+Stack 65536
 scroll data MAP=maps/BELTWAY.MP2 X=20 Y=20 ANIMTEST LABEL=m- >HOMM2:out/m.txt
 Echo >HOMM2:out/done "ok"

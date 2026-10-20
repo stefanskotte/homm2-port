@@ -6,11 +6,20 @@
 #include "ground.h"
 #include "objinfo.h"
 #include "pass.h"
+#include "action.h"
 #include "randobj.h"
+#include "tilestate.h"
 #include "rnd.h"
 
 #define OBJ_HERO_TILE (55 + 128) /* MP2 OBJ_HERO */
 #define HERO_BLOCK_SIZE 76
+
+/* The random objects' results of the last load (the artifacts already given out). */
+static RandObjInfo randinfo;
+static RandObjInfo *world_randinfo(void)
+{
+    return &randinfo;
+}
 
 /* The race of a player's kingdom as the map sets it (info bytes 38..43). Random races are
  * chosen at game setup, which does not exist yet: they become knights for now. */
@@ -88,7 +97,8 @@ static void place_hero(World *w, int index, unsigned sprite_index)
 
 uint32_t world_max_move_points(const World *w, const Hero *h)
 {
-    return herostats_max_move_points(&h->st, tile_is_water(&w->map, world_index(w, h->x, h->y)));
+    return herostats_max_move_points_ex(&h->st, tile_is_water(&w->map, world_index(w, h->x, h->y)),
+                                        action_lighthouses_owned(w, h->color));
 }
 
 int world_load(World *w, const uint8_t *mp2, size_t len, int expansion, uint32_t seed)
@@ -106,9 +116,9 @@ int world_load(World *w, const uint8_t *mp2, size_t len, int expansion, uint32_t
     setup_kingdoms(w);
     w->ncastles = castles_load(&w->map, w->castles, 72, w->difficulty, expansion, &w->seed);
     {
-        RandObjInfo info;
+        RandObjInfo *ip = world_randinfo();
         int k, slot;
-        randobj_resolve_ex(&w->map, w->race, expansion, &w->seed, &info);
+        randobj_resolve_ex(&w->map, w->race, expansion, &w->seed, ip);
         /* Random castles take the race their new sprites show. */
         for (k = 0; k < w->ncastles; k++) {
             Castle *c = &w->castles[k];
@@ -117,7 +127,7 @@ int world_load(World *w, const uint8_t *mp2, size_t len, int expansion, uint32_t
             for (slot = 0; slot < 72; slot++)
                 if (w->map.castles[slot].x == c->x && w->map.castles[slot].y == c->y)
                     break;
-            castle_set_race(c, slot < 72 && info.castle_race[slot] < 6 ? info.castle_race[slot]
+            castle_set_race(c, slot < 72 && ip->castle_race[slot] < 6 ? ip->castle_race[slot]
                                                                           : castle_random_race(c, kingdom_race(w, c->color), &w->seed),
                             &w->seed);
         }
@@ -144,13 +154,21 @@ int world_load(World *w, const uint8_t *mp2, size_t len, int expansion, uint32_t
         int at = world_index(w, w->heroes[i].x, w->heroes[i].y);
         w->heroes[i].under = w->types[at];
         w->types[at] = OBJ_HERO;
-        w->heroes[i].move_points = world_max_move_points(w, &w->heroes[i]);
     }
+    {
+        if (!tilestate_init(w, expansion, world_randinfo()->art_status, mp2, len)) {
+            world_free(w);
+            return -1;
+        }
+    }
+    for (i = 0; i < w->nheroes; i++)
+        w->heroes[i].move_points = world_max_move_points(w, &w->heroes[i]);
     return 0;
 }
 
 void world_free(World *w)
 {
+    tilestate_free(w);
     mp2_free(&w->map);
     free(w->hero_at);
     free(w->pass);
@@ -182,13 +200,17 @@ void world_new_day(World *w)
     }
     for (k = 0; k < w->ncastles; k++)
         castle_new_day(&w->castles[k]);
+    if (date_begin_week(w->day))
+        action_new_week(w); /* before the heroes' points: it ends the Stables bonus */
+    action_new_day(w);
     for (c = 0; c < 6; c++) {
         Kingdom *kd = &w->kingdoms[c];
-        uint8_t mines[RS_COUNT] = { 0 }; /* TODO: captured mines */
+        uint8_t mines[RS_COUNT];
         int32_t income[RS_COUNT];
         int nc, nt;
         if (!kd->playing)
             continue;
+        action_mines_owned(w, (uint8_t)c, mines);
         kingdom_income(kd, w->castles, w->ncastles, mines, 0, income);
         kingdom_new_day(kd, income, w->day);
         world_count_castles(w, (uint8_t)c, &nc, &nt);

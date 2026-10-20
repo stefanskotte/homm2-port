@@ -169,53 +169,68 @@ LONG sprite_id(unsigned bank_no, unsigned index)
     return sprite_for(bank_dir, bank_no, index);
 }
 
-BOOL load_scene(const Map *mp)
-{
-    const Map m = *mp;
-    const char *dir = bank_dir;
-    ULONG i, np = 0;
-    int k;
+#define SPARE_PARTS 8192 /* room for tiles rebuilt during the game (scene_update_tile) */
+static ULONG nparts_used, nparts_cap;
 
-    map_w = (UWORD)m.w;
-    map_h = (UWORD)m.h;
-    scene = AllocVec((ULONG)m.w * m.h * sizeof(SceneTile), MEMF_ANY);
-    parts = AllocVec((ULONG)(m.num_parts + 1) * sizeof(UWORD), MEMF_ANY);
-    if (!scene || !parts)
-        return fail("out of memory for the map");
-    for (i = 0; i < (ULONG)m.w * m.h; i++) {
-        const MapTile *t = &m.tiles[i];
-        SceneTile *s = &scene[i];
-        s->variant = (UWORD)((t->terrain % nground) | ((t->terrain_flags & 1) ? TILE_VFLIP : 0) |
-                             ((t->terrain_flags & 2) ? TILE_HFLIP : 0));
-        s->first = np;
-        s->nparts = 0;
-        for (k = 0; k < t->num_parts; k++) {
-            const MapPart *p = &m.parts[t->first_part + k];
-            LONG id;
-            if (p->icn_type == ICN_MINIHERO || p->icn_type == ICN_MONS32)
-                continue; /* hero markers and monster icons: drawn as movers (mapcomp.h) */
-            id = sprite_for(dir, p->icn_type, p->index);
-            if (id < 0)
-                continue;
-            parts[np++] = (UWORD)((p->layer << 13) | id);
-            s->nparts++;
-            /* An animated part: its frames follow it in the ICN. */
-            if (p->animated && sprites[id].frames && !anim_of[id] && nanims < 1024) {
-                AnimRec *a = &anims[nanims];
-                UWORD f, n = sprites[id].frames;
-                a->ids = anim_ids + nanim_ids;
-                a->n = 0;
-                for (f = 1; f <= n && nanim_ids < MAX_SPRITES; f++) {
-                    LONG fid = sprite_for(dir, p->icn_type, p->index + f);
-                    if (fid >= 0)
-                        anim_ids[nanim_ids++] = (UWORD)fid, a->n++;
-                }
-                if (a->n)
-                    anim_of[id] = ++nanims;
+/* The scene parts of map tile i, appended at np. */
+static ULONG scene_tile(const Map *m, ULONG i, ULONG np)
+{
+    const MapTile *t = &m->tiles[i];
+    SceneTile *s = &scene[i];
+    int k;
+    s->variant = (UWORD)((t->terrain % nground) | ((t->terrain_flags & 1) ? TILE_VFLIP : 0) |
+                         ((t->terrain_flags & 2) ? TILE_HFLIP : 0));
+    s->first = np;
+    s->nparts = 0;
+    for (k = 0; k < t->num_parts && np < nparts_cap; k++) {
+        const MapPart *p = &m->parts[t->first_part + k];
+        LONG id;
+        if (p->icn_type == ICN_MINIHERO || p->icn_type == ICN_MONS32)
+            continue; /* hero markers and monster icons: drawn as movers (mapcomp.h) */
+        id = sprite_for(bank_dir, p->icn_type, p->index);
+        if (id < 0)
+            continue;
+        parts[np++] = (UWORD)((p->layer << 13) | id);
+        s->nparts++;
+        /* An animated part: its frames follow it in the ICN. */
+        if (p->animated && sprites[id].frames && !anim_of[id] && nanims < 1024) {
+            AnimRec *a = &anims[nanims];
+            UWORD f, n = sprites[id].frames;
+            a->ids = anim_ids + nanim_ids;
+            a->n = 0;
+            for (f = 1; f <= n && nanim_ids < MAX_SPRITES; f++) {
+                LONG fid = sprite_for(bank_dir, p->icn_type, p->index + f);
+                if (fid >= 0)
+                    anim_ids[nanim_ids++] = (UWORD)fid, a->n++;
             }
+            if (a->n)
+                anim_of[id] = ++nanims;
         }
     }
+    return np;
+}
+
+BOOL load_scene(const Map *m)
+{
+    ULONG i, np = 0;
+
+    map_w = (UWORD)m->w;
+    map_h = (UWORD)m->h;
+    nparts_cap = (ULONG)m->num_parts + SPARE_PARTS;
+    scene = AllocVec((ULONG)m->w * m->h * sizeof(SceneTile), MEMF_ANY);
+    parts = AllocVec((nparts_cap + 1) * sizeof(UWORD), MEMF_ANY);
+    if (!scene || !parts)
+        return fail("out of memory for the map");
+    for (i = 0; i < (ULONG)m->w * m->h; i++)
+        np = scene_tile(m, i, np);
+    nparts_used = np;
     return TRUE;
+}
+
+void scene_update_tile(const Map *m, ULONG i)
+{
+    /* Its parts go to the end; the old ones stay unused. */
+    nparts_used = scene_tile(m, i, nparts_used);
 }
 
 void assets_free(void)
