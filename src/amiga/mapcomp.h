@@ -23,6 +23,29 @@ ULONG comp_composed(void); /* how many have been composed so far */
 void comp_set_tick(ULONG tick);
 BOOL comp_animated(LONG tx, LONG ty); /* does the tile change with the tick? */
 
+/* Objects that move (heroes, later boats) are drawn into the composites too, piece by piece
+ * per tile in the game's layer order (fheroes2 GameArea::Redraw's "tile-unfit" objects), so
+ * that castles, trees and tops hide them correctly. Positions are relative to the top left
+ * of the tile the object stands on. */
+#define MV_NONE 0xFFFF
+typedef struct {
+    WORD tx, ty;           /* the tile it stands on */
+    WORD nx, ny;           /* the tile it is stepping to, = (tx, ty) when standing */
+    UWORD body, flag, shadow; /* sprite ids, MV_NONE if none */
+    WORD bx, by, fx, fy, sx, sy; /* their top left corners */
+    BOOL flip;             /* body and flag mirrored (facing left) */
+    BOOL in_castle;        /* stands in a castle entrance: the horse goes over the road */
+} Mover;
+
+void comp_set_movers(const Mover *m, UWORD n);
+/* Tiles touched by a mover, inclusive. */
+void comp_mover_tiles(const Mover *m, LONG *tx0, LONG *ty0, LONG *tx1, LONG *ty1);
+/* The selected hero's route: per map tile the sprite id + 1 of its mark, 0 for none. The
+ * marks go over everything (fheroes2 draws them last). NULL for no route. */
+void comp_set_marks(const UWORD *marks);
+/* Compose (tx, ty) again the next time it is asked for. */
+void comp_dirty(LONG tx, LONG ty);
+
 /* Copy the part of a composite at tile (tx, ty) that lies inside c into the ring. */
 void ring_put_comp(Ring *r, LONG tx, LONG ty, const ULONG *comp, const RClip *c);
 

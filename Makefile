@@ -15,9 +15,10 @@ HOSTCFLAGS := -std=c99 -O2 -Wall -Wextra
 MAP     ?= orig/gog/MAPS/BROKENA.MP2
 
 CONV_SRC := $(wildcard src/conv/*.c)
+GAME_SRC := $(wildcard src/game/*.c)
 SCROLL_SRC := src/amiga/scroll.c src/amiga/assets.c src/conv/mp2.c src/conv/io.c src/amiga/blit.c src/amiga/display.c src/amiga/mapcomp.c \
-              src/amiga/pointer.c src/amiga/ring.c src/amiga/sprpanel.c
-AMIGA_H  := $(wildcard src/amiga/*.h) src/common/layout.h
+              src/amiga/pointer.c src/amiga/ring.c src/amiga/sprpanel.c src/amiga/heroview.c $(GAME_SRC)
+AMIGA_H  := $(wildcard src/amiga/*.h) $(wildcard src/game/*.h) src/common/layout.h
 
 all: build/host/h2conv build/hd/scroll build/hd/h2conv
 
@@ -51,8 +52,11 @@ convert: build/host/h2conv
 scrolltest: all convert
 	emu/run.sh tests/scroll-bench.autorun 600 scroll
 
+herotest: all
+	emu/run.sh tests/hero-walk.autorun 600 hero
+
 clean:
 	rm -rf build/host build/hd/scroll build/hd/h2conv build/hd/copdump build/hd/disptest build/hd/data build/hd/data-spr \
 	       build/hd/maps build/conv-out
 
-.PHONY: all convert scrolltest clean
+.PHONY: all convert scrolltest herotest clean

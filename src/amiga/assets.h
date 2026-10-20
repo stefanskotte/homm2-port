@@ -60,7 +60,9 @@ extern Pool sprite_pool, tile_pool;
 /* A file from dir (dir may be "" for a full path); memflags as for AllocVec. */
 UBYTE *load_data(const char *dir, const char *name, ULONG *len, ULONG memflags);
 BOOL load_install(const char *dir);                /* pal.bin, ground.bin */
-BOOL load_map(const char *dir, const char *mp2);   /* the map, and the object banks it needs */
+BOOL load_scene(const Map *m); /* the static scene of the map, and the banks it needs */
+/* Sprite id of image index of a bank (BANK_* or a map ObjectIcnType), -1 if none. */
+LONG sprite_id(unsigned bank, unsigned index);
 BOOL pools_init(ULONG sprite_bytes, ULONG tile_bytes);
 void assets_free(void);
 

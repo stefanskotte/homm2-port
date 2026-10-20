@@ -26,10 +26,36 @@ const char *mp2_icn_name(unsigned t)
     return t < 64 ? icn_names[t] : NULL;
 }
 
+/* Banks for the moving objects, numbered on from the map ICN types (see BANK_* in mp2.h). */
+static const char *const extra_names[BANK_COUNT - 64] = {
+    "KNGT32", "BARB32", "SORC32", "WRLK32", "WZRD32", "NECR32", "SHADOW32", "BOATSHAD",
+    "B-FLAG32", "G-FLAG32", "R-FLAG32", "Y-FLAG32", "O-FLAG32", "P-FLAG32",
+    "B-BFLG32", "G-BFLG32", "R-BFLG32", "Y-BFLG32", "O-BFLG32", "P-BFLG32",
+    "FROTH", "ROUTE",
+};
+
+const char *bank_icn_name(unsigned t)
+{
+    return t < 64 ? icn_names[t] : t < BANK_COUNT ? extra_names[t - 64] : NULL;
+}
+
+const MapPart *mp2_main_part(const Map *m, const MapTile *t)
+{
+    int i;
+    for (i = t->num_parts - 1; i >= 0; i--) {
+        const MapPart *p = &m->parts[t->first_part + i];
+        if (p->layer != L_TOP && p->icn_type != ICN_FLAG32)
+            return p;
+    }
+    return NULL;
+}
+
 void mp2_free(Map *m)
 {
     free(m->tiles);
     free(m->parts);
+    free(m->blocks);
+    free(m->blob);
     memset(m, 0, sizeof(*m));
 }
 
@@ -50,6 +76,57 @@ static void push(Map *m, int *cap, unsigned name, unsigned index, unsigned layer
     p->index = (uint8_t)index;
     p->layer = (uint8_t)layer;
     p->uid = uid;
+}
+
+/* Castles, capturable objects, then the info blocks (layout per fheroes2 World::LoadMapMP2). */
+static int mp2_load_tail(const uint8_t *d, size_t len, size_t pos, Map *m)
+{
+    unsigned count = 0, i;
+    size_t start, total = 0;
+
+    if (pos + sizeof(m->castles) + sizeof(m->captures) + 1 > len)
+        return -1;
+    for (i = 0; i < 72; i++, pos += 3)
+        m->castles[i].x = d[pos], m->castles[i].y = d[pos + 1], m->castles[i].type = d[pos + 2];
+    for (i = 0; i < 144; i++, pos += 3)
+        m->captures[i].x = d[pos], m->captures[i].y = d[pos + 1], m->captures[i].type = d[pos + 2];
+    pos++; /* obelisk count */
+    /* Block count: pairs (lo, hi) until a zero pair; the last non-zero one counts. */
+    for (;;) {
+        unsigned lo, hi;
+        if (pos + 2 > len)
+            return -1;
+        lo = d[pos], hi = d[pos + 1];
+        pos += 2;
+        if (!lo && !hi)
+            break;
+        count = 256 * hi + lo - 1;
+    }
+    start = pos;
+    for (i = 0; i < count; i++) {
+        unsigned sz;
+        if (pos + 2 > len)
+            return -1;
+        sz = rd_le16(d + pos);
+        if (pos + 2 + sz > len)
+            return -1;
+        pos += 2 + sz;
+        total += sz;
+    }
+    m->num_blocks = (int)count;
+    m->blocks = xcalloc(count ? count : 1, sizeof(MapBlock));
+    m->blob = xcalloc(total ? total : 1, 1);
+    total = 0;
+    pos = start;
+    for (i = 0; i < count; i++) {
+        unsigned sz = rd_le16(d + pos);
+        memcpy(m->blob + total, d + pos + 2, sz);
+        m->blocks[i].offset = (uint32_t)total;
+        m->blocks[i].size = (uint16_t)sz;
+        total += sz;
+        pos += 2 + sz;
+    }
+    return 0;
 }
 
 int mp2_load(const uint8_t *d, size_t len, Map *m)
@@ -75,6 +152,7 @@ int mp2_load(const uint8_t *d, size_t len, Map *m)
 
     m->w = (int)w;
     m->h = (int)h;
+    memcpy(m->info, d, INFO_SIZE);
     m->tiles = xcalloc((size_t)w * h, sizeof(MapTile));
 
     for (i = 0; i < w * h; i++) {
@@ -86,6 +164,7 @@ int mp2_load(const uint8_t *d, size_t len, Map *m)
         mt->terrain = rd_le16(t);
         mt->terrain_flags = t[8] & 3;
         mt->object_type = t[9];
+        mt->quantity = (uint16_t)(((t[5] << 8) + t[4]) >> 3);
 
         /* Ground part of the tile itself; its layer lives in quantity1's low 2 bits. */
         push(m, &cap, t[2], t[3], t[4] & 3, rd_le32(t + 12));
@@ -117,5 +196,5 @@ int mp2_load(const uint8_t *d, size_t len, Map *m)
         mt->first_part = (uint32_t)first;
         mt->num_parts = (uint16_t)(m->num_parts - first);
     }
-    return 0;
+    return mp2_load_tail(d, len, (size_t)(addons - d) + (size_t)naddons * ADDON_SIZE, m);
 }

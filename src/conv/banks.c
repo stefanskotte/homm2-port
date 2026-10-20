@@ -49,8 +49,8 @@ void banks_write_objects(Agg *const *aggs, int naggs, const Quant *q, const char
 {
     unsigned t, files = 0;
     unsigned long total = 0;
-    for (t = 0; t < 64; t++) {
-        const char *base = mp2_icn_name(t);
+    for (t = 0; t < BANK_COUNT; t++) {
+        const char *base = bank_icn_name(t);
         char name[32];
         size_t len;
         uint8_t *d;

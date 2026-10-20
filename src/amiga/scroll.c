@@ -6,7 +6,7 @@
  * The display is scrolled by the hardware alone: per frame only the copper's bitplane
  * pointers and BPLCON1 fine scroll change; nothing on screen is copied or redrawn.
  *
- * usage: scroll DIR/A,X/N,Y/N,MODE/K,BENCH/S,WAIT/N,TRACE/K,BLITSTRIPS/S,SPRITES/S,STILL/S,ANIMTEST/S,MAP/K/A,LABEL/K
+ * usage: scroll DIR/A,X/N,Y/N,MODE/K,BENCH/S,WAIT/N,TRACE/K,BLITSTRIPS/S,SPRITES/S,STILL/S,ANIMTEST/S,MAP/K/A,LABEL/K,HEROTEST/S
  *   DIR    the installed data (h2conv output): pal.bin ground.bin *.obj panel.bin mini.bin ...
  *   MAP    the original .MP2 map to show
  *   X, Y   starting map tile (top left of the view)
@@ -19,6 +19,7 @@
  *   STILL  no map animation or colour cycling (the picture then matches h2conv's reference)
  *   ANIMTEST  stand still and ask for two screenshots a few animation ticks apart
  *   LABEL  prefix for the screenshot names (several runs in one rig session)
+ *   HEROTEST  select the first hero, plan a route, walk it, with screenshots on the way
  * Keys: cursors scroll, Space switches between the full panel and the mini panel (with
  * SPRITES: between the sprite panel and none), F toggles the panel off and on, Esc quits.
  * Mouse: the arrow button at the panel's top right does what Space does; pushing the
@@ -31,9 +32,15 @@
 #include <string.h>
 
 #include "../common/layout.h"
+#include "../game/ground.h"
+#include "../game/objinfo.h"
+#include "../game/path.h"
+#include "../game/route.h"
+#include "../game/world.h"
 #include "assets.h"
 #include "blit.h"
 #include "display.h"
+#include "heroview.h"
 #include "mapcomp.h"
 #include "pointer.h"
 #include "ring.h"
@@ -409,6 +416,283 @@ static void shot(const char *label)
         display_wait_frame();
 }
 
+/* ---------------------------------------------------------------- heroes */
+
+static void clamp(LONG *vx, LONG *vy, int mode);
+static void frame(LONG vx, LONG vy, int mode);
+
+#define HERO_FRAMES 2 /* display frames per hero animation frame: a tile in 16 frames */
+
+static World world;
+static Pathfinder pf;
+static Mover movers[MAX_HEROES];
+static UWORD *marks;  /* per tile: route mark sprite id + 1 */
+static int sel = -1;  /* the selected hero */
+static ULONG hero_clock;
+
+/* Put tiles tx0..tx1 x ty0..ty1 again from their composites (those in the ring window). */
+static void redraw_tiles(LONG tx0, LONG ty0, LONG tx1, LONG ty1)
+{
+    RClip win = { (WORD)c0, (WORD)r0, (WORD)(c0 + RING_PX), (WORD)(r0 + RING_ROWS) };
+    LONG tx, ty;
+    for (ty = ty0; ty <= ty1; ty++)
+        for (tx = tx0; tx <= tx1; tx++) {
+            if (tx < 0 || ty < 0 || tx >= map_w || ty >= map_h)
+                continue;
+            if ((tx + 1) * TILE <= win.x0 || tx * TILE >= win.x1 || (ty + 1) * TILE <= win.y0 || ty * TILE >= win.y1)
+                continue;
+            comp_dirty(tx, ty);
+            ring_put_comp(&ring, tx, ty, comp_get(tx, ty), &win);
+        }
+}
+
+/* Hero i changed: recompose where it was and where it is now. */
+static void update_hero(int i)
+{
+    LONG a0, b0, a1, b1, c, d, e, f;
+    comp_mover_tiles(&movers[i], &a0, &b0, &a1, &b1);
+    hero_mover(&world, &world.heroes[i], anim_tick, &movers[i]);
+    comp_mover_tiles(&movers[i], &c, &d, &e, &f);
+    redraw_tiles(a0 < c ? a0 : c, b0 < d ? b0 : d, a1 > e ? a1 : e, b1 > f ? b1 : f);
+}
+
+static LONG tile_step_x(UBYTE d) { return (d & (D_TOP_RIGHT | D_RIGHT | D_BOTTOM_RIGHT)) ? 1 : (d & (D_TOP_LEFT | D_LEFT | D_BOTTOM_LEFT)) ? -1 : 0; }
+static LONG tile_step_y(UBYTE d) { return (d & (D_BOTTOM_LEFT | D_BOTTOM | D_BOTTOM_RIGHT)) ? 1 : (d & (D_TOP_LEFT | D_TOP | D_TOP_RIGHT)) ? -1 : 0; }
+
+/* Show the remaining route of hero i (or none) as marks. */
+static void set_marks(int i)
+{
+    LONG n = (LONG)map_w * map_h, k, x0 = map_w, y0 = map_h, x1 = -1, y1 = -1;
+    const Hero *h = i >= 0 ? &world.heroes[i] : NULL;
+    for (k = 0; k < n; k++)
+        if (marks[k]) {
+            marks[k] = 0;
+            if (k % map_w < x0) x0 = k % map_w;
+            if (k % map_w > x1) x1 = k % map_w;
+            if (k / map_w < y0) y0 = k / map_w;
+            if (k / map_w > y1) y1 = k / map_w;
+        }
+    if (h && h->path.dest >= 0) {
+        LONG x = h->x, y = h->y;
+        int s;
+        for (s = h->path.done; s < h->path.len; s++) {
+            UBYTE d = h->path.steps[s].dir;
+            LONG id, ti;
+            unsigned idx = 0;
+            x += tile_step_x(d);
+            y += tile_step_y(d);
+            ti = y * map_w + x;
+            if (s + 1 < h->path.len) {
+                unsigned cost = tile_has_road(&world.map, (int)ti) ? 75 : ground_tile_penalty(&world.map, (int)ti, 0);
+                idx = route_mark_index(d, h->path.steps[s + 1].dir, cost);
+            }
+            /* Do not mark the step the hero is walking now. */
+            if (s == h->path.done && h->moving && (h->sprite % 9))
+                continue;
+            if ((id = sprite_id(BANK_ROUTE, idx)) >= 0)
+                marks[ti] = (UWORD)(id + 1);
+            if (x < x0) x0 = x;
+            if (x > x1) x1 = x;
+            if (y < y0) y0 = y;
+            if (y > y1) y1 = y;
+        }
+    }
+    if (x1 >= 0)
+        redraw_tiles(x0 - 1, y0 - 1, x1 + 1, y1 + 1);
+}
+
+/* Click on map tile (tx, ty): select a hero, plan a route, or start walking it. */
+static void map_click(LONG tx, LONG ty)
+{
+    LONG ti = ty * map_w + tx;
+    Hero *h;
+    if (tx < 0 || ty < 0 || tx >= map_w || ty >= map_h)
+        return;
+    if (world.hero_at[ti]) {
+        int i = world.hero_at[ti] - 1;
+        if (i != sel) {
+            sel = i;
+            set_marks(sel);
+        }
+        return;
+    }
+    if (sel < 0 || (h = &world.heroes[sel])->moving)
+        return;
+    if (h->path.dest == ti) {
+        if (h->path.len > h->path.done)
+            h->moving = 1; /* the second click on the destination: go */
+        return;
+    }
+    path_update(&pf, &world, h);
+    path_build(&pf, &world, (int32_t)ti, &h->path);
+    set_marks(sel);
+}
+
+static UBYTE dir_frame0(UBYTE d)
+{
+    switch (d) {
+    case D_TOP: return 0;
+    case D_TOP_RIGHT: case D_TOP_LEFT: return 9;
+    case D_RIGHT: case D_LEFT: return 18;
+    case D_BOTTOM_RIGHT: case D_BOTTOM_LEFT: return 27;
+    default: return 36;
+    }
+}
+
+static void stop_hero(Hero *h)
+{
+    h->moving = 0;
+    h->sprite = dir_frame0(h->dir);
+}
+
+/* One animation frame of a walking hero (fheroes2 Heroes::Move / _moveStep, without the
+ * turning animation and the actions at the destination yet). */
+static void walk(int i)
+{
+    Hero *h = &world.heroes[i];
+    const Step *st;
+    UBYTE frame;
+    if (!h->moving)
+        return;
+    if (h->path.done >= h->path.len) {
+        stop_hero(h);
+        update_hero(i);
+        return;
+    }
+    st = &h->path.steps[h->path.done];
+    if (h->dir != st->dir) {
+        h->dir = st->dir; /* TODO: fheroes2 _angleStep turns through the directions between */
+        h->sprite = dir_frame0(h->dir);
+    }
+    frame = h->sprite % 9;
+    if (frame == 0) {
+        LONG nx = h->x + tile_step_x(st->dir), ny = h->y + tile_step_y(st->dir);
+        if (h->move_points < st->penalty) {
+            stop_hero(h); /* out of movement points for this turn */
+            update_hero(i);
+            return;
+        }
+        if (obj_need_stay_front(world.types[ny * map_w + nx])) {
+            /* An object visited from the next tile: the action happens here (TODO). */
+            h->move_points -= st->penalty;
+            h->path.done = h->path.len;
+            h->path.dest = -1;
+            stop_hero(h);
+            set_marks(i);
+            update_hero(i);
+            return;
+        }
+        h->sprite++;
+    } else if (frame == 8) {
+        LONG from = (LONG)h->y * map_w + h->x;
+        LONG nx = h->x + tile_step_x(st->dir), ny = h->y + tile_step_y(st->dir), to = ny * map_w + nx;
+        /* Arrive: the hero moves to the next tile. */
+        world.types[from] = h->under;
+        world.hero_at[from] = 0;
+        h->under = world.types[to];
+        world.types[to] = OBJ_HERO;
+        world.hero_at[to] = (int16_t)(i + 1);
+        h->x = (int16_t)nx;
+        h->y = (int16_t)ny;
+        h->move_points -= st->penalty;
+        h->path.done++;
+        h->sprite -= 8;
+        path_reset(&pf);
+        if (h->path.done >= h->path.len) {
+            h->path.dest = -1;
+            stop_hero(h);
+        } else if (h->path.steps[h->path.done].dir == h->dir && h->move_points >= h->path.steps[h->path.done].penalty) {
+            LONG ax = nx + tile_step_x(h->dir), ay = ny + tile_step_y(h->dir);
+            if (!obj_need_stay_front(world.types[ay * map_w + ax]))
+                h->sprite++; /* keep walking the same way: skip the standing frame */
+        }
+        set_marks(i);
+    } else {
+        h->sprite++;
+        if (frame == 1)
+            set_marks(i); /* the mark under the hero's feet goes */
+    }
+    update_hero(i);
+}
+
+/* Keep the view on the walking hero. */
+static void follow_hero(LONG *vx, LONG *vy, int mode)
+{
+    const Mover *m;
+    if (sel < 0 || !world.heroes[sel].moving)
+        return;
+    m = &movers[sel];
+    *vx = m->tx * TILE + m->bx - SCREEN_W / 2;
+    *vy = m->ty * TILE + m->by - band_px[mode] / 2;
+}
+
+static BOOL heroes_init(void)
+{
+    int i;
+    if (path_init(&pf, &world) != 0 || !(marks = AllocVec((ULONG)map_w * map_h * 2, MEMF_ANY | MEMF_CLEAR)))
+        return FALSE;
+    for (i = 0; i < world.nheroes; i++)
+        hero_mover(&world, &world.heroes[i], 0, &movers[i]);
+    comp_set_movers(movers, (UWORD)world.nheroes);
+    comp_set_marks(marks);
+    return TRUE;
+}
+
+/* Scripted test: the first hero walks to a reachable tile some way off. Screenshots of the
+ * planned route, of the walk half way and of the arrival. */
+static void hero_test(LONG vx, LONG vy, int mode)
+{
+    Hero *h;
+    LONG best = -1, x, y, f, walked;
+    ULONG best_cost = 0;
+    if (!world.nheroes)
+        return;
+    h = &world.heroes[0];
+    vx = h->x * TILE - SCREEN_W / 2;
+    vy = h->y * TILE - band_px[mode] / 2;
+    clamp(&vx, &vy, mode);
+    for (f = 0; f < 4; f++)
+        frame(vx, vy, mode);
+    map_click(h->x, h->y);
+    path_update(&pf, &world, h);
+    /* The dearest tile within reach of this turn, up to 7 tiles away, where one can stand. */
+    for (y = h->y - 7; y <= h->y + 7; y++)
+        for (x = h->x - 7; x <= h->x + 7; x++) {
+            LONG t = y * map_w + x;
+            ULONG c;
+            if (x < 0 || y < 0 || x >= map_w || y >= map_h || world.hero_at[t] || obj_need_stay_front(world.types[t]))
+                continue;
+            c = path_cost(&pf, (int32_t)t);
+            if (c && c <= h->move_points && c > best_cost && pf.nodes[t].from >= 0)
+                best = t, best_cost = c;
+        }
+    Printf("hero %s (%ld,%ld) race %ld colour %ld: target (%ld,%ld) cost %ld of %ld points\n", (ULONG)h->name,
+           (LONG)h->x, (LONG)h->y, (LONG)h->race, (LONG)h->color, best % map_w, best / map_w, best_cost, h->move_points);
+    if (best < 0)
+        return;
+    map_click(best % map_w, best / map_w);
+    Printf("route: %ld steps\n", (LONG)h->path.len);
+    for (f = 0; f < 2; f++)
+        frame(vx, vy, mode);
+    display_wait_frame();
+    shot("route");
+    map_click(best % map_w, best / map_w); /* go */
+    for (f = 0; h->moving && f < 3000; f++) {
+        follow_hero(&vx, &vy, mode);
+        clamp(&vx, &vy, mode);
+        frame(vx, vy, mode);
+        if (f == h->path.len * 8)
+            shot("walk");
+    }
+    walked = f;
+    for (f = 0; f < 4; f++)
+        frame(vx, vy, mode);
+    display_wait_frame();
+    shot("arrived");
+    Printf("arrived at (%ld,%ld) after %ld frames, %ld points left; %ld late frames\n", (LONG)h->x, (LONG)h->y, walked,
+           h->move_points, stats.late);
+}
+
 /* ---------------------------------------------------------------- main */
 
 /* Script panel states, mapped to the layout's modes: on, the alternative, off; or a click
@@ -484,6 +768,12 @@ static void animate(LONG vx, LONG vy, int mode)
     anim_tick++;
     comp_set_tick(anim_tick);
     cycle_colours(anim_tick);
+    {
+        int i;
+        for (i = 0; i < world.nheroes; i++)
+            if (!world.heroes[i].moving)
+                update_hero(i);
+    }
     for (ty = ty0; ty <= ty1; ty++)
         for (tx = tx0; tx <= tx1; tx++)
             if (comp_animated(tx, ty)) {
@@ -506,6 +796,11 @@ static void frame(LONG vx, LONG vy, int mode)
     blit_begin(FALSE);
     follow(vx, vy);
     blit_end();
+    if (++hero_clock % HERO_FRAMES == 0) {
+        int i;
+        for (i = 0; i < world.nheroes; i++)
+            walk(i);
+    }
     if (!still && ++frame_no % ANIM_FRAMES == 0) /* frames run, not frames passed: deterministic */
         animate(vx, vy, mode);
     us = us_since(t0);
@@ -522,8 +817,8 @@ static void frame(LONG vx, LONG vy, int mode)
 
 int main(void)
 {
-    static const char tmpl[] = "DIR/A,X/N,Y/N,MODE/K,BENCH/S,WAIT/N,TRACE/K,BLITSTRIPS/S,SPRITES/S,STILL/S,ANIMTEST/S,MAP/K/A,LABEL/K";
-    LONG args[13] = { 0 };
+    static const char tmpl[] = "DIR/A,X/N,Y/N,MODE/K,BENCH/S,WAIT/N,TRACE/K,BLITSTRIPS/S,SPRITES/S,STILL/S,ANIMTEST/S,MAP/K/A,LABEL/K,HEROTEST/S";
+    LONG args[14] = { 0 };
     struct RDArgs *rda = ReadArgs(tmpl, args, NULL);
     LONG vx = 0, vy = 0;
     int mode = M_PANEL, rc = RETURN_FAIL, b, f;
@@ -547,8 +842,21 @@ int main(void)
     }
     if (sprite_layout && mode != M_FULL)
         mode = M_SPRITE;
-    if (!timer_open() || !load_install((const char *)args[0]) || !load_map((const char *)args[0], (const char *)args[11]))
+    if (!timer_open() || !load_install((const char *)args[0]))
         goto out;
+    {
+        ULONG len;
+        UBYTE *data = load_data("", (const char *)args[11], &len, MEMF_ANY);
+        int ok = data && world_load(&world, data, len) == 0;
+        FreeVec(data);
+        if (!ok) {
+            PutStr("scroll: cannot read the map\n");
+            goto out;
+        }
+        if (!load_scene(&world.map))
+            goto out;
+        Printf("%ld heroes on the map\n", (LONG)world.nheroes);
+    }
     trace("assets");
     if (!load_panel((const char *)args[0], "panel.bin", &panel) || !load_panel((const char *)args[0], "mini.bin", &mini))
         goto out;
@@ -556,7 +864,7 @@ int main(void)
     if (sprite_layout && !sprpanel_load((const char *)args[0]))
         goto out;
     have_pointer = !sprite_layout && pointer_load((const char *)args[0], pal);
-    if (!comp_init()) {
+    if (!comp_init() || !heroes_init()) {
         PutStr("scroll: not enough fast memory for the map composites\n");
         goto out;
     }
@@ -598,7 +906,9 @@ int main(void)
     display_wait_frame();
     memset(&stats, 0, sizeof stats);
 
-    if (args[4] || args[10]) {
+    if (args[13]) {
+        hero_test(vx, vy, mode);
+    } else if (args[4] || args[10]) {
         const Segment *s, *s0 = args[10] ? anim_script : script;
         const Segment *s1 = args[10] ? anim_script + sizeof anim_script / sizeof *anim_script
                                      : script + sizeof script / sizeof *script;
@@ -667,8 +977,12 @@ int main(void)
                     /* Edge scrolling, as in the original. */
                     mx = (BYTE)(px <= 2 ? -1 : px >= SCREEN_W - 3 ? 1 : 0);
                     my = (BYTE)(py <= 2 ? -1 : py >= 477 ? 1 : 0);
-                    if (cls == IDCMP_MOUSEBUTTONS && code == SELECTDOWN && on_toggle(mode, px, py))
-                        mode = toggled(mode);
+                    if (cls == IDCMP_MOUSEBUTTONS && code == SELECTDOWN) {
+                        if (on_toggle(mode, px, py))
+                            mode = toggled(mode);
+                        else if (py < band_px[mode])
+                            map_click(floor_div(vx + px, TILE), floor_div(vy + py, TILE));
+                    }
                 } else if (cls == IDCMP_RAWKEY) {
                     BOOL up = (code & IECODE_UP_PREFIX) != 0;
                     switch (code & 0x7F) {
@@ -691,6 +1005,7 @@ int main(void)
             }
             vx += (kx ? kx : mx) * 8;
             vy += (ky ? ky : my) * 8;
+            follow_hero(&vx, &vy, mode);
             clamp(&vx, &vy, mode);
             frame(vx, vy, mode);
         }
@@ -711,6 +1026,9 @@ out:
     if (mini.plane[0])
         FreeMem(mini.plane[0], mini.size);
     comp_free();
+    path_free(&pf);
+    FreeVec(marks);
+    world_free(&world);
     sprpanel_free();
     pointer_free();
     assets_free();

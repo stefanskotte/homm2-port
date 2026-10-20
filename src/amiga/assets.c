@@ -26,8 +26,9 @@ UWORD *anim_of;
 AnimRec *anims;
 Pool sprite_pool, tile_pool;
 
-static UBYTE *bank[64];     /* object banks (<ICN>.obj) by ObjectIcnType, loaded on demand */
-static UWORD *id_of;        /* [64][256]: sprite id + 1 */
+static UBYTE *bank[BANK_COUNT]; /* graphics banks (<ICN>.obj) by bank number, loaded on demand */
+static UWORD *id_of;            /* [BANK_COUNT][256]: sprite id + 1 */
+static char bank_dir[128];
 static UWORD *anim_ids;     /* frame ids of all animations */
 static UWORD nanims, nanim_ids;
 static UBYTE **tile_chip;   /* chip copy per ground variant (index | flips) */
@@ -97,7 +98,8 @@ BOOL load_install(const char *dir)
     anim_of = AllocVec(MAX_SPRITES * sizeof(UWORD), MEMF_CLEAR);
     anims = AllocVec(1024 * sizeof(AnimRec), MEMF_CLEAR);
     anim_ids = AllocVec(MAX_SPRITES * sizeof(UWORD), MEMF_CLEAR);
-    id_of = AllocVec(64 * 256 * sizeof(UWORD), MEMF_CLEAR);
+    id_of = AllocVec(BANK_COUNT * 256 * sizeof(UWORD), MEMF_CLEAR);
+    strncpy(bank_dir, dir, sizeof bank_dir - 1);
     if (!tile_chip || !tile_gen || !sprites || !anim_of || !anims || !anim_ids || !id_of)
         return fail("out of memory for the asset tables");
     return TRUE;
@@ -111,14 +113,14 @@ static LONG sprite_for(const char *dir, unsigned t, unsigned i)
     ULONG start = NO_DATA, end = 0, img, mask, shadow, h;
     UWORD srow;
 
-    if (t >= 64 || i >= 256)
+    if (t >= BANK_COUNT || i >= 256)
         return -1;
     if (id_of[t * 256 + i])
         return id_of[t * 256 + i] - 1;
     if (!bank[t]) {
         char name[32];
         ULONG len;
-        const char *base = mp2_icn_name(t);
+        const char *base = bank_icn_name(t);
         if (!base)
             return -1;
         strcpy(name, base);
@@ -162,20 +164,18 @@ static LONG sprite_for(const char *dir, unsigned t, unsigned i)
     return nsprites - 1;
 }
 
-BOOL load_map(const char *dir, const char *mp2)
+LONG sprite_id(unsigned bank_no, unsigned index)
 {
-    ULONG len, i, np = 0;
-    UBYTE *data = load_data("", mp2, &len, MEMF_ANY);
-    Map m;
+    return sprite_for(bank_dir, bank_no, index);
+}
+
+BOOL load_scene(const Map *mp)
+{
+    const Map m = *mp;
+    const char *dir = bank_dir;
+    ULONG i, np = 0;
     int k;
 
-    if (!data)
-        return FALSE;
-    if (mp2_load(data, len, &m) != 0) {
-        FreeVec(data);
-        return fail("not a valid MP2 map");
-    }
-    FreeVec(data);
     map_w = (UWORD)m.w;
     map_h = (UWORD)m.h;
     scene = AllocVec((ULONG)m.w * m.h * sizeof(SceneTile), MEMF_ANY);
@@ -191,7 +191,10 @@ BOOL load_map(const char *dir, const char *mp2)
         s->nparts = 0;
         for (k = 0; k < t->num_parts; k++) {
             const MapPart *p = &m.parts[t->first_part + k];
-            LONG id = sprite_for(dir, p->icn_type, p->index);
+            LONG id;
+            if (p->icn_type == ICN_MINIHERO)
+                continue; /* the editor's hero marker: heroes are drawn as moving objects */
+            id = sprite_for(dir, p->icn_type, p->index);
             if (id < 0)
                 continue;
             parts[np++] = (UWORD)((p->layer << 13) | id);
@@ -212,14 +215,13 @@ BOOL load_map(const char *dir, const char *mp2)
             }
         }
     }
-    mp2_free(&m);
     return TRUE;
 }
 
 void assets_free(void)
 {
     int t;
-    for (t = 0; t < 64; t++) {
+    for (t = 0; t < BANK_COUNT; t++) {
         FreeVec(bank[t]);
         bank[t] = NULL;
     }

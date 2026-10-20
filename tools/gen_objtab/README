@@ -1,0 +1,10 @@
+Generator for src/game/objtab.c and a fheroes2 reference harness (h2ref), built from the fheroes2
+sources in ref/fheroes2 (GPL-2.0-or-later). Only needed when regenerating; the game does not use it.
+
+  tools/gen_objtab/run.sh                    rebuild h2ref, rewrite src/game/objtab.c
+  tools/gen_objtab/run.sh MAP...             ... and print fheroes2's passability for the maps
+
+run.sh copies fheroes2 functions verbatim (extract.awk) and compiles them with mp2.cpp and
+map_object_info.cpp against the stubs/ headers. To cross-check src/game/pass.c:
+  BUILD=/tmp/h2ref tools/gen_objtab/run.sh && /tmp/h2ref/h2ref pass MAP > ref.txt
+  build/host/passdump -r MAP | diff - ref.txt

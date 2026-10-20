@@ -27,17 +27,56 @@ typedef struct {
     uint8_t object_type;    /* MapObjectType */
     uint32_t first_part; /* index into Map.parts */
     uint16_t num_parts;
+    uint16_t quantity;   /* fheroes2 metadata[0]: (quantity2 << 8 | quantity1) >> 3; for objects
+                          * with an info block, its 1-based index */
 } MapTile;
+
+/* Castle/town and capturable-object positions from the tail of the file. */
+typedef struct {
+    uint8_t x, y, type;
+} MapPos;
+
+/* An info block (castle, hero, sign, event, sphinx, rumour...) as raw bytes. */
+typedef struct {
+    uint32_t offset; /* into Map.blob */
+    uint16_t size;
+} MapBlock;
 
 typedef struct {
     int w, h;
     MapTile *tiles;
     MapPart *parts;
     int num_parts;
+    uint8_t info[428]; /* the map info block: name, players, conditions (fheroes2 FileInfo) */
+    MapPos castles[72]; /* x == 0xFF: unused */
+    MapPos captures[144];
+    int num_blocks;
+    MapBlock *blocks; /* block i has the 1-based number i + 1 */
+    uint8_t *blob;
 } Map;
 
 /* ICN file name for an ObjectIcnType, or NULL if that type is unused. */
 const char *mp2_icn_name(unsigned icn_type);
+
+/* Graphics banks: the map's ObjectIcnTypes 0..63, then the ICNs of moving objects. */
+enum {
+    BANK_HERO = 64,      /* + race: KNGT32 BARB32 SORC32 WRLK32 WZRD32 NECR32 */
+    BANK_SHADOW = 70,    /* SHADOW32 */
+    BANK_BOATSHAD = 71,
+    BANK_FLAG = 72,      /* + colour: B_ G_ R_ Y_ O_ P_FLAG32 */
+    BANK_BOATFLAG = 78,  /* + colour: B_BFLG32 .. P_BFLG32 */
+    BANK_FROTH = 84,
+    BANK_ROUTE = 85,
+    BANK_COUNT = 86
+};
+const char *bank_icn_name(unsigned bank); /* NULL if unused */
+
+/* ObjectIcnType values used by game logic (fheroes2 MP2::ObjectIcnType). */
+enum { ICN_BOAT32 = 6, ICN_MONS32 = 12, ICN_FLAG32 = 14, ICN_MINIHERO = 21, ICN_ROAD = 30, ICN_STREAM = 45 };
+
+/* The tile's main object part (fheroes2 Tile::_mainObjectPart): the last ground part in
+ * render order that is not a flag. NULL if the tile has none. */
+const MapPart *mp2_main_part(const Map *m, const MapTile *t);
 
 int mp2_load(const uint8_t *data, size_t len, Map *m); /* 0 on success */
 void mp2_free(Map *m);

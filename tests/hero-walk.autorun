@@ -1,0 +1,4 @@
+FailAt 1000
+CD HOMM2:
+scroll data MAP=maps/BROKENA.MP2 HEROTEST >HOMM2:out/bench.txt
+Echo >HOMM2:out/done "ok"
