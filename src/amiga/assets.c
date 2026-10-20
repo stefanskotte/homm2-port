@@ -192,8 +192,8 @@ BOOL load_scene(const Map *mp)
         for (k = 0; k < t->num_parts; k++) {
             const MapPart *p = &m.parts[t->first_part + k];
             LONG id;
-            if (p->icn_type == ICN_MINIHERO)
-                continue; /* the editor's hero marker: heroes are drawn as moving objects */
+            if (p->icn_type == ICN_MINIHERO || p->icn_type == ICN_MONS32)
+                continue; /* hero markers and monster icons: drawn as movers (mapcomp.h) */
             id = sprite_for(dir, p->icn_type, p->index);
             if (id < 0)
                 continue;

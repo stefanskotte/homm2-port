@@ -11,11 +11,12 @@
 #include <stdint.h>
 
 #include "../conv/mp2.h"
+#include "gamedefs.h"
+#include "castle.h"
+#include "herodata.h"
+#include "kingdom.h"
+#include "turn.h"
 
-/* Races, in MP2 order. */
-enum { R_KNIGHT, R_BARBARIAN, R_SORCERESS, R_WARLOCK, R_WIZARD, R_NECROMANCER, R_RANDOM, R_NONE = 0xFF };
-/* Player colours, in MP2 order. */
-enum { C_BLUE, C_GREEN, C_RED, C_YELLOW, C_ORANGE, C_PURPLE, C_NONE = 0xFF };
 
 #define MAX_HEROES 72
 #define MAX_PATH 256
@@ -41,6 +42,7 @@ typedef struct {
     uint16_t under;  /* main object type of its tile with the hero gone */
     char name[14];
     uint32_t move_points;
+    HeroStats st;    /* skills, army, artifacts (herodata.h) */
     Path path;
 } Hero;
 
@@ -51,10 +53,28 @@ typedef struct {
     int16_t *hero_at; /* per tile: hero index + 1, 0 if none */
     int nheroes;
     Hero heroes[MAX_HEROES];
+    uint8_t taken[HERO_COUNT]; /* hero pool flags (HP_*) */
+    uint32_t seed;             /* the game's random numbers (rnd.h) */
+    uint32_t world_seed;       /* fixed for the game: week types */
+    int ncastles;
+    Castle castles[72];
+    Kingdom kingdoms[6];       /* by colour; .playing for the players in the game */
+    uint8_t race[6];           /* each kingdom's race, random ones decided */
+    uint8_t human;             /* the human player's colour */
+    uint8_t difficulty;        /* DIFF_* */
+    unsigned day;              /* from 1 */
+    WeekType week;
 } World;
 
-/* Read the map and place what is on it. 0 on success. */
-int world_load(World *w, const uint8_t *mp2, size_t len);
+/* Read the map and place what is on it. expansion: a Price of Loyalty (.MX2) map, which may
+ * use the expansion's heroes. 0 on success. */
+int world_load(World *w, const uint8_t *mp2, size_t len, int expansion, uint32_t seed);
+/* The hero's movement points for a whole day where it stands. */
+uint32_t world_max_move_points(const World *w, const Hero *h);
+/* The next day begins (fheroes2 World::NewDay): weekly growth, income, rested heroes. */
+void world_new_day(World *w);
+/* How many castles and towns colour owns. */
+void world_count_castles(const World *w, uint8_t color, int *castles, int *towns);
 void world_free(World *w);
 
 static inline int world_index(const World *w, int x, int y) { return y * w->map.w + x; }

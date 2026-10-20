@@ -73,7 +73,7 @@ enum {
 const char *bank_icn_name(unsigned bank); /* NULL if unused */
 
 /* ObjectIcnType values used by game logic (fheroes2 MP2::ObjectIcnType). */
-enum { ICN_BOAT32 = 6, ICN_MONS32 = 12, ICN_FLAG32 = 14, ICN_MINIHERO = 21, ICN_ROAD = 30, ICN_STREAM = 45 };
+enum { ICN_BOAT32 = 6, ICN_MONS32 = 12, ICN_FLAG32 = 14, ICN_MINIMON = 20, ICN_MINIHERO = 21, ICN_ROAD = 30, ICN_STREAM = 45 };
 
 /* The tile's main object part (fheroes2 Tile::_mainObjectPart): the last ground part in
  * render order that is not a flag. NULL if the tile has none. */

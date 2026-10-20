@@ -23,6 +23,8 @@ static ULONG blank[COMP_LONGS];
 static ULONG ncomposed;
 static const Mover *movers;
 static UWORD nmovers;
+static UWORD *mv_head; /* per map tile: first mover standing there + 1 */
+static UWORD *mv_next; /* per mover: the next one on the same tile + 1 */
 static const UWORD *marks;
 static UBYTE rev8[256]; /* bit-reversed bytes, for mirrored sprites */
 
@@ -65,6 +67,10 @@ void comp_free(void)
     FreeVec(slot_tile);
     FreeVec(animated);
     FreeVec(made_tick);
+    FreeVec(mv_head);
+    FreeVec(mv_next);
+    mv_head = mv_next = NULL;
+    nmovers = 0;
     store = NULL;
     slot_of = NULL;
     slot_tile = NULL;
@@ -142,7 +148,11 @@ static void mirror(UBYTE *dst, const UBYTE *src, UWORD n)
 
 /* Draw sprite id with its top left at (x, y) relative to the composite, any size and
  * position, clipped, optionally mirrored. */
-static void compose_sprite(ULONG *c, UWORD id, WORD x, WORD y, BOOL flip)
+#define CS_IMAGE 1
+#define CS_SHADOW 2
+#define CS_ALL 3
+
+static void compose_sprite(ULONG *c, UWORD id, WORD x, WORD y, BOOL flip, UWORD what)
 {
     const SpriteRec *r = &sprites[id];
     const UBYTE *base = r->fast;
@@ -158,7 +168,7 @@ static void compose_sprite(ULONG *c, UWORD id, WORD x, WORD y, BOOL flip)
         off += srow * 8 - r->w; /* the mirrored row starts with the padding */
     for (sy = y0; sy < y1; sy++) {
         ULONG *d = c + y + sy;
-        if (r->img != NO_DATA) {
+        if (r->img != NO_DATA && (what & CS_IMAGE)) {
             const UBYTE *mrow = base + r->mask + (ULONG)sy * srow, *s = base + r->img + (ULONG)sy * srow * 8;
             ULONG m;
             if (flip)
@@ -172,7 +182,7 @@ static void compose_sprite(ULONG *c, UWORD id, WORD x, WORD y, BOOL flip)
                     d[p * TILE] = (d[p * TILE] & ~m) | (window(row, srow, off) & m);
                 }
         }
-        if (r->shadow != NO_DATA) {
+        if (r->shadow != NO_DATA && (what & CS_SHADOW)) {
             const UBYTE *row = base + r->shadow + (ULONG)sy * srow;
             if (flip)
                 mirror(tmp, row, srow), row = tmp;
@@ -182,10 +192,13 @@ static void compose_sprite(ULONG *c, UWORD id, WORD x, WORD y, BOOL flip)
 }
 
 /* Where the pieces of a mover go among the passes (fheroes2 populateHeroObjectInfo). */
-enum { MP_SHADOW, MP_HERO_BACK, MP_LOW, MP_BOTTOM, MP_HIGH, MP_TOP, MP_SKIP };
+enum { MP_BOTTOM_BACK, MP_SHADOW, MP_HERO_BACK, MP_LOW, MP_BOTTOM, MP_HIGH, MP_TOP, MP_SKIP };
 
 static int mover_slot(const Mover *m, LONG dx, LONG dy)
 {
+    if (m->kind == MK_STATIC) /* fheroes2 populateStaticTileUnfitObjectInfo */
+        return dy > 0 ? MP_BOTTOM_BACK : dy == 0 ? MP_BOTTOM : MP_TOP;
+    {
     BOOL moving = m->nx != m->tx || m->ny != m->ty;
     BOOL south = m->ny > m->ty, north = m->ny < m->ty, east = m->nx > m->tx, west = m->nx < m->tx;
     if (moving && dy == 0) {
@@ -203,31 +216,49 @@ static int mover_slot(const Mover *m, LONG dx, LONG dy)
     if (dy == 0 || (m->in_castle && dy > 0))
         return MP_BOTTOM;
     return MP_TOP;
+    }
 }
 
+static void compose_mover(ULONG *c, const Mover *m, LONG tx, LONG ty, int slot)
+{
+    LONG dx = tx - m->tx, dy = ty - m->ty;
+    WORD ox = (WORD)(-dx * TILE), oy = (WORD)(-dy * TILE);
+    UWORD what = m->kind == MK_STATIC ? CS_IMAGE : CS_ALL;
+    if (slot == MP_SHADOW) {
+        if (m->kind == MK_STATIC) {
+            if (m->body != MV_NONE)
+                compose_sprite(c, m->body, m->bx + ox, m->by + oy, m->flip, CS_SHADOW);
+            if (m->flag != MV_NONE)
+                compose_sprite(c, m->flag, m->fx + ox, m->fy + oy, m->flip, CS_SHADOW);
+        } else if (m->shadow != MV_NONE)
+            compose_sprite(c, m->shadow, m->sx + ox, m->sy + oy, FALSE, CS_ALL);
+        return;
+    }
+    if (mover_slot(m, dx, dy) != slot)
+        return;
+    /* Pieces left of the mover's tile are queued in front: there the flag goes first. */
+    if (dx < 0 && m->flag != MV_NONE)
+        compose_sprite(c, m->flag, m->fx + ox, m->fy + oy, m->flip, what);
+    if (m->body != MV_NONE)
+        compose_sprite(c, m->body, m->bx + ox, m->by + oy, m->flip, what);
+    if (dx >= 0 && m->flag != MV_NONE)
+        compose_sprite(c, m->flag, m->fx + ox, m->fy + oy, m->flip, what);
+}
+
+/* Movers standing within reach of (tx, ty): from 2 tiles left to 2 right, 2 above to 3 below. */
 static void compose_movers(ULONG *c, LONG tx, LONG ty, int slot)
 {
-    UWORD i;
-    for (i = 0; i < nmovers; i++) {
-        const Mover *m = &movers[i];
-        LONG dx = tx - m->tx, dy = ty - m->ty;
-        WORD ox = (WORD)(-dx * TILE), oy = (WORD)(-dy * TILE);
-        if (dx < -2 || dx > 2 || dy < -3 || dy > 2)
+    LONG x, y;
+    for (y = ty - 2; y <= ty + 3; y++) {
+        if (y < 0 || y >= map_h)
             continue;
-        if (slot == MP_SHADOW) {
-            if (m->shadow != MV_NONE)
-                compose_sprite(c, m->shadow, m->sx + ox, m->sy + oy, FALSE);
-            continue;
+        for (x = tx - 2; x <= tx + 2; x++) {
+            UWORD k;
+            if (x < 0 || x >= map_w)
+                continue;
+            for (k = mv_head[y * map_w + x]; k; k = mv_next[k - 1])
+                compose_mover(c, &movers[k - 1], tx, ty, slot);
         }
-        if (mover_slot(m, dx, dy) != slot)
-            continue;
-        /* Pieces left of the hero's tile are queued in front: there the flag goes first. */
-        if (dx < 0 && m->flag != MV_NONE)
-            compose_sprite(c, m->flag, m->fx + ox, m->fy + oy, m->flip);
-        if (m->body != MV_NONE)
-            compose_sprite(c, m->body, m->bx + ox, m->by + oy, m->flip);
-        if (dx >= 0 && m->flag != MV_NONE)
-            compose_sprite(c, m->flag, m->fx + ox, m->fy + oy, m->flip);
     }
 }
 
@@ -248,14 +279,42 @@ static void compose_marks(ULONG *c, LONG tx, LONG ty)
             if (x < 0 || y < 0 || x >= map_w || y >= map_h || !(id = marks[y * map_w + x]))
                 continue;
             id--;
-            compose_sprite(c, id, (WORD)(sprites[id].ox - 12 + dx * TILE), (WORD)(sprites[id].oy + 2 + dy * TILE), FALSE);
+            compose_sprite(c, id, (WORD)(sprites[id].ox - 12 + dx * TILE), (WORD)(sprites[id].oy + 2 + dy * TILE), FALSE, CS_ALL);
         }
 }
 
-void comp_set_movers(const Mover *m, UWORD n)
+static void link_mover(UWORD i)
 {
+    ULONG t = (ULONG)movers[i].ty * map_w + movers[i].tx;
+    mv_next[i] = mv_head[t];
+    mv_head[t] = (UWORD)(i + 1);
+}
+
+BOOL comp_set_movers(const Mover *m, UWORD n)
+{
+    UWORD i;
+    FreeVec(mv_next);
+    mv_next = AllocVec((n + 1) * sizeof(UWORD), MEMF_ANY | MEMF_CLEAR);
+    if (!mv_head)
+        mv_head = AllocVec((ULONG)map_w * map_h * sizeof(UWORD), MEMF_ANY | MEMF_CLEAR);
+    if (!mv_next || !mv_head)
+        return FALSE;
+    memset(mv_head, 0, (ULONG)map_w * map_h * sizeof(UWORD));
     movers = m;
     nmovers = n;
+    for (i = 0; i < n; i++)
+        link_mover(i);
+    return TRUE;
+}
+
+void comp_mover_moved(UWORD i, LONG otx, LONG oty)
+{
+    UWORD *p = &mv_head[oty * map_w + otx];
+    while (*p && *p != i + 1)
+        p = &mv_next[*p - 1];
+    if (*p)
+        *p = mv_next[i];
+    link_mover(i);
 }
 
 static void span(LONG *a, LONG *b, LONG base, WORD at, UWORD len)
@@ -335,6 +394,9 @@ static void compose(ULONG *c, LONG tx, LONG ty)
                 }
         }
         switch (nmovers ? pass : -1) {
+        case 0:
+            compose_movers(c, tx, ty, MP_BOTTOM_BACK);
+            break;
         case 1:
             compose_movers(c, tx, ty, MP_SHADOW);
             compose_movers(c, tx, ty, MP_HERO_BACK);

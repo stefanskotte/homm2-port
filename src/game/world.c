@@ -3,8 +3,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "ground.h"
 #include "objinfo.h"
 #include "pass.h"
+#include "randobj.h"
+#include "rnd.h"
 
 #define OBJ_HERO_TILE (55 + 128) /* MP2 OBJ_HERO */
 #define HERO_BLOCK_SIZE 76
@@ -13,8 +16,30 @@
  * chosen at game setup, which does not exist yet: they become knights for now. */
 static uint8_t kingdom_race(const World *w, uint8_t color)
 {
-    uint8_t r = color < 6 ? w->map.info[38 + color] : 7;
-    return r < 6 ? r : R_KNIGHT; /* TODO: 6 multi, 7 random: decided by the game setup */
+    return color < 6 ? w->race[color] : R_KNIGHT;
+}
+
+/* The players: map info bytes 8..13 kingdoms present, 14..19 humans allowed, 38..43 races
+ * (6 multiple, 7 random). Until there is a game setup screen the first colour humans may
+ * play is the human and random races are drawn here. */
+static void setup_kingdoms(World *w)
+{
+    int c;
+    w->human = C_NONE;
+    w->difficulty = DIFF_NORMAL;
+    for (c = 0; c < 6; c++) {
+        uint8_t r = w->map.info[38 + c];
+        w->race[c] = (uint8_t)(r < 6 ? r : rnd_range(&w->seed, 0, 5)); /* TODO: chosen at setup */
+        if (w->human == C_NONE && w->map.info[14 + c])
+            w->human = (uint8_t)c;
+    }
+    for (c = 0; c < 6; c++) {
+        Kingdom *k = &w->kingdoms[c];
+        int present = w->map.info[8 + c] != 0;
+        kingdom_init(k, c, w->race[c], !present ? CONTROL_NONE : c == w->human ? CONTROL_HUMAN : CONTROL_AI);
+        if (present)
+            kingdom_start_resources(k, w->difficulty, c != w->human);
+    }
 }
 
 /* A hero standing on the map: fheroes2 Heroes::LoadFromMP2, so far the position, owner,
@@ -39,26 +64,66 @@ static void place_hero(World *w, int index, unsigned sprite_index)
     h->dir = D_RIGHT;
     h->sprite = 18;
     h->path.dest = -1;
-    h->move_points = 1500; /* TODO: from army speed, skills and artifacts */
     if (q >= 1 && (int)q <= w->map.num_blocks && w->map.blocks[q - 1].size == HERO_BLOCK_SIZE) {
         const uint8_t *b = w->map.blob + w->map.blocks[q - 1].offset;
-        if (b[17])
-            h->portrait = b[18];
-        if (b[45]) {
-            memcpy(h->name, b + 46, 13);
-            h->name[13] = 0;
-        }
+        int id = heropool_pick_mp2(w->taken, b, h->race, &w->seed);
+        if (id < 0)
+            return; /* no free hero of that race: fheroes2 leaves the tile empty too */
+        w->taken[id] |= HP_TAKEN;
+        herostats_new(&h->st, (unsigned)id, &w->seed);
+        herostats_from_mp2(&h->st, b, h->race, 0, &w->seed);
+        if (h->st.modes & HM_CUSTOM)
+            w->taken[h->st.portrait] |= HP_PORTRAIT_SHOWN;
+    } else {
+        int id = heropool_pick(w->taken, h->race, &w->seed);
+        if (id < 0)
+            return;
+        w->taken[id] |= HP_TAKEN;
+        herostats_new(&h->st, (unsigned)id, &w->seed);
     }
+    h->portrait = h->st.portrait;
+    memcpy(h->name, h->st.name, sizeof h->name);
     w->hero_at[index] = (int16_t)(++w->nheroes);
 }
 
-int world_load(World *w, const uint8_t *mp2, size_t len)
+uint32_t world_max_move_points(const World *w, const Hero *h)
+{
+    return herostats_max_move_points(&h->st, tile_is_water(&w->map, world_index(w, h->x, h->y)));
+}
+
+int world_load(World *w, const uint8_t *mp2, size_t len, int expansion, uint32_t seed)
 {
     int i, n;
 
     memset(w, 0, sizeof *w);
+    w->seed = seed ? seed : 1;
+    if (!expansion)
+        memset(w->taken + HERO_SOLMYR, HP_TAKEN, HERO_JARKONAS - HERO_SOLMYR + 1);
     if (mp2_load(mp2, len, &w->map) != 0)
         return -1;
+    w->world_seed = rnd_next(&w->seed);
+    w->day = 1;
+    setup_kingdoms(w);
+    w->ncastles = castles_load(&w->map, w->castles, 72, w->difficulty, expansion, &w->seed);
+    {
+        RandObjInfo info;
+        int k, slot;
+        randobj_resolve_ex(&w->map, w->race, expansion, &w->seed, &info);
+        /* Random castles take the race their new sprites show. */
+        for (k = 0; k < w->ncastles; k++) {
+            Castle *c = &w->castles[k];
+            if (!(c->flags & CF_PENDING))
+                continue;
+            for (slot = 0; slot < 72; slot++)
+                if (w->map.castles[slot].x == c->x && w->map.castles[slot].y == c->y)
+                    break;
+            castle_set_race(c, slot < 72 && info.castle_race[slot] < 6 ? info.castle_race[slot]
+                                                                          : castle_random_race(c, kingdom_race(w, c->color), &w->seed),
+                            &w->seed);
+        }
+        castles_assign_names(w->castles, w->ncastles, &w->seed);
+    }
+    week_pick(&w->week, w->world_seed, 1);
     n = w->map.w * w->map.h;
     w->hero_at = calloc((size_t)n, sizeof(int16_t));
     w->pass = calloc((size_t)n, sizeof(uint16_t));
@@ -79,6 +144,7 @@ int world_load(World *w, const uint8_t *mp2, size_t len)
         int at = world_index(w, w->heroes[i].x, w->heroes[i].y);
         w->heroes[i].under = w->types[at];
         w->types[at] = OBJ_HERO;
+        w->heroes[i].move_points = world_max_move_points(w, &w->heroes[i]);
     }
     return 0;
 }
@@ -90,4 +156,47 @@ void world_free(World *w)
     free(w->pass);
     free(w->types);
     memset(w, 0, sizeof *w);
+}
+
+void world_count_castles(const World *w, uint8_t color, int *castles, int *towns)
+{
+    int k;
+    *castles = *towns = 0;
+    for (k = 0; k < w->ncastles; k++)
+        if (w->castles[k].color == color) {
+            if (w->castles[k].buildings & BUILD_CASTLE)
+                ++*castles;
+            else
+                ++*towns;
+        }
+}
+
+void world_new_day(World *w)
+{
+    int k, c, i;
+    w->day++;
+    if (date_begin_week(w->day)) {
+        week_pick(&w->week, w->world_seed, date_week_count(w->day));
+        for (k = 0; k < w->ncastles; k++)
+            castle_new_week(&w->castles[k], w->day, &w->week, &w->seed);
+    }
+    for (k = 0; k < w->ncastles; k++)
+        castle_new_day(&w->castles[k]);
+    for (c = 0; c < 6; c++) {
+        Kingdom *kd = &w->kingdoms[c];
+        uint8_t mines[RS_COUNT] = { 0 }; /* TODO: captured mines */
+        int32_t income[RS_COUNT];
+        int nc, nt;
+        if (!kd->playing)
+            continue;
+        kingdom_income(kd, w->castles, w->ncastles, mines, 0, income);
+        kingdom_new_day(kd, income, w->day);
+        world_count_castles(w, (uint8_t)c, &nc, &nt);
+        kingdom_lost_town_tick(kd, w->day, nc + nt);
+    }
+    for (i = 0; i < w->nheroes; i++) {
+        Hero *h = &w->heroes[i];
+        h->move_points = world_max_move_points(w, h);
+        h->moving = 0;
+    }
 }

@@ -427,7 +427,10 @@ static void frame(LONG vx, LONG vy, int mode);
 
 static World world;
 static Pathfinder pf;
-static Mover movers[MAX_HEROES];
+static Mover *movers;  /* the heroes, then the monsters */
+static UWORD nmovers;
+static ULONG *mon_tile; /* per monster mover: its tile */
+static UBYTE *mon_id;   /* per monster mover: MONS32 / MINIMON sprite group (monster id - 1) */
 static UWORD *marks;  /* per tile: route mark sprite id + 1 */
 static int sel = -1;  /* the selected hero */
 static ULONG hero_clock;
@@ -448,14 +451,57 @@ static void redraw_tiles(LONG tx0, LONG ty0, LONG tx1, LONG ty1)
         }
 }
 
-/* Hero i changed: recompose where it was and where it is now. */
-static void update_hero(int i)
+/* fheroes2 monsterAnimationSequence (monster_anim.cpp): the idle frames of map monsters. */
+static const UBYTE monster_seq[15] = { 0, 0, 1, 2, 1, 0, 0, 0, 3, 4, 5, 4, 3, 0, 0 };
+
+/* A monster standing on the map (fheroes2 getMonsterSpritesPerTile): the base MINIMON frame
+ * placed at (16, 30) in its tile and an idle frame over it. */
+static void monster_mover(UWORD k, ULONG anim, Mover *m)
+{
+    ULONG t = mon_tile[k];
+    UWORD base = (UWORD)(mon_id[k] * 9);
+    LONG id;
+    memset(m, 0, sizeof *m);
+    m->kind = MK_STATIC;
+    m->tx = m->nx = (WORD)(t % map_w);
+    m->ty = m->ny = (WORD)(t / map_w);
+    m->shadow = MV_NONE;
+    id = sprite_id(ICN_MINIMON, base);
+    m->body = id < 0 ? MV_NONE : (UWORD)id;
+    id = sprite_id(ICN_MINIMON, base + 1 + monster_seq[(anim + (ULONG)m->tx * m->ty) % 15]);
+    m->flag = id < 0 ? MV_NONE : (UWORD)id;
+    if (m->body != MV_NONE)
+        m->bx = (WORD)(sprites[m->body].ox + 16), m->by = (WORD)(sprites[m->body].oy + 30);
+    if (m->flag != MV_NONE)
+        m->fx = (WORD)(sprites[m->flag].ox + 16), m->fy = (WORD)(sprites[m->flag].oy + 30);
+}
+
+/* Mover i changed: recompose where it was and where it is now. */
+static void update_mover(UWORD i)
 {
     LONG a0, b0, a1, b1, c, d, e, f;
+    WORD otx = movers[i].tx, oty = movers[i].ty;
     comp_mover_tiles(&movers[i], &a0, &b0, &a1, &b1);
-    hero_mover(&world, &world.heroes[i], anim_tick, &movers[i]);
+    if (i < world.nheroes)
+        hero_mover(&world, &world.heroes[i], anim_tick, &movers[i]);
+    else
+        monster_mover((UWORD)(i - world.nheroes), anim_tick, &movers[i]);
+    if (movers[i].tx != otx || movers[i].ty != oty)
+        comp_mover_moved(i, otx, oty);
     comp_mover_tiles(&movers[i], &c, &d, &e, &f);
     redraw_tiles(a0 < c ? a0 : c, b0 < d ? b0 : d, a1 > e ? a1 : e, b1 > f ? b1 : f);
+}
+
+static void update_hero(int i)
+{
+    update_mover((UWORD)i);
+}
+
+/* Is mover i's tile within the ring window (give or take its size)? */
+static BOOL mover_near_view(UWORD i)
+{
+    LONG x = movers[i].tx * TILE, y = movers[i].ty * TILE;
+    return x + 3 * TILE > c0 && x - 2 * TILE < c0 + RING_PX && y + 3 * TILE > r0 && y - 3 * TILE < r0 + RING_ROWS;
 }
 
 static LONG tile_step_x(UBYTE d) { return (d & (D_TOP_RIGHT | D_RIGHT | D_BOTTOM_RIGHT)) ? 1 : (d & (D_TOP_LEFT | D_LEFT | D_BOTTOM_LEFT)) ? -1 : 0; }
@@ -697,8 +743,6 @@ static void walk(int i)
 
 /* ---------------------------------------------------------------- turns */
 
-static UWORD day = 1;            /* day of the game, from 1 */
-static LONG funds[RES_COUNT];    /* TODO: the kingdom module */
 static const char *race_names[6] = { "Knight", "Barbarian", "Sorceress", "Warlock", "Wizard", "Necromancer" };
 
 static void update_panel(void)
@@ -710,29 +754,40 @@ static void update_panel(void)
     if (sel >= 0) {
         const Hero *h = &world.heroes[sel];
         pi.hero_name = h->name[0] ? h->name : "Hero";
+        int k;
         strcpy(info, h->race < 6 ? race_names[h->race] : "Hero");
-        strcat(info, ", level 1");
+        strcat(info, ", level ");
+        k = (int)strlen(info);
+        if (h->st.level >= 10)
+            info[k++] = (char)('0' + h->st.level / 10);
+        info[k++] = (char)('0' + h->st.level % 10);
+        info[k] = 0;
         pi.hero_info = info;
         pi.move = (UWORD)h->move_points;
-        pi.move_max = 1500;
+        pi.move_max = (UWORD)world_max_move_points(&world, h);
+        pi.mana = h->st.spell_points;
+        pi.mana_max = (UWORD)herostats_max_spell_points(&h->st);
+        for (k = 0; k < 5; k++)
+            pi.army += h->st.army.t[k].count;
     }
-    pi.month = (UWORD)((day - 1) / 28 + 1);
-    pi.week = (UWORD)((day - 1) / 7 % 4 + 1);
-    pi.day = (UWORD)((day - 1) % 7 + 1);
-    for (r = 0; r < RES_COUNT; r++)
-        pi.res[r] = funds[r];
+    pi.month = (UWORD)date_month(world.day);
+    pi.week = (UWORD)date_week_of_month(world.day);
+    pi.day = (UWORD)date_day_of_week(world.day);
+    if (world.human < 6) {
+        int nc, nt;
+        for (r = 0; r < RES_COUNT; r++)
+            pi.res[r] = world.kingdoms[world.human].res[r]; /* both in fheroes2 resource order */
+        world_count_castles(&world, world.human, &nc, &nt);
+        pi.castles = (UWORD)nc;
+        pi.towns = (UWORD)nt;
+    }
     panelinfo_draw(&pi);
 }
 
 /* End of the turn: the next day, the heroes rested (fheroes2 Heroes::ActionNewDay). */
 static void end_turn(void)
 {
-    int i;
-    day++;
-    for (i = 0; i < world.nheroes; i++) {
-        world.heroes[i].move_points = 1500; /* TODO: herostats_max_move_points */
-        world.heroes[i].moving = 0;
-    }
+    world_new_day(&world);
     path_reset(&pf);
     if (sel >= 0)
         set_marks(sel);
@@ -751,14 +806,41 @@ static void follow_hero(LONG *vx, LONG *vy, int mode)
 
 static BOOL heroes_init(void)
 {
-    int i;
-    if (path_init(&pf, &world) != 0 || !(marks = AllocVec((ULONG)map_w * map_h * 2, MEMF_ANY | MEMF_CLEAR)))
+    ULONG n = (ULONG)map_w * map_h, t;
+    UWORD i, nmon = 0;
+    if (path_init(&pf, &world) != 0 || !(marks = AllocVec(n * 2, MEMF_ANY | MEMF_CLEAR)))
         return FALSE;
+    for (t = 0; t < n; t++)
+        if (world.types[t] == OBJ_MONSTER)
+            nmon++;
+    nmovers = (UWORD)(world.nheroes + nmon);
+    movers = AllocVec((nmovers + 1) * sizeof(Mover), MEMF_ANY | MEMF_CLEAR);
+    mon_tile = AllocVec((nmon + 1) * sizeof(ULONG), MEMF_ANY);
+    mon_id = AllocVec(nmon + 1, MEMF_ANY);
+    if (!movers || !mon_tile || !mon_id)
+        return FALSE;
+    nmon = 0;
+    for (t = 0; t < n; t++)
+        if (world.types[t] == OBJ_MONSTER) {
+            const MapTile *mt = &world.map.tiles[t];
+            const MapPart *p = mp2_main_part(&world.map, mt);
+            int k;
+            for (k = 0; k < mt->num_parts; k++)
+                if (world.map.parts[mt->first_part + k].icn_type == ICN_MONS32)
+                    p = &world.map.parts[mt->first_part + k];
+            if (!p || p->icn_type != ICN_MONS32)
+                continue;
+            mon_tile[nmon] = t;
+            mon_id[nmon++] = p->index;
+        }
+    nmovers = (UWORD)(world.nheroes + nmon);
     for (i = 0; i < world.nheroes; i++)
         hero_mover(&world, &world.heroes[i], 0, &movers[i]);
-    comp_set_movers(movers, (UWORD)world.nheroes);
+    for (i = 0; i < nmon; i++)
+        monster_mover(i, 0, &movers[world.nheroes + i]);
+    Printf("%ld monsters on the map\n", (LONG)nmon);
     comp_set_marks(marks);
-    return TRUE;
+    return comp_set_movers(movers, nmovers);
 }
 
 /* Scripted test: the first hero walks to a reachable tile some way off. Screenshots of the
@@ -923,6 +1005,9 @@ static void animate(LONG vx, LONG vy, int mode)
         for (i = 0; i < world.nheroes; i++)
             if (!world.heroes[i].moving)
                 update_hero(i);
+        for (i = world.nheroes; i < nmovers; i++)
+            if (mover_near_view((UWORD)i))
+                update_mover((UWORD)i);
     }
     for (ty = ty0; ty <= ty1; ty++)
         for (tx = tx0; tx <= tx1; tx++)
@@ -998,7 +1083,9 @@ int main(void)
     {
         ULONG len;
         UBYTE *data = load_data("", (const char *)args[11], &len, MEMF_ANY);
-        int ok = data && world_load(&world, data, len) == 0;
+        const char *mp = (const char *)args[11];
+        int ext = strlen(mp) > 2 && (mp[strlen(mp) - 2] | 0x20) == 'x'; /* .MX2: Price of Loyalty */
+        int ok = data && world_load(&world, data, len, ext, 0x2F6B1D3u ^ (ULONG)now()) == 0;
         FreeVec(data);
         if (!ok) {
             PutStr("scroll: cannot read the map\n");
@@ -1014,10 +1101,7 @@ int main(void)
     draw_radar(&panel);
     if (!text_load((const char *)args[0]) || !panelinfo_init(panel.plane, RING_W, mini.plane, RING_W))
         goto out;
-    {
-        static const LONG start[RES_COUNT] = { 20, 5, 20, 5, 5, 5, 7500 }; /* fheroes2 normal difficulty */
-        CopyMem((APTR)start, funds, sizeof funds);
-    }
+
     if (sprite_layout && !sprpanel_load((const char *)args[0]))
         goto out;
     have_pointer = !sprite_layout && pointer_load((const char *)args[0], pal);
@@ -1191,6 +1275,9 @@ out:
     text_free();
     path_free(&pf);
     FreeVec(marks);
+    FreeVec(movers);
+    FreeVec(mon_tile);
+    FreeVec(mon_id);
     world_free(&world);
     sprpanel_free();
     pointer_free();

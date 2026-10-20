@@ -28,16 +28,22 @@ BOOL comp_animated(LONG tx, LONG ty); /* does the tile change with the tick? */
  * that castles, trees and tops hide them correctly. Positions are relative to the top left
  * of the tile the object stands on. */
 #define MV_NONE 0xFFFF
+enum { MK_HERO, MK_STATIC }; /* walking hero (or boat); monster standing on its tile */
 typedef struct {
+    UBYTE kind;            /* MK_*: they are sorted into the passes differently */
     WORD tx, ty;           /* the tile it stands on */
     WORD nx, ny;           /* the tile it is stepping to, = (tx, ty) when standing */
     UWORD body, flag, shadow; /* sprite ids, MV_NONE if none */
     WORD bx, by, fx, fy, sx, sy; /* their top left corners */
     BOOL flip;             /* body and flag mirrored (facing left) */
+    /* For MK_STATIC "flag" is the animation frame drawn over the body; body and frame carry
+     * their own shadows, which go into the shadow pass. */
     BOOL in_castle;        /* stands in a castle entrance: the horse goes over the road */
 } Mover;
 
-void comp_set_movers(const Mover *m, UWORD n);
+BOOL comp_set_movers(const Mover *m, UWORD n); /* FALSE: out of memory */
+/* Mover i now stands on another tile (it was on (otx, oty)). */
+void comp_mover_moved(UWORD i, LONG otx, LONG oty);
 /* Tiles touched by a mover, inclusive. */
 void comp_mover_tiles(const Mover *m, LONG *tx0, LONG *ty0, LONG *tx1, LONG *ty1);
 /* The selected hero's route: per map tile the sprite id + 1 of its mark, 0 for none. The
