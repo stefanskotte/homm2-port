@@ -4,6 +4,9 @@
 #                   and host reference renders of MAP into build/conv-out
 #   make scrolltest boot the A1200/030 rig and run the scrolling benchmark (with screenshots)
 #   make castletest the castle screen, scripted (screenshots in emu/shots/castle-*.png)
+#   make launchtest the launcher (the installed Heroes2) and the startup timings
+#   make menutest   the front end and the file menu, scripted: new game, a turn, save, new game,
+#                   load (checked), memory before and after (screenshots in emu/shots/menu-*.png)
 ROOT    := $(CURDIR)
 # The toolchain's bundled NDK 3.2 headers are used: the inline/ stubs in NDK3.2R4 miscompile
 # with this gcc (library offsets come out positive). NDK3.2/ stays the API reference.
@@ -18,12 +21,12 @@ HOSTCC  := cc
 HOSTCFLAGS := -std=c99 -O2 -Wall -Wextra
 MAP     ?= orig/gog/MAPS/BROKENA.MP2
 
-CONV_SRC := $(filter-out src/conv/h2sound.c,$(wildcard src/conv/*.c))
+CONV_SRC := $(filter-out src/conv/h2sound.c src/conv/mkicon.c,$(wildcard src/conv/*.c))
 # Frank Wille's ptplayer (third_party/ptplayer), assembled OS-friendly (see src/amiga/ptplayer_os.asm).
 PTPLAYER_O := build/obj/ptplayer_os.o
 # The game rules linked into the engine (an explicit list: work in progress stays out).
 GAME_SRC := src/game/action.c src/game/acttext.c src/game/ai.c src/game/aibattle.c src/game/aipath.c src/game/army.c src/game/castle.c src/game/fight.c src/game/fog.c src/game/fogtile.c \
-            src/game/ground.c src/game/herodata.c src/game/kingdom.c src/game/mapedit.c src/game/monster.c src/game/objinfo.c \
+            src/game/ground.c src/game/herodata.c src/game/kingdom.c src/game/mapedit.c src/game/mapinfo.c src/game/monster.c src/game/objinfo.c \
             src/game/objtab.c src/game/pass.c src/game/path.c src/game/randobj.c src/game/randtab.c src/game/rnd.c src/game/save.c \
             src/game/battle.c src/game/battle_ai.c src/game/battle_board.c src/game/battle_path.c src/game/battle_spell.c \
             src/game/battle_unit.c src/game/route.c src/game/tilestate.c src/game/turn.c src/game/world.c
@@ -31,10 +34,10 @@ SCROLL_SRC := src/amiga/scroll.c src/amiga/assets.c src/conv/mp2.c src/conv/io.c
               src/amiga/pointer.c src/amiga/ring.c src/amiga/sprpanel.c src/amiga/heroview.c \
               src/amiga/text.c src/amiga/panelinfo.c src/amiga/dialog.c src/amiga/fogdraw.c src/amiga/panellist.c \
               src/amiga/battlegfx.c src/amiga/battlescreen.c src/amiga/castlescreen.c src/amiga/castleinfo.c src/conv/battledef.c \
-              src/amiga/audio.c $(PTPLAYER_O) $(GAME_SRC)
+              src/amiga/audio.c src/amiga/fscreen.c src/amiga/gamefiles.c src/amiga/menuscreen.c $(PTPLAYER_O) $(GAME_SRC)
 AMIGA_H  := $(wildcard src/amiga/*.h) $(wildcard src/game/*.h) src/common/layout.h
 
-all: build/host/h2conv build/hd/scroll build/hd/h2conv build/host/h2sound build/hd/h2sound
+all: build/host/h2conv build/hd/scroll build/hd/h2conv build/host/h2sound build/hd/h2sound build/hd/Heroes2
 
 build/host/h2conv: $(CONV_SRC) $(wildcard src/conv/*.h) src/common/layout.h
 	@mkdir -p $(dir $@)
@@ -43,6 +46,21 @@ build/host/h2conv: $(CONV_SRC) $(wildcard src/conv/*.h) src/common/layout.h
 build/hd/scroll: $(SCROLL_SRC) $(AMIGA_H)
 	@mkdir -p $(dir $@)
 	$(CC68) $(CFLAGS68) -o $@ $(SCROLL_SRC)
+
+# The launcher, the installed "Heroes2": the loading picture at once, then Heroes2.game (scroll).
+build/hd/Heroes2: src/amiga/launch.c
+	@mkdir -p $(dir $@)
+	$(CC68) $(CFLAGS68) -s -o $@ $<
+
+# Its icon (a plain shield, no game art).
+build/host/mkicon: src/conv/mkicon.c
+	@mkdir -p $(dir $@)
+	$(HOSTCC) $(HOSTCFLAGS) -o $@ $<
+
+# Startup timings with and without the launcher (and its screenshot).
+launchtest: all build/hd/Heroes2
+	cp build/hd/scroll build/hd/Heroes2.game
+	emu/run.sh tests/launch.autorun 300 launch
 
 # Probes for the display hardware (see the sources).
 build/hd/copdump: src/probe/copdump.c
@@ -110,7 +128,7 @@ convert: build/host/h2conv build/host/h2sound
 	build/host/h2conv orig/gog build/hd/data
 	build/host/h2conv -s orig/gog build/hd/data-spr
 	rm -f build/hd/data/*.ppm build/hd/data-spr/*.ppm
-	cp orig/gog/MAPS/*.MP2 build/hd/maps/
+	find orig/gog/MAPS \( -iname '*.mp2' -o -iname '*.mx2' \) -exec cp {} build/hd/maps/ \;
 	build/host/h2conv orig/gog build/conv-out $(MAP) >/dev/null
 	build/host/h2sound $(if $(wildcard $(MUSICPACK)),-m $(MUSICPACK)) orig/gog build/hd/data
 
@@ -118,10 +136,13 @@ scrolltest: all convert
 	emu/run.sh tests/scroll-bench.autorun 600 scroll
 
 # The installer archive: the script, the game and the converter (no game data).
-package: build/hd/scroll build/hd/h2conv build/hd/h2sound install/Install-HoMM2
+package: build/hd/scroll build/hd/Heroes2 build/host/mkicon build/hd/h2conv build/hd/h2sound install/Install-HoMM2
 	@mkdir -p build/hd/install/HoMM2-Install/files
 	cp install/Install-HoMM2 build/hd/install/HoMM2-Install/
-	cp build/hd/scroll build/hd/install/HoMM2-Install/files/Heroes2
+	$(M68K) m68k-amigaos-strip -o build/hd/install/HoMM2-Install/files/Heroes2.game build/hd/scroll
+	chmod +x build/hd/install/HoMM2-Install/files/Heroes2.game
+	cp build/hd/Heroes2 build/hd/install/HoMM2-Install/files/Heroes2
+	build/host/mkicon build/hd/install/HoMM2-Install/files/Heroes2.info
 	cp build/hd/h2conv build/hd/install/HoMM2-Install/files/h2conv
 	cp build/hd/h2sound build/hd/install/HoMM2-Install/files/h2sound
 
@@ -138,12 +159,16 @@ installtest: package build/hd/inclick
 herotest: all
 	emu/run.sh tests/hero-walk.autorun 600 hero
 
+# The front end and the in-game file menu (src/amiga/menuscreen.c), by script, with screenshots.
+menutest: all
+	emu/run.sh tests/menu.autorun 1500 menu
+
 # The castle screen (src/amiga/castlescreen.c): build and recruit by script, with screenshots.
 castletest: all
 	emu/run.sh tests/castle.autorun 600 castle
 
 clean:
-	rm -rf build/host build/hd/scroll build/hd/h2conv build/hd/copdump build/hd/disptest build/hd/battleview build/hd/battleplay build/hd/data build/hd/data-spr \
+	rm -rf build/host build/hd/scroll build/hd/Heroes2 build/hd/Heroes2.game build/hd/h2conv build/hd/copdump build/hd/disptest build/hd/battleview build/hd/battleplay build/hd/data build/hd/data-spr \
 	       build/hd/maps build/conv-out build/host/h2sound build/hd/h2sound build/hd/soundtest build/obj
 
-.PHONY: battletest battleplay soundtest all convert scrolltest herotest castletest package installtest clean
+.PHONY: battletest battleplay soundtest all convert scrolltest herotest castletest menutest launchtest package installtest clean

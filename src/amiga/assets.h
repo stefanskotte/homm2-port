@@ -60,7 +60,13 @@ extern Pool sprite_pool, tile_pool;
 /* A file from dir (dir may be "" for a full path); memflags as for AllocVec. */
 UBYTE *load_data(const char *dir, const char *name, ULONG *len, ULONG memflags);
 BOOL load_install(const char *dir);                /* pal.bin, ground.bin */
+/* Only pal.bin and the sprite tables (sprite_id works, for the dialog banks): what a loading
+ * screen needs before load_install's big part. load_install then skips them. */
+BOOL load_install_early(const char *dir);
 BOOL load_scene(const Map *m); /* the static scene of the map, and the banks it needs */
+/* The map's scene gone, and every sprite id with it (the banks are loaded again on demand):
+ * call it when nothing holds sprite ids any more (movers, marks, composites freed). */
+void scene_free(void);
 /* Map tile i changed (an object went or got a flag): take its parts again. */
 void scene_update_tile(const Map *m, ULONG i);
 /* Sprite id of image index of a bank (BANK_* or a map ObjectIcnType), -1 if none. */

@@ -1,0 +1,21 @@
+/* The front end's graphics banks (h2conv -step menu): the main menu, the new game and load
+ * game menus, the scenario list, the game setup screen and the file dialogs, as fheroes2 draws
+ * them (game/game_mainmenu.cpp, game_newgame.cpp, game_scenarioinfo.cpp,
+ * dialog/dialog_selectscenario.cpp, dialog_selectfile.cpp, dialog_file.cpp, with the original
+ * art those used before the generated buttons).
+ *
+ * Writes <ICN>.obj (H2OB, banks.h) for HEROES (the 640x480 picture), BTNSHNGL (its shingle
+ * buttons, 4 frames each), SHNGANIM (the lantern animation), REDBACK + BTNNEWGM (the new game
+ * menu), NGHSBKG + NGEXTRA (the game setup), REQSBKG + REQUESTS (the scenario list), REQBKG +
+ * REQUEST + ESCROLL (the save / load lists), CPANBKG + CPANEL (the in-game file options), and
+ * menu.bin: "H2MN", u16 version 1, u8 flags (1: the Price of Loyalty archive was there, so its
+ * .MX2 maps can be played). */
+#ifndef H2_MENU_H
+#define H2_MENU_H
+
+#include "agg.h"
+#include "quant.h"
+
+void menu_write(Agg *const *aggs, int naggs, const Quant *q, const char *(*outpath)(const char *name));
+
+#endif

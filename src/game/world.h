@@ -67,9 +67,20 @@ typedef struct {
     WeekType week;
 } World;
 
+/* The game setup's choices (fheroes2 Players / Game::getDifficulty as the scenario info screen
+ * leaves them): the human player's colour, each colour's race where the map leaves it random,
+ * the game difficulty. */
+typedef struct {
+    uint8_t human;      /* C_*: one of the map's human colours */
+    uint8_t race[6];    /* R_KNIGHT..R_NECROMANCER, or R_RANDOM: drawn at load (as for the map's own) */
+    uint8_t difficulty; /* DIFF_* */
+} WorldSetup;
+
 /* Read the map and place what is on it. expansion: a Price of Loyalty (.MX2) map, which may
- * use the expansion's heroes. 0 on success. */
+ * use the expansion's heroes. 0 on success. world_load is world_load_setup without a setup: the
+ * first human colour plays, random races are drawn, difficulty normal. */
 int world_load(World *w, const uint8_t *mp2, size_t len, int expansion, uint32_t seed);
+int world_load_setup(World *w, const uint8_t *mp2, size_t len, int expansion, uint32_t seed, const WorldSetup *setup);
 /* The hero's movement points for a whole day where it stands. */
 uint32_t world_max_move_points(const World *w, const Hero *h);
 /* The next day begins (fheroes2 World::NewDay): weekly growth, income, rested heroes. */

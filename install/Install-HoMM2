@@ -83,12 +83,23 @@
 (makedir #game (infos))
 (makedir (tackon #game "data"))
 (makedir (tackon #game "maps"))
+(makedir (tackon #game "saves"))
 
+; Heroes2 is the little launcher the user starts (it shows the loading picture at once),
+; Heroes2.game the game itself.
 (copyfiles
     (prompt "Copying the game")
     (help @copyfiles-help)
     (source "files/Heroes2")
     (dest #game))
+(copyfiles
+    (prompt "Copying the game")
+    (help @copyfiles-help)
+    (source "files/Heroes2.game")
+    (dest #game))
+; Its icon (files/Heroes2.info), with the stack the game needs.
+(copyfiles (source "files/Heroes2.info") (dest #game))
+(tooltype (dest (tackon #game "Heroes2")) (setstack 65536))
 
 ; The conversion runs in steps so the progress bar moves: the palette first (the other steps
 ; read it back), then the graphics banks.
@@ -113,8 +124,15 @@
 (P_STEP "objects8/8" "the map objects (8 of 8)" 66)
 (P_STEP "fog" "the fog of war" 70)
 (P_STEP "battle" "the battlefields and creatures" 84)
-(P_STEP "town" "the towns and castles" 93)
+(P_STEP "town" "the towns and castles" 92)
+(P_STEP "menu" "the menus" 95)
 (P_STEP "ui" "the panels and fonts" 97)
+; The loading picture (data/loading.bin), drawn by the game from the converted art: the
+; launcher shows it before the game is loaded.
+(working "Converting the game's graphics for the Amiga: the loading picture")
+(set #rc (run (cat "\"" (tackon #game "Heroes2.game") "\" \"" #data "\" LOADINGPIC") (safe)))
+(if (<> #rc 0)
+    (message "The loading picture could not be made (error " #rc "): the game starts without it."))
 
 ; The sound: the effects for Paula (sfx.bin), then the music pack's modules (music/).
 (procedure P_SOUND #args #what #done #fatal

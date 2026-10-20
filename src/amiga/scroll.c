@@ -1,4 +1,5 @@
-/* Scrolling proof of concept: the adventure map in a hardware-scrolled band above a panel.
+/* The game: the front end (menuscreen.h) and the adventure map in a hardware-scrolled band
+ * above a panel.
  *
  * The map lives in a ring buffer (ring.h) that only gets the strips scrolling brings into
  * view; the copper scrolls it, wraps it and switches to the panel bitmap below it.
@@ -6,9 +7,16 @@
  * The display is scrolled by the hardware alone: per frame only the copper's bitplane
  * pointers and BPLCON1 fine scroll change; nothing on screen is copied or redrawn.
  *
- * usage: scroll DIR/A,X/N,Y/N,MODE/K,BENCH/S,WAIT/N,TRACE/K,BLITSTRIPS/S,SPRITES/S,STILL/S,ANIMTEST/S,MAP/K/A,LABEL/K,HEROTEST/S,FIGHTTEST/S,CASTLETEST/S
+ * Without MAP the game starts in the main menu (fheroes2 Game::runMainGameLoop): New Game ->
+ * Standard -> the game setup and the scenario list of the maps drawer, or Load Game -> the
+ * saves drawer; in the game the panel's file button opens File Options (New Game, Load, Save,
+ * Quit). Each game builds its per-map state (game_open) and frees all of it (game_close).
+ *
+ * usage: scroll DIR,X/N,Y/N,MODE/K,BENCH/S,WAIT/N,TRACE/K,BLITSTRIPS/S,SPRITES/S,STILL/S,ANIMTEST/S,MAP/K,LABEL/K,HEROTEST/S,FIGHTTEST/S,CASTLETEST/S,MENUTEST/S,MAPS/K,SAVES/K,STARTTEST/S,LOADINGPIC/S
  *   DIR    the installed data (h2conv output): pal.bin ground.bin *.obj panel.bin mini.bin ...
- *   MAP    the original .MP2 map to show
+ *          (default PROGDIR:data)
+ *   MAP    the original .MP2 map to play at once, without the front end
+ *   MAPS, SAVES  the maps drawer and the saves drawer (default PROGDIR:maps, PROGDIR:saves)
  *   X, Y   starting map tile (top left of the view)
  *   MODE   PANEL (default), MINI or FULL
  *   BENCH  run the scripted pan, report timings and ask the rig for screenshots
@@ -23,8 +31,15 @@
  *   FIGHTTEST  the same, walking to the nearest monster
  *   CASTLETEST  open the human player's first castle, build and recruit by script, with
  *          screenshots of the town, the build menu, the info and recruit dialogs
+ *   MENUTEST  the front end and the file menu driven by a script (no mouse): new game, a
+ *          turn, save, new game, load, the loaded state checked, memory before and after
+ *   STARTTEST  start up to the main menu (startup timings, a screenshot), then quit
+ *   LOADINGPIC  only write data/loading.bin (the loading picture; an installer step)
+ * Started by the launcher (launch.c, the installed Heroes2) it signals the launcher once its
+ * display shows the loading picture, so the launcher's screen with the same picture closes.
  * Keys: cursors scroll, Space switches between the full panel and the mini panel (with
- * SPRITES: between the sprite panel and none), F toggles the panel off and on, Esc quits.
+ * SPRITES: between the sprite panel and none), F toggles the panel off and on, E ends the
+ * turn, Esc quits (after asking).
  * Mouse: the arrow button at the panel's top right does what Space does; pushing the
  * pointer against a screen edge scrolls. */
 #include <dos/dos.h>
@@ -33,6 +48,7 @@
 #include <proto/dos.h>
 #include <proto/exec.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "../common/layout.h"
@@ -49,11 +65,16 @@
 #include "../game/ai.h"
 #include "../game/fight.h"
 #include "../game/fog.h"
+#include "../game/mapinfo.h"
+#include "../game/save.h"
 #include "battlescreen.h"
 #include "castlescreen.h"
 #include "dialog.h"
 #include "fogdraw.h"
+#include "fscreen.h"
+#include "gamefiles.h"
 #include "heroview.h"
+#include "menuscreen.h"
 #include "panelinfo.h"
 #include "panellist.h"
 #include "text.h"
@@ -983,6 +1004,25 @@ static void open_castle(int c, int hero)
     update_panel();
 }
 
+/* A visit's sounds (action.h ASND_*, fheroes2 heroes_action.cpp): a dialog's theme plays
+ * while it is open (MusicalEffectPlayer), its sound if there is no module for the theme. */
+static void act_sound(unsigned snd)
+{
+    static const UWORD m82[ASND_COUNT] = { 0, M82_PICKUP01, M82_TREASURE, M82_EXPERNCE, M82_GOODLUCK, M82_BADLUCK,
+                                           M82_GOODMRLE, M82_BADMRLE, M82_KILLFADE, M82_RSBRYFZL };
+    if (snd == ASND_NONE || snd >= ASND_COUNT)
+        return;
+    sfx_play(snd == ASND_PICKUP ? M82_PICKUP01 + (int)(now() % 7) : m82[snd], SFX_ANY, SFX_PRI_NORMAL); /* not the game's seed */
+}
+
+static void msg_audio(const ActMessage *m)
+{
+    if (m->theme && music_available(m->theme))
+        music_play_event(m->theme);
+    else
+        act_sound(m->sound);
+}
+
 /* Hero i visits tile (fheroes2 Heroes::Action), with all its dialogs. */
 static void visit(int i, LONG tile)
 {
@@ -992,9 +1032,13 @@ static void visit(int i, LONG tile)
     for (;;) {
         int k;
         for (k = 0; k < r.nmsg; k++)
-            if (r.msg[k].style == AMS_DIALOG)
+            if (r.msg[k].style == AMS_DIALOG) {
+                msg_audio(&r.msg[k]);
                 act_dialog(&r.msg[k], DLG_OK);
+            }
         r.nmsg = 0;
+        act_sound(r.sound);
+        r.sound = ASND_NONE;
         apply_changes(&r);
         if (r.event == AE_CLEAR_FOG)
             reveal(r.event_arg % map_w, r.event_arg / map_w, 20, world.heroes[i].color);
@@ -1002,7 +1046,9 @@ static void visit(int i, LONG tile)
             open_castle(r.event_arg, i);
         r.event = AE_NONE;
         if (r.q.kind != AQ_NONE) {
-            int choice, yes = act_dialog(&r.q.msg, DLG_YES_NO) == DLG_BUTTON_YES;
+            int choice, yes;
+            msg_audio(&r.q.msg);
+            yes = act_dialog(&r.q.msg, DLG_YES_NO) == DLG_BUTTON_YES;
             switch (r.q.kind) {
             case AQ_RECRUIT: {
                 /* TODO: the recruit dialog; for now all that can be paid for. */
@@ -1313,6 +1359,7 @@ static void next_hero(void)
 }
 
 static void end_turn(void);
+static void file_menu(void);
 
 /* The adventure buttons, in ADVBTNS order. */
 enum { B_NEXT_HERO, B_MOVE, B_KINGDOM, B_SPELL, B_END_TURN, B_ADVENTURE, B_FILE, B_SYSTEM };
@@ -1329,6 +1376,10 @@ static void button(int b)
         break;
     case B_END_TURN:
         end_turn();
+        break;
+    case B_FILE:
+    case B_SYSTEM: /* TODO: System Options (sound, speed); for now both open File Options */
+        file_menu();
         break;
     default:
         message(NULL, "Not in this version yet.");
@@ -1487,7 +1538,9 @@ static void follow_hero(LONG *vx, LONG *vy, int mode)
     *vy = m->ty * TILE + m->by - band_px[mode] / 2;
 }
 
-static BOOL heroes_init(void)
+/* The movers, the route marks, the pathfinder and the fog for the world loaded. fresh: a new
+ * game (the fog starts as fheroes2's does); otherwise the fog came with the save. */
+static BOOL heroes_init(BOOL fresh)
 {
     ULONG n = (ULONG)map_w * map_h, t;
     UWORD i, nmon = 0;
@@ -1522,13 +1575,13 @@ static BOOL heroes_init(void)
     for (i = 0; i < nmon; i++)
         monster_mover(i, 0, &movers[HERO_MOVERS + i]);
     Printf("%ld monsters on the map\n", (LONG)nmon);
-    if (world.human < 6) {
+    if (world.human < 6 && fresh) {
         if (fog_init(&fog, map_w, map_h, world.human) != 0)
             return FALSE;
         fog_game_start(&fog, &world);
-        comp_set_fog(fog.dir);
-        draw_radar(&panel);
     }
+    comp_set_fog(fog.bits ? fog.dir : NULL);
+    draw_radar(&panel);
     comp_set_marks(marks);
     return comp_set_movers(movers, nmovers);
 }
@@ -2018,13 +2071,1063 @@ static void frame(LONG vx, LONG vy, int mode)
     display_wait_frame();
 }
 
+/* ---------------------------------------------------------------- games: start, load, close */
+
+static const char *maps_dir, *saves_dir;
+static char map_path[256];   /* the map file of the game being played */
+static int map_expansion;
+static BOOL have_pol;        /* the Price of Loyalty's data are installed (menu.bin) */
+static BOOL menu_test;
+static BOOL game_is_open;
+static const char *front_msg; /* a message for the front end to show first */
+
+enum { G_PLAY, G_QUIT, G_NEW_GAME, G_LOAD, G_PLAY_MAP };
+static int pending = G_PLAY;  /* what the adventure loop is to do next */
+static char pending_save[256];
+
+static void memory_report(const char *label)
+{
+    Printf("memory %s: chip %ld bytes, fast %ld bytes free\n", (ULONG)label, AvailMem(MEMF_CHIP), AvailMem(MEMF_FAST));
+}
+
+/* A new game on map file path (fheroes2 LoadNewMap): setup NULL takes the map's defaults. */
+static BOOL start_world(const char *path, const WorldSetup *setup)
+{
+    ULONG len, n = strlen(path);
+    UBYTE *data = gf_read(path, &len);
+    BOOL ok;
+    map_expansion = n > 2 && (path[n - 2] | 0x20) == 'x'; /* .MX2: Price of Loyalty */
+    ok = data && world_load_setup(&world, data, len, map_expansion, 0x2F6B1D3u ^ (ULONG)now(), setup) == 0;
+    FreeVec(data);
+    if (!ok) {
+        world_free(&world);
+        Printf("scroll: cannot read the map %s\n", (ULONG)path);
+        return FALSE;
+    }
+    strncpy(map_path, path, sizeof map_path - 1);
+    return TRUE;
+}
+
+/* The map file a save was made on: in the maps drawer, else where the save says. */
+static UBYTE *save_map_file(const SaveInfo *si, char *path, ULONG size, ULONG *len)
+{
+    UBYTE *mp2;
+    gf_join(path, size, maps_dir, FilePart((STRPTR)si->name));
+    if (gf_exists(path) && (mp2 = gf_read(path, len)))
+        return mp2;
+    strncpy(path, si->name, size - 1);
+    path[size - 1] = 0;
+    return gf_exists(path) ? gf_read(path, len) : NULL;
+}
+
+/* Can the save at path be loaded? NULL if so, else why not (fheroes2's messages). */
+static const char *check_save(const char *path)
+{
+    static SaveInfo si;
+    char mp[256];
+    ULONG len, mlen;
+    UBYTE *data = gf_read(path, &len), *mp2 = NULL;
+    const char *why = NULL;
+    if (!data || save_peek(data, len, &si) != SAVE_OK)
+        why = "This file is not a valid saved game.";
+    else if (!(mp2 = save_map_file(&si, mp, sizeof mp, &mlen)))
+        why = "The map of this saved game is missing.";
+    else if (mlen != si.map_len || save_crc32(0, mp2, mlen) != si.map_crc)
+        why = "This saved game belongs to another version of its map.";
+    FreeVec(mp2);
+    FreeVec(data);
+    return why;
+}
+
+/* A saved game (fheroes2 Game::Load); SAVE_OK or SAVE_ERR_*. */
+static int load_world(const char *path)
+{
+    static SaveInfo si;
+    char mp[256];
+    ULONG len, mlen;
+    UBYTE *data = gf_read(path, &len), *mp2;
+    int e;
+    if (!data)
+        return SAVE_ERR_IO;
+    if ((e = save_peek(data, len, &si)) != SAVE_OK || !(mp2 = save_map_file(&si, mp, sizeof mp, &mlen))) {
+        FreeVec(data);
+        return e != SAVE_OK ? e : SAVE_ERR_MAP;
+    }
+    fog_free(&fog);
+    e = save_read(&world, &fog, data, len, mp2, mlen);
+    FreeVec(mp2);
+    FreeVec(data);
+    if (e == SAVE_OK) {
+        strncpy(map_path, mp, sizeof map_path - 1);
+        map_expansion = si.expansion;
+    }
+    return e;
+}
+
+/* Everything per map for the world loaded (fresh: a new game): the scene and its banks, the
+ * composites, the movers, the fog, the ring filled at the view. */
+static BOOL game_open(BOOL fresh, LONG *vx, LONG *vy, int mode)
+{
+    if (!load_scene(&world.map))
+        return FALSE;
+    Printf("%ld heroes on the map\n", (LONG)world.nheroes);
+    game_is_open = TRUE;
+    if (!comp_init() || !heroes_init(fresh)) {
+        PutStr("scroll: not enough fast memory for the map composites\n");
+        return FALSE;
+    }
+    Printf("map %ldx%ld; chip free %ld KB after allocation\n", (LONG)map_w, (LONG)map_h, AvailMem(MEMF_CHIP) / 1024);
+    clamp(vx, vy, mode);
+    {
+        ULONG t0 = now();
+        blit_begin(FALSE);
+        fill(*vx, *vy);
+        blit_end();
+        Printf("initial fill of the %ldx%ld ring (%s): %ld ms, %ld blits, %ld tiles composed\n", (LONG)RING_PX,
+               (LONG)RING_ROWS, (ULONG)(blit_strips ? "blitter" : "cpu composites"), us_since(t0) / 1000, ring.blits,
+               comp_composed());
+    }
+    view_x = *vx, view_y = *vy, view_mode = mode;
+    panelinfo_invalidate();
+    update_lists(TRUE);
+    update_panel();
+    return TRUE;
+}
+
+/* All of game_open's and the world's memory freed. */
+static void game_close(void)
+{
+    if (!game_is_open)
+        return;
+    comp_free();
+    comp_set_fog(NULL);
+    comp_set_marks(NULL);
+    path_free(&pf);
+    FreeVec(marks);
+    marks = NULL;
+    nmarked = 0;
+    fog_free(&fog);
+    FreeVec(movers);
+    FreeVec(mon_tile);
+    FreeVec(mon_id);
+    movers = NULL;
+    mon_tile = NULL;
+    mon_id = NULL;
+    nmovers = 0;
+    world_free(&world);
+    ai_release();
+    scene_free();
+    sel = sel_castle = -1;
+    hero_clock = 0;
+    fog_q_head = fog_q_len = 0;
+    want_vx = want_vy = -1;
+    list_key = 0;
+    anim_tick = frame_no = 0;
+    nhero_list = ncastle_list = 0;
+    memset(&stats, 0, sizeof stats);
+    cycle_colours(0);
+    map_path[0] = 0;
+    game_is_open = FALSE;
+}
+
+/* fheroes2 Game::StartGame / Interface::AdventureMap::SetFocus: the human player's first hero,
+ * else first castle, in the middle of the view. */
+static void game_focus(LONG *vx, LONG *vy, int mode)
+{
+    int k;
+    for (k = 0; k < world.nheroes; k++)
+        if (world.heroes[k].color == world.human && !world.heroes[k].gone) {
+            sel = k;
+            *vx = world.heroes[k].x * TILE + TILE / 2 - SCREEN_W / 2;
+            *vy = world.heroes[k].y * TILE + TILE / 2 - band_px[mode] / 2;
+            return;
+        }
+    for (k = 0; k < world.ncastles; k++)
+        if (world.castles[k].color == world.human) {
+            sel_castle = k;
+            *vx = world.castles[k].x * TILE + TILE / 2 - SCREEN_W / 2;
+            *vy = world.castles[k].y * TILE + TILE / 2 - band_px[mode] / 2;
+            return;
+        }
+}
+
+/* What the adventure screen shows, into fs_back(): the map band from the ring, the panel. */
+static void map_snapshot(void)
+{
+    FsSurf *b = fs_back();
+    UBYTE *pl[8];
+    UWORD band = band_px[view_mode], y;
+    int p;
+    for (p = 0; p < 8; p++)
+        pl[p] = b->base + p * b->prow;
+    fs_fill(b, 0, 0, FS_W, FS_H, 0);
+    ring_copy_rect(&ring, floor_div(view_x, 8) * 8, view_y, FS_W / 8, band, pl, (UWORD)(b->prow * 8), FALSE);
+    if (view_mode == M_PANEL || view_mode == M_MINI) {
+        const Panel *pn = view_mode == M_PANEL ? &panel : &mini;
+        /* the display shows panel row y - band at screen row y, from band + 2 on */
+        for (y = (UWORD)(band + 2); y < FS_H && y - band < pn->h; y++)
+            for (p = 0; p < 8; p++)
+                CopyMem(pn->plane[p] + (ULONG)(y - band) * RING_W + UI_PANEL_PLANE_X / 8, pl[p] + (ULONG)y * b->prow * 8, FS_W / 8);
+    }
+}
+
+/* ---------------------------------------------------------------- the menu test (MENUTEST) */
+
+static int mt_hook(void *user, int phase, FsInput *in);
+static const MapListEntry *mt_maps;
+static int mt_nmaps;
+static const SaveListEntry *mt_saves;
+static int mt_nsaves;
+
+/* ---------------------------------------------------------------- the loading screen */
+
+static ULONG t_start;          /* the program's start (E-clock) */
+static BOOL first_menu = TRUE;
+
+static ULONG ms_since_start(void) { return us_since(t_start) / 1000; }
+
+/* "Loading... please wait." in the game's message box over what the full screen shows (black
+ * at the start, the menu before a game), shown at once; it stays up while the caller loads. */
+static void loading_show(void)
+{
+    static DlgSpec s;
+    ULONG t0 = now();
+    if (!fs_is_open()) {
+        if (!fs_open(data_dir, pal, FALSE))
+            return;
+        fs_mark_all(); /* the buffers are not cleared: all of the (black) composite goes out */
+    }
+    memset(&s, 0, sizeof s);
+    s.body = "Loading... please wait.";
+    s.buttons = DLG_NO_BUTTONS;
+    fs_message(&s);
+    Printf("loading screen: %ld ms to show\n", us_since(t0) / 1000);
+}
+
+/* ---- the startup's loading picture */
+
+#define LAUNCH_PORT "HoMM2.loading" /* the launcher's (launch.c) */
+static UBYTE *loading_pic;          /* loading.bin */
+static ULONG loading_len, t_launch; /* t_launch: the launcher's start (E-clock), 0 if none */
+static BOOL fonts_loaded;
+
+/* The message box as dialog.c draws it over black, to data/loading.bin: "H2LD", u16 x, y,
+ * w (a multiple of 8), h, then 8 planes of w / 8 x h bytes. The launcher shows the same file
+ * before this program is even loaded, and the startup shows it before anything else. Needs
+ * load_install_early and text_load. */
+static BOOL write_loading_pic(void)
+{
+    static Dialog d;
+    static DlgSpec sp;
+    char fn[256];
+    UBYTE hdr[12];
+    BPTR fh;
+    BOOL ok;
+    int p;
+    memset(&sp, 0, sizeof sp);
+    sp.body = "Loading... please wait.";
+    sp.buttons = DLG_NO_BUTTONS;
+    if (!dialog_layout(&d, &sp, FS_H))
+        return FALSE;
+    dialog_render(&d);
+    gf_join(fn, sizeof fn, data_dir, "loading.bin");
+    memcpy(hdr, "H2LD", 4);
+    hdr[4] = (UBYTE)(d.x >> 8), hdr[5] = (UBYTE)d.x, hdr[6] = (UBYTE)(d.y >> 8), hdr[7] = (UBYTE)d.y;
+    hdr[8] = (UBYTE)(d.cv.w >> 8), hdr[9] = (UBYTE)d.cv.w, hdr[10] = (UBYTE)(d.cv.h >> 8), hdr[11] = (UBYTE)d.cv.h;
+    ok = (fh = Open(fn, MODE_NEWFILE)) != 0;
+    if (ok) {
+        ok = Write(fh, hdr, 12) == 12;
+        for (p = 0; p < 8 && ok; p++)
+            ok = Write(fh, d.cv.plane[p], (LONG)d.cv.bpr * d.cv.h) == (LONG)d.cv.bpr * d.cv.h;
+        Close(fh);
+    }
+    dialog_free(&d);
+    Printf("loading picture %s: %s\n", (ULONG)fn, (ULONG)(ok ? "written" : "cannot be written"));
+    return ok;
+}
+
+/* The loading picture on the full screen, shown from the display's first frame on (call it
+ * before display_open). */
+static BOOL present_loading_pic(void)
+{
+    const UBYTE *f = loading_pic;
+    UWORD x, y, w, h, row, bpr;
+    FsSurf *c;
+    int p;
+    if (!f || loading_len < 12 || memcmp(f, "H2LD", 4))
+        return FALSE;
+    x = (UWORD)(f[4] << 8 | f[5]), y = (UWORD)(f[6] << 8 | f[7]), w = (UWORD)(f[8] << 8 | f[9]), h = (UWORD)(f[10] << 8 | f[11]);
+    bpr = (UWORD)(w / 8);
+    if ((x & 7) || loading_len < 12 + 8UL * bpr * h || !fs_open(data_dir, pal, FALSE))
+        return FALSE;
+    c = fs_comp();
+    for (row = 0; row < h && y + row < FS_H; row++)
+        for (p = 0; p < 8; p++)
+            CopyMem((APTR)(f + 12 + ((ULONG)p * h + row) * bpr), c->base + (ULONG)(y + row) * FS_LINE + p * FS_PROW + x / 8,
+                    x / 8 + bpr > FS_W / 8 ? FS_W / 8 - x / 8 : bpr);
+    fs_present_rows((WORD)y, (WORD)(y + h > FS_H ? FS_H - y : h));
+    return TRUE;
+}
+
+/* The launcher can close its screen: this program's display shows the same picture now. Its
+ * screen closing makes Intuition load its View again: once the port is gone, the View goes
+ * away again. */
+static void signal_launcher(void)
+{
+    struct MsgPort *mp;
+    int t;
+    Forbid();
+    if ((mp = FindPort((STRPTR)LAUNCH_PORT)))
+        Signal(mp->mp_SigTask, 1UL << mp->mp_SigBit);
+    Permit();
+    if (!mp)
+        return;
+    for (t = 0; t < 100; t++) { /* 2 s at most */
+        display_wait_frame();
+        Forbid();
+        mp = FindPort((STRPTR)LAUNCH_PORT);
+        Permit();
+        if (!mp)
+            break;
+    }
+    display_retake();
+}
+
+static void launch_times(const char *what)
+{
+    if (t_launch)
+        Printf("startup: %s %ld ms after the start (%ld ms after the launcher started)\n", (ULONG)what, ms_since_start(),
+               us_since(t_launch) / 1000);
+    else
+        Printf("startup: %s %ld ms after the start\n", (ULONG)what, ms_since_start());
+}
+
+static void loading_done(void)
+{
+    if (fs_is_open())
+        fs_close(NULL, NULL);
+}
+
+/* STARTTEST: the main menu's picture, then Quit (Esc, Yes). */
+static BOOL start_test;
+
+static int start_hook(void *user, int phase, FsInput *in)
+{
+    static int n, step;
+    WORD x, y;
+    (void)user;
+    if (++n < 25)
+        return 0;
+    n = 0;
+    memset(in, 0, sizeof *in);
+    if (phase == MS_PHASE_MAIN && step == 0) {
+        shot("menu");
+        step = 1;
+        in->kind = FS_IN_KEY, in->code = FS_K_ESC;
+        return 1;
+    }
+    if (phase == MS_PHASE_DIALOG && fs_dialog_button_pos(DLG_BUTTON_YES, &x, &y)) {
+        static int k;
+        in->x = x, in->y = y;
+        in->kind = (UBYTE)(k == 0 ? FS_IN_DOWN : FS_IN_UP);
+        k ^= 1;
+        n = 24;
+        return 1;
+    }
+    return 0;
+}
+
+/* ---------------------------------------------------------------- the front end */
+
+enum { F_QUIT, F_START, F_LOAD };
+
+/* Game::MainMenu and what follows it, up to a game to start (path, *setup) or load (path). */
+static int front_end(WorldSetup *setup, char *path, ULONG size)
+{
+    static char last_map[32]; /* fheroes2 Settings::getCurrentMapInfo: the setup shows it again */
+    static char name[40];
+    MapListEntry *maps;
+    SaveListEntry *saves;
+    int result = -1, n, k;
+    if (!fs_open(data_dir, pal, have_pointer)) {
+        PutStr("scroll: not enough memory for the menus\n");
+        return F_QUIT;
+    }
+    fs_set_pointer(have_pointer); /* the loading screen before had none */
+    if (menu_test)
+        fs_set_hook(mt_hook, NULL);
+    else if (start_test)
+        fs_set_hook(start_hook, NULL);
+    music_play(MUS_MAINMENU);
+    menu_background_main();
+    if (first_menu) {
+        launch_times("main menu ready");
+        first_menu = FALSE;
+    }
+    memory_report("menu");
+    if (front_msg) {
+        fs_copy(fs_comp(), fs_back(), 0, 0, FS_W, FS_H);
+        fs_mark_all();
+        menu_message("Load Game", front_msg, DLG_OK);
+        front_msg = NULL;
+    }
+    while (result < 0) {
+        int r = menu_main();
+        if (r == MM_QUIT)
+            result = F_QUIT;
+        else if (r == MM_NEW_GAME) {
+            if (!menu_game_type(FALSE))
+                continue;
+            if (!(n = gf_scan_maps(maps_dir, have_pol, &maps))) {
+                menu_message("Warning", "No maps available!", DLG_OK);
+                continue;
+            }
+            for (k = 0; k < n && gf_stricmp(maps[k].file, last_map); k++)
+                ;
+            mt_maps = maps, mt_nmaps = n;
+            if (menu_setup(maps, n, &k, setup)) {
+                strcpy(last_map, maps[k].file);
+                gf_join(path, size, maps_dir, maps[k].file);
+                result = F_START;
+            }
+            mt_maps = NULL;
+            gf_free(maps);
+        } else {
+            if (!menu_game_type(TRUE))
+                continue;
+            if (!(n = gf_scan_saves(saves_dir, maps_dir, &saves))) {
+                menu_message("Load Game", "No save files to load.", DLG_OK);
+                continue;
+            }
+            mt_saves = saves, mt_nsaves = n;
+            if (menu_select_file(saves, n, FALSE, name, sizeof name)) {
+                const char *why;
+                strcpy(name + strlen(name), GF_SAVE_EXT);
+                gf_join(path, size, saves_dir, name);
+                if ((why = check_save(path)))
+                    menu_message("Load Game", why, DLG_OK);
+                else
+                    result = F_LOAD;
+            }
+            mt_saves = NULL;
+            gf_free(saves);
+        }
+    }
+    if (result == F_QUIT)
+        fs_close(NULL, NULL);
+    else
+        loading_show(); /* up until the map is shown */
+    return result;
+}
+
+/* ---------------------------------------------------------------- File Options in the game */
+
+static char mt_saved_path[256]; /* the menu test: the last save written */
+
+/* Interface::AdventureMap::EventSaveGame: the save list, then the save. TRUE: saved. */
+static BOOL save_game(void)
+{
+    static SaveListEntry *saves;
+    static char name[40], path[256];
+    static MapInfo mi;
+    int n;
+    BOOL ok;
+    if (mapinfo_read(world.map.info, sizeof world.map.info, &mi) != 0)
+        strcpy(mi.name, "newgame");
+    gf_default_save_name(name, 32, mi.name, world.day);
+    n = gf_scan_saves(saves_dir, maps_dir, &saves);
+    mt_saves = saves, mt_nsaves = n;
+    ok = menu_select_file(saves, n, TRUE, name, sizeof name);
+    mt_saves = NULL;
+    gf_free(saves);
+    if (ok) {
+        ULONG mlen;
+        UBYTE *mp2;
+        SaveMapFile mf;
+        int e = SAVE_ERR_MAP;
+        strcat(name, GF_SAVE_EXT);
+        gf_make_dir(saves_dir);
+        gf_join(path, sizeof path, saves_dir, name);
+        if ((mp2 = gf_read(map_path, &mlen))) {
+            mf.name = FilePart(map_path);
+            mf.mp2 = mp2;
+            mf.len = mlen;
+            mf.expansion = map_expansion;
+            e = gf_write_save(path, &world, fog.bits ? &fog : NULL, &mf);
+            FreeVec(mp2);
+        }
+        Printf("save %s: %ld\n", (ULONG)path, (LONG)e);
+        strcpy(mt_saved_path, path);
+        menu_message(NULL, e == SAVE_OK ? "Game saved successfully." : "There was an issue during saving.", DLG_OK);
+        return e == SAVE_OK;
+    }
+    return FALSE;
+}
+
+/* Dialog::FileOptions over the adventure map; what it chose waits in pending. */
+static void file_menu(void)
+{
+    static SaveListEntry *saves;
+    static char name[40];
+    BOOL stopped = FALSE;
+    int n;
+    if (!fs_chip_ok()) {
+        music_stop(); /* its module may be what is in the way */
+        stopped = TRUE;
+    }
+    if (!fs_open(data_dir, pal, have_pointer)) {
+        if (stopped)
+            focus_music();
+        if (menu_test) { /* a script cannot get past this: end the test */
+            Printf("menu test: FAILED: no memory for the file options (chip %ld KB free, largest %ld KB)\n", AvailMem(MEMF_CHIP) / 1024, AvailMem(MEMF_CHIP | MEMF_LARGEST) / 1024);
+            pending = G_QUIT;
+            return;
+        }
+        message("File Options", "There is not enough memory for the file options.");
+        return;
+    }
+    if (menu_test)
+        fs_set_hook(mt_hook, NULL);
+    map_snapshot();
+    for (;;) {
+        int r = menu_file_options();
+        if (r == FO_CANCEL)
+            break;
+        if (r == FO_QUIT) { /* Game::processExitEvent */
+            if (menu_message(NULL, "Are you sure you want to quit?", DLG_YES_NO) == DLG_BUTTON_YES) {
+                pending = G_QUIT;
+                break;
+            }
+        } else if (r == FO_NEW_GAME) { /* AdventureMap::EventNewGame */
+            if (menu_message(NULL, "Are you sure you want to restart? (Your current game will be lost.)", DLG_YES_NO) ==
+                DLG_BUTTON_YES) {
+                pending = G_NEW_GAME;
+                break;
+            }
+        } else if (r == FO_LOAD_GAME) { /* AdventureMap::EventLoadGame */
+            if (!(n = gf_scan_saves(saves_dir, maps_dir, &saves))) {
+                menu_message("Load Game", "No save files to load.", DLG_OK);
+                continue;
+            }
+            mt_saves = saves, mt_nsaves = n;
+            if (menu_message(NULL, "Are you sure you want to load a new game? (Your current game will be lost.)", DLG_YES_NO) ==
+                    DLG_BUTTON_YES &&
+                menu_select_file(saves, n, FALSE, name, sizeof name)) {
+                const char *why;
+                strcat(name, GF_SAVE_EXT);
+                gf_join(pending_save, sizeof pending_save, saves_dir, name);
+                if ((why = check_save(pending_save)))
+                    menu_message("Load Game", why, DLG_OK);
+                else
+                    pending = G_LOAD;
+            }
+            mt_saves = NULL;
+            gf_free(saves);
+            if (pending == G_LOAD)
+                break;
+        } else if (r == FO_SAVE_GAME && save_game())
+            break;
+    }
+    if (pending == G_NEW_GAME)
+        return; /* the front end takes the screen over as it is */
+    if (pending == G_LOAD) {
+        loading_show(); /* up until the loaded map is shown */
+        return;
+    }
+    fs_close(battle_restore, NULL);
+    if (stopped)
+        focus_music();
+    panelinfo_invalidate();
+    update_panel();
+}
+
+/* ---------------------------------------------------------------- the adventure screen */
+
+static void mt_adventure(LONG *vx, LONG *vy, int mode);
+
+/* The adventure map, played until File Options (or Esc) ends it: G_QUIT, G_NEW_GAME, G_LOAD. */
+static int adventure(LONG *pvx, LONG *pvy, int *pmode)
+{
+    struct Window *w = display_window();
+    LONG vx = *pvx, vy = *pvy;
+    int mode = *pmode;
+    BYTE kx = 0, ky = 0, mx = 0, my = 0;
+    pending = G_PLAY;
+    while (pending == G_PLAY) {
+        struct IntuiMessage *m;
+        while ((m = (struct IntuiMessage *)GetMsg(w->UserPort))) {
+            ULONG cls = m->Class;
+            UWORD code = m->Code;
+            WORD px = m->MouseX, py = m->MouseY;
+            ReplyMsg((struct Message *)m);
+            if (cls == IDCMP_MOUSEMOVE || cls == IDCMP_MOUSEBUTTONS) {
+                if (have_pointer)
+                    pointer_move(px, py);
+                /* Edge scrolling, as in the original. */
+                mx = (BYTE)(px <= 2 ? -1 : px >= SCREEN_W - 3 ? 1 : 0);
+                my = (BYTE)(py <= 2 ? -1 : py >= 477 ? 1 : 0);
+                if (cls == IDCMP_MOUSEBUTTONS && code == SELECTDOWN) {
+                    if (on_toggle(mode, px, py))
+                        mode = toggled(mode);
+                    else if (py < band_px[mode])
+                        map_click(floor_div(vx + px, TILE), floor_div(vy + py, TILE));
+                    else if (mode == M_PANEL)
+                        panel_click(mode, px, (WORD)(py - UI_PANEL_Y));
+                    else if (mode == M_MINI)
+                        panel_click(mode, px, (WORD)(py - UI_MINI_Y));
+                }
+            } else if (cls == IDCMP_RAWKEY) {
+                BOOL up = (code & IECODE_UP_PREFIX) != 0;
+                switch (code & 0x7F) {
+                case 0x45: /* Esc: Game::processExitEvent */
+                    if (!up) {
+                        static DlgSpec q;
+                        memset(&q, 0, sizeof q);
+                        q.body = "Are you sure you want to quit?";
+                        q.buttons = DLG_YES_NO;
+                        if (run_dialog(&q) == DLG_BUTTON_YES)
+                            pending = G_QUIT;
+                    }
+                    break;
+                case 0x12: /* E: end the turn */
+                    if (!up)
+                        end_turn();
+                    break;
+                case 0x4C: ky = up ? 0 : -1; break;
+                case 0x4D: ky = up ? 0 : 1; break;
+                case 0x4F: kx = up ? 0 : -1; break;
+                case 0x4E: kx = up ? 0 : 1; break;
+                case 0x40:
+                    if (!up)
+                        mode = sprite_layout ? (mode == M_SPRITE ? M_FULL : M_SPRITE) : (mode == M_PANEL ? M_MINI : M_PANEL);
+                    break;
+                case 0x23:
+                    if (!up)
+                        mode = mode == M_FULL ? state_mode(S_ON) : M_FULL;
+                    break;
+                }
+            }
+        }
+        if (pending != G_PLAY)
+            break; /* the file menu's screen stays: no map frame in between */
+        vx += (kx ? kx : mx) * 8;
+        vy += (ky ? ky : my) * 8;
+        follow_hero(&vx, &vy, mode);
+        if (want_vx >= 0) {
+            vx = want_vx, vy = want_vy;
+            want_vx = -1;
+        }
+        clamp(&vx, &vy, mode);
+        frame(vx, vy, mode);
+        if (menu_test && pending == G_PLAY)
+            mt_adventure(&vx, &vy, mode);
+    }
+    *pvx = vx, *pvy = vy, *pmode = mode;
+    return pending;
+}
+
+/* ---------------------------------------------------------------- the menu test's script */
+
+/* The steps: the front end to a game on BROKENA (difficulty Hard, the last human colour, its
+ * class Knight where it is random), a turn, a save; New Game from File Options to another map; Load of the save, checked against
+ * the bytes saved, three times over (memory before and after each); Quit. */
+enum {
+    MT_MAIN, MT_TYPE, MT_SETUP_SELECT, MT_LIST, MT_SETUP, MT_GAME1, MT_WALKING, MT_TURN, MT_FO_SAVE, MT_SAVE, MT_SAVED,
+    MT_FO_NEW, MT_MAIN2, MT_TYPE2, MT_SETUP2_SELECT, MT_LIST2, MT_SETUP2, MT_GAME2, MT_FO_LOAD, MT_LOAD, MT_LOADED,
+    MT_FO_QUIT, MT_DONE
+};
+
+#define MT_LOADS 3
+
+static struct {
+    int step, wait, frames;
+    FsInput ev[4];
+    int nev, iev;
+    int loads, list_moves, human;
+    BOOL shot_taken;
+    UBYTE *saved;
+    ULONG saved_len;
+    char save_stem[40];
+    ULONG chip[MT_LOADS + 1], fast[MT_LOADS + 1];
+} mt;
+
+static void mt_click(WORD x, WORD y)
+{
+    mt.ev[0].kind = FS_IN_MOVE, mt.ev[0].x = x, mt.ev[0].y = y;
+    mt.ev[1].kind = FS_IN_DOWN, mt.ev[1].x = x, mt.ev[1].y = y;
+    mt.ev[2].kind = FS_IN_UP, mt.ev[2].x = x, mt.ev[2].y = y;
+    mt.nev = 3;
+    mt.iev = 0;
+}
+
+static void mt_click_at(int what, int arg)
+{
+    WORD x, y;
+    if (menu_pos(what, arg, &x, &y))
+        mt_click(x, y);
+    else
+        Printf("menu test: no position for %ld/%ld\n", (LONG)what, (LONG)arg);
+}
+
+static void mt_key(UWORD code)
+{
+    memset(&mt.ev[0], 0, sizeof mt.ev[0]);
+    mt.ev[0].kind = FS_IN_KEY, mt.ev[0].code = code;
+    mt.nev = 1;
+    mt.iev = 0;
+}
+
+static void mt_shot(const char *label)
+{
+    display_wait_frame();
+    shot(label);
+}
+
+static void mt_next(int step, int wait)
+{
+    mt.step = step;
+    mt.wait = wait;
+    mt.shot_taken = FALSE;
+}
+
+/* The list's current entry is the map file wanted: else a key towards it. */
+static BOOL mt_list_to(const char *file)
+{
+    int k, cur = menu_current();
+    for (k = 0; k < mt_nmaps && gf_stricmp(mt_maps[k].file, file); k++)
+        ;
+    if (k >= mt_nmaps || cur == k)
+        return TRUE;
+    mt_key(cur < k ? FS_K_DOWN : FS_K_UP);
+    return FALSE;
+}
+
+static int mt_hook(void *user, int phase, FsInput *in)
+{
+    (void)user;
+    if (mt.iev < mt.nev) {
+        *in = mt.ev[mt.iev++];
+        return 1;
+    }
+    if (++mt.frames > 20000) { /* stuck: leave */
+        memset(in, 0, sizeof *in);
+        in->kind = FS_IN_KEY, in->code = FS_K_ESC;
+        return 1;
+    }
+    if (mt.wait > 0) {
+        mt.wait--;
+        return 0;
+    }
+    if (phase == MS_PHASE_DIALOG) { /* every question: Yes / OK */
+        if (!mt.shot_taken && mt.step == MT_SAVED)
+            mt_shot("saved");
+        mt.shot_taken = TRUE;
+        if (fs_dialog_button_pos(DLG_BUTTON_YES, &in->x, &in->y))
+            mt_click(in->x, in->y);
+        mt.wait = 10;
+        return 0;
+    }
+    switch (mt.step) {
+    case MT_MAIN:
+    case MT_MAIN2:
+        if (phase != MS_PHASE_MAIN)
+            break;
+        if (mt.step == MT_MAIN)
+            mt_shot("main");
+        mt_click_at(MP_MAIN_BUTTON, MM_NEW_GAME);
+        mt_next(mt.step == MT_MAIN ? MT_TYPE : MT_TYPE2, 10);
+        break;
+    case MT_TYPE:
+    case MT_TYPE2:
+        if (phase != MS_PHASE_GAME_TYPE)
+            break;
+        if (mt.step == MT_TYPE)
+            mt_shot("newgame");
+        mt_click_at(MP_TYPE_BUTTON, 0);
+        mt_next(mt.step == MT_TYPE ? MT_SETUP_SELECT : MT_SETUP2_SELECT, 10);
+        break;
+    case MT_SETUP_SELECT:
+    case MT_SETUP2_SELECT:
+        if (phase != MS_PHASE_SETUP)
+            break;
+        mt_click_at(MP_SETUP_SELECT, 0);
+        mt_next(mt.step == MT_SETUP_SELECT ? MT_LIST : MT_LIST2, 10);
+        mt.list_moves = 0;
+        break;
+    case MT_LIST:
+        if (phase != MS_PHASE_SCENARIOS)
+            break;
+        if (!mt.shot_taken)
+            mt_shot("scenarios"), mt.shot_taken = TRUE;
+        if (mt_list_to("BROKENA.MP2")) {
+            mt_shot("scenario");
+            mt_click_at(MP_LIST_OK, 0);
+            mt_next(MT_SETUP, 10);
+        } else
+            mt.wait = 2;
+        break;
+    case MT_LIST2: /* another map: a few rows further down */
+        if (phase != MS_PHASE_SCENARIOS)
+            break;
+        if (mt.list_moves < 5) {
+            mt_key(FS_K_DOWN);
+            mt.list_moves++;
+            mt.wait = 2;
+        } else {
+            mt_click_at(MP_LIST_OK, 0);
+            mt_next(MT_SETUP2, 10);
+        }
+        break;
+    case MT_SETUP:
+    case MT_SETUP2:
+        if (phase != MS_PHASE_SETUP)
+            break;
+        if (mt.step == MT_SETUP && mt.list_moves == 0) {
+            mt_click_at(MP_SETUP_DIFFICULTY, DIFF_HARD);
+            mt.list_moves = 1;
+            mt.wait = 8;
+            break;
+        }
+        if (mt.step == MT_SETUP && mt.list_moves == 1 && mt_maps) {
+            /* the last colour a human may play */
+            const MapInfo *mi = &mt_maps[menu_current()].mi;
+            int c, last = -1;
+            for (c = 0; c < 6; c++)
+                if (mi->humans & (1u << c))
+                    last = c;
+            Printf("menu test: map %s, human colour %ld\n", (ULONG)mi->name, (LONG)last);
+            if (last >= 0)
+                mt_click_at(MP_SETUP_OPPONENT, last);
+            mt.human = last;
+            mt.list_moves = 2;
+            mt.wait = 8;
+            break;
+        }
+        if (mt.step == MT_SETUP && mt.list_moves == 2 && mt_maps) {
+            /* its class, where the map leaves it random: one click, Random -> Knight */
+            if (mt.human >= 0 && mapinfo_race_choosable(&mt_maps[menu_current()].mi, (unsigned)mt.human))
+                mt_click_at(MP_SETUP_CLASS, mt.human);
+            mt.list_moves = 3;
+            mt.wait = 8;
+            break;
+        }
+        mt_shot(mt.step == MT_SETUP ? "setup" : "setup2");
+        mt_click_at(MP_SETUP_OK, 0);
+        mt_next(mt.step == MT_SETUP ? MT_GAME1 : MT_GAME2, 10);
+        break;
+    case MT_FO_SAVE:
+        if (phase != MS_PHASE_FILE_OPTIONS)
+            break;
+        mt_shot("fileopt");
+        mt_click_at(MP_FO_BUTTON, FO_SAVE_GAME);
+        mt_next(MT_SAVE, 10);
+        break;
+    case MT_SAVE:
+        if (phase != MS_PHASE_FILES)
+            break;
+        if (!mt.shot_taken) {
+            /* the default name stays: one character off and typed again */
+            const char *nm = menu_file_name();
+            char last = nm[0] ? nm[strlen(nm) - 1] : '0';
+            mt_shot("save");
+            mt.ev[0].kind = FS_IN_KEY, mt.ev[0].code = FS_K_BACKSPACE, mt.ev[0].qual = 0;
+            mt.ev[1].kind = FS_IN_KEY, mt.ev[1].code = (UWORD)(last == '0' ? 0x0A : last - '0'), mt.ev[1].qual = 0;
+            mt.nev = 2, mt.iev = 0;
+            mt.shot_taken = TRUE;
+            mt.wait = 6;
+            break;
+        }
+        strcpy(mt.save_stem, menu_file_name());
+        Printf("menu test: saving as \"%s\"\n", (ULONG)mt.save_stem);
+        mt_click_at(MP_FILE_OK, 0);
+        mt_next(MT_SAVED, 10);
+        break;
+    case MT_FO_NEW:
+        if (phase != MS_PHASE_FILE_OPTIONS)
+            break;
+        mt_click_at(MP_FO_BUTTON, FO_NEW_GAME);
+        mt_next(MT_MAIN2, 10);
+        break;
+    case MT_FO_LOAD:
+        if (phase != MS_PHASE_FILE_OPTIONS)
+            break;
+        mt_click_at(MP_FO_BUTTON, FO_LOAD_GAME);
+        mt_next(MT_LOAD, 10);
+        break;
+    case MT_LOAD:
+        if (phase != MS_PHASE_FILES)
+            break;
+        if (!mt.shot_taken && mt.loads == 0)
+            mt_shot("load");
+        mt.shot_taken = TRUE;
+        {
+            int k, cur = menu_current();
+            for (k = 0; k < mt_nsaves && gf_stricmp(mt_saves[k].stem, mt.save_stem); k++)
+                ;
+            if (k < mt_nsaves && cur != k) {
+                mt_key(cur < k ? FS_K_DOWN : FS_K_UP);
+                mt.wait = 2;
+                break;
+            }
+        }
+        mt_click_at(MP_FILE_OK, 0);
+        mt_next(MT_LOADED, 10);
+        break;
+    case MT_FO_QUIT:
+        if (phase != MS_PHASE_FILE_OPTIONS)
+            break;
+        mt_click_at(MP_FO_BUTTON, FO_QUIT);
+        mt_next(MT_DONE, 10);
+        break;
+    default:
+        if (phase == MS_PHASE_FILE_OPTIONS) {
+            Printf("menu test: unexpected file options at step %ld\n", (LONG)mt.step);
+            mt_click_at(MP_FO_BUTTON, FO_CANCEL);
+        }
+        break;
+    }
+    return 0;
+}
+
+/* The save the game would write now equals the bytes saved before it was loaded. */
+static void mt_verify(void)
+{
+    static SaveMapFile mf;
+    uint8_t *now_bytes = NULL;
+    uint32_t n = 0;
+    ULONG mlen;
+    UBYTE *mp2 = gf_read(map_path, &mlen);
+    int e = SAVE_ERR_MAP;
+    if (mp2) {
+        mf.name = FilePart(map_path);
+        mf.mp2 = mp2;
+        mf.len = mlen;
+        mf.expansion = map_expansion;
+        e = save_write_mem(&world, fog.bits ? &fog : NULL, &mf, &now_bytes, &n);
+        FreeVec(mp2);
+    }
+    Printf("menu test: load %ld: %s (save %ld bytes, after loading %ld bytes, %ld)\n", (LONG)mt.loads,
+           (ULONG)(e == SAVE_OK && n == mt.saved_len && !memcmp(now_bytes, mt.saved, n) ? "the loaded game equals the saved one"
+                                                                                     : "MISMATCH"),
+           mt.saved_len, (LONG)n, (LONG)e);
+    free(now_bytes);
+}
+
+/* A route for the selected hero to the dearest free tile it reaches today (HEROTEST's way). */
+static BOOL mt_walk(void)
+{
+    Hero *h;
+    LONG x, y, best = -1;
+    ULONG best_cost = 0;
+    if (sel < 0)
+        return FALSE;
+    h = &world.heroes[sel];
+    path_update(&pf, &world, h);
+    for (y = h->y - 6; y <= h->y + 6; y++)
+        for (x = h->x - 6; x <= h->x + 6; x++) {
+            LONG t = y * map_w + x;
+            ULONG c;
+            if (x < 0 || y < 0 || x >= map_w || y >= map_h || world.hero_at[t] || obj_need_stay_front(world.types[t]) ||
+                obj_is_pickup(world.types[t]) || (fog.bits && fog_is(&fog, (int)t, world.human)))
+                continue;
+            c = path_cost(&pf, (int32_t)t);
+            if (c && c <= h->move_points && c > best_cost && pf.nodes[t].from >= 0)
+                best = t, best_cost = c;
+        }
+    if (best < 0)
+        return FALSE;
+    Printf("menu test: hero %s walks from (%ld,%ld) to (%ld,%ld), cost %ld of %ld\n", (ULONG)h->name, (LONG)h->x, (LONG)h->y,
+           best % map_w, best / map_w, best_cost, h->move_points);
+    map_click(best % map_w, best / map_w);
+    map_click(best % map_w, best / map_w);
+    return h->moving;
+}
+
+static void mt_adventure(LONG *vx, LONG *vy, int mode)
+{
+    (void)vx, (void)vy, (void)mode;
+    if (mt.wait > 0) {
+        mt.wait--;
+        return;
+    }
+    switch (mt.step) {
+    case MT_GAME1:
+        shot("game");
+        memory_report("game 1");
+        Printf("menu test: game 1: human colour %ld, race %s, difficulty %s\n", (LONG)world.human,
+               (ULONG)race_name(world.human < 6 ? world.race[world.human] : R_NONE), (ULONG)difficulty_name(world.difficulty));
+        auto_dialogs = TRUE; /* visits and battles answer themselves */
+        mt_next(mt_walk() ? MT_WALKING : MT_TURN, 4);
+        break;
+    case MT_WALKING:
+        if (sel >= 0 && world.heroes[sel].moving)
+            break;
+        shot("walked");
+        mt_next(MT_TURN, 2);
+        break;
+    case MT_TURN:
+        end_turn();
+        Printf("menu test: turn ended, day %ld\n", (LONG)world.day);
+        mt_next(MT_FO_SAVE, 25);
+        break;
+    case MT_FO_SAVE:
+        shot("turn");
+        file_menu(); /* the hook: Save, the name, OK */
+        if (mt.step == MT_SAVED) {
+            FreeVec(mt.saved);
+    FreeVec(loading_pic);
+            mt.saved = gf_read(mt_saved_path, &mt.saved_len);
+            Printf("menu test: saved %s, %ld bytes\n", (ULONG)mt_saved_path, mt.saved_len);
+        }
+        mt_next(MT_FO_NEW, 10);
+        break;
+    case MT_FO_NEW:
+        file_menu(); /* New Game, Yes: back to the front end */
+        break;
+    case MT_GAME2:
+        shot("game2");
+        memory_report("game 2");
+        auto_dialogs = TRUE;
+        mt_next(MT_FO_LOAD, 10);
+        break;
+    case MT_FO_LOAD:
+        file_menu(); /* Load, Yes, the save, OK */
+        break;
+    case MT_LOADED:
+        if (mt.loads < MT_LOADS) {
+            mt.chip[mt.loads] = AvailMem(MEMF_CHIP), mt.fast[mt.loads] = AvailMem(MEMF_FAST);
+            if (++mt.loads == 1)
+                shot("loaded");
+            memory_report(mt.loads == 1 ? "loaded 1" : mt.loads == 2 ? "loaded 2" : "loaded 3");
+            mt_verify();
+            auto_dialogs = TRUE;
+            mt_next(mt.loads < MT_LOADS ? MT_FO_LOAD : MT_FO_QUIT, 10);
+        }
+        break;
+    case MT_FO_QUIT:
+        if (mt.loads >= 2)
+            Printf("menu test: between loads 1 and %ld: chip %ld bytes, fast %ld bytes\n", (LONG)mt.loads,
+                   (LONG)(mt.chip[mt.loads - 1] - mt.chip[0]), (LONG)(mt.fast[mt.loads - 1] - mt.fast[0]));
+        file_menu(); /* Quit, Yes */
+        break;
+    default:
+        break;
+    }
+}
+
+/* ---------------------------------------------------------------- main */
+
 int main(void)
 {
-    static const char tmpl[] = "DIR/A,X/N,Y/N,MODE/K,BENCH/S,WAIT/N,TRACE/K,BLITSTRIPS/S,SPRITES/S,STILL/S,ANIMTEST/S,MAP/K/A,LABEL/K,HEROTEST/S,FIGHTTEST/S,CASTLETEST/S";
-    LONG args[16] = { 0 };
+    static const char tmpl[] = "DIR,X/N,Y/N,MODE/K,BENCH/S,WAIT/N,TRACE/K,BLITSTRIPS/S,SPRITES/S,STILL/S,ANIMTEST/S,MAP/K,LABEL/K,"
+                               "HEROTEST/S,FIGHTTEST/S,CASTLETEST/S,MENUTEST/S,MAPS/K,SAVES/K,STARTTEST/S,LOADINGPIC/S";
+    LONG args[21] = { 0 };
     struct RDArgs *rda = ReadArgs(tmpl, args, NULL);
     LONG vx = 0, vy = 0;
-    int mode = M_PANEL, rc = RETURN_FAIL, b, f;
+    ULONG chip0 = AvailMem(MEMF_CHIP), fast0 = AvailMem(MEMF_FAST);
+    int mode = M_PANEL, rc = RETURN_FAIL, b, f, next, games = 0;
+    static WorldSetup setup;
+    static char path[256];
 
     if (!rda) {
         PrintFault(IoErr(), "scroll");
@@ -2035,6 +3138,8 @@ int main(void)
     blit_strips = args[7] != 0;
     sprite_layout = args[8] != 0;
     still = args[9] != 0;
+    menu_test = args[16] != 0;
+    start_test = args[19] != 0;
     if (args[1])
         vx = *(LONG *)args[1] * TILE;
     if (args[2])
@@ -2045,39 +3150,72 @@ int main(void)
     }
     if (sprite_layout && mode != M_FULL)
         mode = M_SPRITE;
-    data_dir = (const char *)args[0];
-    if (!timer_open() || !load_install((const char *)args[0]))
+    data_dir = args[0] ? (const char *)args[0] : "PROGDIR:data";
+    maps_dir = args[17] ? (const char *)args[17] : "PROGDIR:maps";
+    saves_dir = args[18] ? (const char *)args[18] : "PROGDIR:saves";
+    if (!timer_open())
+        goto out;
+    t_start = now();
+    {
+        char v[16];
+        if (GetVar((STRPTR)"HOMM2T0", (STRPTR)v, sizeof v, GVF_GLOBAL_ONLY) > 0) /* set by the launcher */
+            StrToLong((STRPTR)v, (LONG *)&t_launch);
+    }
+    launch_times("main()");
+    /* The loading picture first (pal.bin, pointer.bin, loading.bin: a few KB), on the screen
+     * from the display's first frame on; the big loads behind it. */
+    if (!load_install_early(data_dir))
+        goto out;
+    if (args[20]) { /* LOADINGPIC: the installer's step */
+        rc = text_load(data_dir) && write_loading_pic() ? RETURN_OK : RETURN_ERROR;
+        goto out;
+    }
+    have_pointer = !sprite_layout && pointer_load(data_dir, pal);
+    if (!(loading_pic = load_data(data_dir, "loading.bin", &loading_len, MEMF_ANY))) {
+        /* the first start: made now, for the next one and the launcher */
+        if (!(fonts_loaded = text_load(data_dir)))
+            goto out;
+        if (write_loading_pic())
+            loading_pic = load_data(data_dir, "loading.bin", &loading_len, MEMF_ANY);
+    }
+    launch_times("loading picture read");
+    present_loading_pic();
+    launch_times("loading picture composed");
+    if (!display_open()) {
+        PutStr("scroll: cannot take over the display\n");
+        goto out;
+    }
+    trace("display");
+    display_palette(pal);
+    launch_times("display open");
+    display_wait_frame();
+    signal_launcher();
+    launch_times("loading screen up");
+    if (start_test)
+        shot("loading"); /* to compare with the launcher's */
+    if (!fonts_loaded && !text_load(data_dir))
+        goto out;
+    if (!fs_is_open())
+        loading_show(); /* no loading.bin: the message box itself */
+    if (!load_install(data_dir))
         goto out;
     audio_open(data_dir); /* no sound if it fails */
     {
         ULONG len;
-        UBYTE *data = load_data("", (const char *)args[11], &len, MEMF_ANY);
-        const char *mp = (const char *)args[11];
-        int ext = strlen(mp) > 2 && (mp[strlen(mp) - 2] | 0x20) == 'x'; /* .MX2: Price of Loyalty */
-        int ok = data && world_load(&world, data, len, ext, 0x2F6B1D3u ^ (ULONG)now()) == 0;
-        FreeVec(data);
-        if (!ok) {
-            PutStr("scroll: cannot read the map\n");
-            goto out;
-        }
-        if (!load_scene(&world.map))
-            goto out;
-        Printf("%ld heroes on the map\n", (LONG)world.nheroes);
+        UBYTE *mb = load_data(data_dir, "menu.bin", &len, MEMF_ANY);
+        have_pol = mb && len >= 7 && !memcmp(mb, "H2MN", 4) && (mb[6] & 1);
+        if (!mb && !args[11])
+            PutStr("scroll: menu.bin missing (run the converter's menu step)\n");
+        FreeVec(mb);
     }
     trace("assets");
-    if (!load_panel((const char *)args[0], "panel.bin", &panel) || !load_panel((const char *)args[0], "mini.bin", &mini))
+    if (!load_panel(data_dir, "panel.bin", &panel) || !load_panel(data_dir, "mini.bin", &mini))
         goto out;
-    draw_radar(&panel);
-    if (!panellist_init(panel.plane, RING_W, panel.h) || !fogdraw_load((const char *)args[0]) || !text_load((const char *)args[0]) || !panelinfo_init(panel.plane, RING_W, mini.plane, RING_W))
+    if (!panellist_init(panel.plane, RING_W, panel.h) || !fogdraw_load(data_dir) || !panelinfo_init(panel.plane, RING_W, mini.plane, RING_W))
         goto out;
 
-    if (sprite_layout && !sprpanel_load((const char *)args[0]))
+    if (sprite_layout && !sprpanel_load(data_dir))
         goto out;
-    have_pointer = !sprite_layout && pointer_load((const char *)args[0], pal);
-    if (!comp_init() || !heroes_init()) {
-        PutStr("scroll: not enough fast memory for the map composites\n");
-        goto out;
-    }
     /* The chip pools only feed the blitter strips; the composites need none, and the battle
      * screen needs the chip RAM. */
     if ((blit_strips && !pools_init(512 * 1024, 192 * 1024)) || !ring_alloc(&ring)) {
@@ -2091,156 +3229,147 @@ int main(void)
     if (!(null_sprite_mem = AllocVec(64, MEMF_CHIP | MEMF_CLEAR)))
         goto out;
     null_sprite = (UWORD *)(((ULONG)null_sprite_mem + 7) & ~7UL); /* 64-bit sprite fetch: 8-byte aligned */
-    Printf("map %ldx%ld; chip free %ld KB after allocation\n", (LONG)map_w, (LONG)map_h, AvailMem(MEMF_CHIP) / 1024);
-    clamp(&vx, &vy, mode);
     trace("memory");
-
-    {
-        ULONG t0 = now();
-        blit_begin(FALSE);
-        fill(vx, vy);
-        blit_end();
-        Printf("initial fill of the %ldx%ld ring (%s): %ld ms, %ld blits, %ld tiles composed\n", (LONG)RING_PX,
-               (LONG)RING_ROWS, (ULONG)(blit_strips ? "blitter" : "cpu composites"), us_since(t0) / 1000, ring.blits,
-               comp_composed());
-    }
-    if (!display_open()) {
-        PutStr("scroll: cannot take over the display\n");
-        goto out;
-    }
-    trace("display");
-    display_palette(pal);
     color0_hi = (UWORD)(((pal[0] & 0xF0) << 4) | (pal[1] & 0xF0) | (pal[2] >> 4));
     color0_lo = (UWORD)(((pal[0] & 0x0F) << 8) | ((pal[1] & 0x0F) << 4) | (pal[2] & 0x0F));
     CopyMem(pal, cycle_rgb, sizeof cycle_rgb);
     cycle_colours(0);
-    show(vx, vy, mode);
-    display_wait_frame();
-    memset(&stats, 0, sizeof stats);
+    memory_report("start");
+    launch_times("banks loaded");
 
-    if (args[15])
-        castle_test(vx, vy, mode);
-    else if (args[13] || args[14]) {
-        fight_test = args[14] != 0;
-        hero_test(vx, vy, mode);
-    } else if (args[4] || args[10]) {
-        const Segment *s, *s0 = args[10] ? anim_script : script;
-        const Segment *s1 = args[10] ? anim_script + sizeof anim_script / sizeof *anim_script
-                                     : script + sizeof script / sizeof *script;
-        for (s = s0; s < s1; s++) {
-            if (s->state == S_CLICK) {
-                /* Click the switch button as the user would: move the pointer there first. */
-                WORD bx = UI_TOGGLE_X + 5, by = (WORD)((mode == M_MINI ? UI_MINI_Y + UI_TOGGLE_MINI_Y
-                                                                         : UI_PANEL_Y + UI_TOGGLE_PANEL_Y) + 5);
-                if (sprite_layout)
-                    mode = state_mode(S_ALT);
-                else {
-                    if (have_pointer)
-                        pointer_move(bx, by);
-                    if (on_toggle(mode, bx, by))
-                        mode = toggled(mode);
-                }
-            } else if (s->state != S_KEEP)
-                mode = state_mode(s->state);
-            if (s->shot) {
-                char label[32];
-                strcpy(label, args[12] ? (const char *)args[12] : "");
-                strcat(label, sprite_layout ? "spr-" : "");
-                strcat(label, s->shot);
-                clamp(&vx, &vy, mode);
-                frame(vx, vy, mode);
-                display_wait_frame();
-                shot(label);
-                trace(label);
-            }
-            for (f = 0; f < s->frames; f++) {
-                vx += s->dx;
-                vy += s->dy;
-                clamp(&vx, &vy, mode);
-                frame(vx, vy, mode);
-            }
+    /* Without MAP: the front end (fheroes2 Game::runMainGameLoop). */
+    next = args[11] ? G_PLAY_MAP : G_NEW_GAME;
+    while (next != G_QUIT) {
+        BOOL fresh = TRUE, ok = FALSE, from_args = next == G_PLAY_MAP;
+        ULONG t_load;
+        if (next == G_NEW_GAME) {
+            int fe = front_end(&setup, path, sizeof path);
+            if (fe == F_QUIT)
+                break;
+            if (fe == F_LOAD) {
+                strcpy(pending_save, path);
+                next = G_LOAD;
+            } else
+                ok = start_world(path, &setup);
         }
-        Printf("scripted pan: %ld frames, %ld late; strips %ld, blits %ld\n", stats.frames, stats.late, stats.strips,
-               stats.blits);
-        Printf("  drawing per frame: avg %ld.%ld ms, worst %ld.%ld ms; per strip %ld.%ld ms\n",
-               stats.us / stats.frames / 1000, (stats.us / stats.frames / 100) % 10, stats.worst_us / 1000,
-               (stats.worst_us / 100) % 10, stats.strips ? stats.us / stats.strips / 1000 : 0,
-               stats.strips ? (stats.us / stats.strips / 100) % 10 : 0);
-        Printf("  sprite cache: %ld misses, %ld flushes; tiles composed %ld\n", sprite_pool.misses, sprite_pool.flushes,
-               comp_composed());
-        Printf("  animation: %ld ticks, %ld tiles, avg %ld.%ld ms, worst %ld.%ld ms per tick\n", stats.ticks,
-               stats.anim_tiles, stats.ticks ? stats.anim_us / stats.ticks / 1000 : 0,
-               stats.ticks ? (stats.anim_us / stats.ticks / 100) % 10 : 0, stats.anim_worst_us / 1000,
-               (stats.anim_worst_us / 100) % 10);
-        Printf("  frames %ld, of which arrived long %ld\n", display_frames(), display_long_frames_seen());
-        for (f = 0; f < (args[5] ? *(LONG *)args[5] : 0) * 50; f++)
-            display_wait_frame();
-    } else {
-        struct Window *w = display_window();
-        BOOL done = FALSE;
-        BYTE kx = 0, ky = 0, mx = 0, my = 0;
-        while (!done) {
-            struct IntuiMessage *m;
-            while ((m = (struct IntuiMessage *)GetMsg(w->UserPort))) {
-                ULONG cls = m->Class;
-                UWORD code = m->Code;
-                WORD px = m->MouseX, py = m->MouseY;
-                ReplyMsg((struct Message *)m);
-                if (cls == IDCMP_MOUSEMOVE || cls == IDCMP_MOUSEBUTTONS) {
-                    if (have_pointer)
-                        pointer_move(px, py);
-                    /* Edge scrolling, as in the original. */
-                    mx = (BYTE)(px <= 2 ? -1 : px >= SCREEN_W - 3 ? 1 : 0);
-                    my = (BYTE)(py <= 2 ? -1 : py >= 477 ? 1 : 0);
-                    if (cls == IDCMP_MOUSEBUTTONS && code == SELECTDOWN) {
-                        if (on_toggle(mode, px, py))
+        t_load = now();
+        if (next == G_LOAD) {
+            int e;
+            loading_show();
+            t_load = now();
+            e = load_world(pending_save);
+            fresh = FALSE;
+            ok = e == SAVE_OK;
+            Printf("load %s: %ld\n", (ULONG)pending_save, (LONG)e);
+            if (!ok)
+                front_msg = "The saved game could not be loaded.";
+        }
+        if (from_args) {
+            if (!(ok = start_world((const char *)args[11], NULL)))
+                goto out;
+        }
+        if (!ok) {
+            next = G_NEW_GAME;
+            continue;
+        }
+        if (!from_args) {
+            vx = vy = 0;
+            game_focus(&vx, &vy, mode);
+        }
+        if (!game_open(fresh, &vx, &vy, mode))
+            goto out;
+        Printf("map load: %ld ms (%s)\n", us_since(t_load) / 1000, (ULONG)(fresh ? "new game" : "saved game"));
+        loading_done();
+        games++;
+        display_palette(pal);
+        show(vx, vy, mode);
+        display_wait_frame();
+        memset(&stats, 0, sizeof stats);
+        if (!from_args) {
+            if (sel >= 0)
+                set_marks(sel);
+            music_stop(); /* Game::StartGame: the focus's theme */
+            focus_music();
+            update_panel();
+        }
+
+        if (from_args && args[15]) {
+            castle_test(vx, vy, mode);
+            next = G_QUIT;
+        } else if (from_args && (args[13] || args[14])) {
+            fight_test = args[14] != 0;
+            hero_test(vx, vy, mode);
+            next = G_QUIT;
+        } else if (from_args && (args[4] || args[10])) {
+            const Segment *s, *s0 = args[10] ? anim_script : script;
+            const Segment *s1 = args[10] ? anim_script + sizeof anim_script / sizeof *anim_script
+                                         : script + sizeof script / sizeof *script;
+            for (s = s0; s < s1; s++) {
+                if (s->state == S_CLICK) {
+                    /* Click the switch button as the user would: move the pointer there first. */
+                    WORD bx = UI_TOGGLE_X + 5, by = (WORD)((mode == M_MINI ? UI_MINI_Y + UI_TOGGLE_MINI_Y
+                                                                             : UI_PANEL_Y + UI_TOGGLE_PANEL_Y) + 5);
+                    if (sprite_layout)
+                        mode = state_mode(S_ALT);
+                    else {
+                        if (have_pointer)
+                            pointer_move(bx, by);
+                        if (on_toggle(mode, bx, by))
                             mode = toggled(mode);
-                        else if (py < band_px[mode])
-                            map_click(floor_div(vx + px, TILE), floor_div(vy + py, TILE));
-                        else if (mode == M_PANEL)
-                            panel_click(mode, px, (WORD)(py - UI_PANEL_Y));
-                        else if (mode == M_MINI)
-                            panel_click(mode, px, (WORD)(py - UI_MINI_Y));
                     }
-                } else if (cls == IDCMP_RAWKEY) {
-                    BOOL up = (code & IECODE_UP_PREFIX) != 0;
-                    switch (code & 0x7F) {
-                    case 0x45: done = TRUE; break;
-                    case 0x12: /* E: end the turn */
-                        if (!up)
-                            end_turn();
-                        break;
-                    case 0x4C: ky = up ? 0 : -1; break;
-                    case 0x4D: ky = up ? 0 : 1; break;
-                    case 0x4F: kx = up ? 0 : -1; break;
-                    case 0x4E: kx = up ? 0 : 1; break;
-                    case 0x40:
-                        if (!up)
-                            mode = sprite_layout ? (mode == M_SPRITE ? M_FULL : M_SPRITE)
-                                                 : (mode == M_PANEL ? M_MINI : M_PANEL);
-                        break;
-                    case 0x23:
-                        if (!up)
-                            mode = mode == M_FULL ? state_mode(S_ON) : M_FULL;
-                        break;
-                    }
+                } else if (s->state != S_KEEP)
+                    mode = state_mode(s->state);
+                if (s->shot) {
+                    char label[32];
+                    strcpy(label, args[12] ? (const char *)args[12] : "");
+                    strcat(label, sprite_layout ? "spr-" : "");
+                    strcat(label, s->shot);
+                    clamp(&vx, &vy, mode);
+                    frame(vx, vy, mode);
+                    display_wait_frame();
+                    shot(label);
+                    trace(label);
+                }
+                for (f = 0; f < s->frames; f++) {
+                    vx += s->dx;
+                    vy += s->dy;
+                    clamp(&vx, &vy, mode);
+                    frame(vx, vy, mode);
                 }
             }
-            vx += (kx ? kx : mx) * 8;
-            vy += (ky ? ky : my) * 8;
-            follow_hero(&vx, &vy, mode);
-            if (want_vx >= 0) {
-                vx = want_vx, vy = want_vy;
-                want_vx = -1;
-            }
-            clamp(&vx, &vy, mode);
-            frame(vx, vy, mode);
+            Printf("scripted pan: %ld frames, %ld late; strips %ld, blits %ld\n", stats.frames, stats.late, stats.strips,
+                   stats.blits);
+            Printf("  drawing per frame: avg %ld.%ld ms, worst %ld.%ld ms; per strip %ld.%ld ms\n",
+                   stats.us / stats.frames / 1000, (stats.us / stats.frames / 100) % 10, stats.worst_us / 1000,
+                   (stats.worst_us / 100) % 10, stats.strips ? stats.us / stats.strips / 1000 : 0,
+                   stats.strips ? (stats.us / stats.strips / 100) % 10 : 0);
+            Printf("  sprite cache: %ld misses, %ld flushes; tiles composed %ld\n", sprite_pool.misses, sprite_pool.flushes,
+                   comp_composed());
+            Printf("  animation: %ld ticks, %ld tiles, avg %ld.%ld ms, worst %ld.%ld ms per tick\n", stats.ticks,
+                   stats.anim_tiles, stats.ticks ? stats.anim_us / stats.ticks / 1000 : 0,
+                   stats.ticks ? (stats.anim_us / stats.ticks / 100) % 10 : 0, stats.anim_worst_us / 1000,
+                   (stats.anim_worst_us / 100) % 10);
+            Printf("  frames %ld, of which arrived long %ld\n", display_frames(), display_long_frames_seen());
+            for (f = 0; f < (args[5] ? *(LONG *)args[5] : 0) * 50; f++)
+                display_wait_frame();
+            next = G_QUIT;
+        } else
+            next = adventure(&vx, &vy, &mode);
+        game_close();
+        {
+            char label[24];
+            strcpy(label, "closed ");
+            label[7] = (char)('0' + games % 10);
+            label[8] = 0;
+            memory_report(label);
         }
     }
     trace("exit");
     rc = RETURN_OK;
 
 out:
+    loading_done();
+    game_close();
     display_show(NULL, NULL);
     display_close();
     ring_free(&ring);
@@ -2255,6 +3384,7 @@ out:
     comp_free();
     battlescreen_free();
     castlescreen_free();
+    fs_free();
     panelinfo_free();
     panellist_free();
     text_free();
@@ -2269,6 +3399,7 @@ out:
     sprpanel_free();
     pointer_free();
     assets_free();
+    FreeVec(mt.saved);
     {
         const AudioStats *as = audio_stats();
         Printf("audio: player %ld sfx %ld music %ld; %ld modules loaded (last %ld KB chip, %ld ms), %ld effects loaded, %ld hits, %ld refused\n",
@@ -2279,5 +3410,7 @@ out:
     timer_close();
     trace_close();
     FreeArgs(rda);
+    Printf("memory at exit: chip %ld bytes, fast %ld bytes less than at the start\n", (LONG)(chip0 - AvailMem(MEMF_CHIP)),
+           (LONG)(fast0 - AvailMem(MEMF_FAST)));
     return rc;
 }

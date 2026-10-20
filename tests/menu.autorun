@@ -1,0 +1,6 @@
+FailAt 1000
+CD HOMM2:
+Stack 65536
+scroll data MENUTEST >HOMM2:out/bench.txt
+List HOMM2:saves >>HOMM2:out/bench.txt
+Echo >HOMM2:out/done "ok"

@@ -21,24 +21,30 @@ static RandObjInfo *world_randinfo(void)
     return &randinfo;
 }
 
-/* The race of a player's kingdom as the map sets it (info bytes 38..43). Random races are
- * chosen at game setup, which does not exist yet: they become knights for now. */
+/* The race of a player's kingdom (info bytes 38..43, random ones decided by setup_kingdoms);
+ * knights for the neutral colour. */
 static uint8_t kingdom_race(const World *w, uint8_t color)
 {
     return color < 6 ? w->race[color] : R_KNIGHT;
 }
 
 /* The players: map info bytes 8..13 kingdoms present, 14..19 humans allowed, 38..43 races
- * (6 multiple, 7 random). Until there is a game setup screen the first colour humans may
- * play is the human and random races are drawn here. */
-static void setup_kingdoms(World *w)
+ * (6 multiple, 7 random). Without a setup the first colour humans may play is the human and
+ * random races are drawn here; with one (the game setup screen) its human colour, races and
+ * difficulty. The random draws happen in the same order either way for colours left random. */
+static void setup_kingdoms(World *w, const WorldSetup *setup)
 {
     int c;
     w->human = C_NONE;
-    w->difficulty = DIFF_NORMAL;
+    w->difficulty = setup && setup->difficulty <= DIFF_IMPOSSIBLE ? setup->difficulty : DIFF_NORMAL;
+    if (setup && setup->human < 6 && w->map.info[14 + setup->human])
+        w->human = setup->human;
     for (c = 0; c < 6; c++) {
         uint8_t r = w->map.info[38 + c];
-        w->race[c] = (uint8_t)(r < 6 ? r : rnd_range(&w->seed, 0, 5)); /* TODO: chosen at setup */
+        if (r == 7 && setup && setup->race[c] < 6)
+            w->race[c] = setup->race[c]; /* chosen at setup (fheroes2 AllowChangeRace) */
+        else
+            w->race[c] = (uint8_t)(r < 6 ? r : rnd_range(&w->seed, 0, 5));
         if (w->human == C_NONE && w->map.info[14 + c])
             w->human = (uint8_t)c;
     }
@@ -103,6 +109,11 @@ uint32_t world_max_move_points(const World *w, const Hero *h)
 
 int world_load(World *w, const uint8_t *mp2, size_t len, int expansion, uint32_t seed)
 {
+    return world_load_setup(w, mp2, len, expansion, seed, NULL);
+}
+
+int world_load_setup(World *w, const uint8_t *mp2, size_t len, int expansion, uint32_t seed, const WorldSetup *setup)
+{
     int i, n;
 
     memset(w, 0, sizeof *w);
@@ -113,7 +124,7 @@ int world_load(World *w, const uint8_t *mp2, size_t len, int expansion, uint32_t
         return -1;
     w->world_seed = rnd_next(&w->seed);
     w->day = 1;
-    setup_kingdoms(w);
+    setup_kingdoms(w, setup);
     w->ncastles = castles_load(&w->map, w->castles, 72, w->difficulty, expansion, &w->seed);
     {
         RandObjInfo *ip = world_randinfo();

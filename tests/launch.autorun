@@ -1,0 +1,13 @@
+FailAt 1000
+CD HOMM2:
+Stack 65536
+Heroes2.game data LOADINGPIC >HOMM2:out/bench.txt
+Echo "--- the launcher, with its screenshot" >>HOMM2:out/bench.txt
+Setenv HOMM2LAUNCHSHOT launcher
+Heroes2 data STARTTEST >>HOMM2:out/bench.txt
+Unsetenv HOMM2LAUNCHSHOT
+Echo "--- the launcher" >>HOMM2:out/bench.txt
+Heroes2 data STARTTEST >>HOMM2:out/bench.txt
+Echo "--- the game alone" >>HOMM2:out/bench.txt
+Heroes2.game data STARTTEST >>HOMM2:out/bench.txt
+Echo >HOMM2:out/done "ok"

@@ -106,9 +106,10 @@ static ULONG vbl_code(register VblState *s __asm("a1"))
 
 BOOL display_open(void)
 {
-    /* A one-plane screen of the same size: it is never seen, it only owns the input. */
+    /* A one-plane screen of the same size: it is never seen (it opens behind the others, so
+     * what was in front stays until the display is taken over), it only owns the input. */
     scr = OpenScreenTags(NULL, SA_DisplayID, PAL_MONITOR_ID | HIRESLACE_KEY, SA_Width, 640, SA_Height, 480, SA_Depth, 1,
-                         SA_Quiet, TRUE, SA_ShowTitle, FALSE, SA_Type, CUSTOMSCREEN, SA_Exclusive, TRUE, SA_Draggable,
+                         SA_Behind, TRUE, SA_Quiet, TRUE, SA_ShowTitle, FALSE, SA_Type, CUSTOMSCREEN, SA_Exclusive, TRUE, SA_Draggable,
                          FALSE, TAG_END);
     if (!scr)
         return FALSE;
@@ -122,8 +123,7 @@ BOOL display_open(void)
 
     vbl.task = FindTask(NULL);
     vbl.sigmask = 1UL << vbl_sig;
-    vbl.lof = vbl.shf = NULL;
-    vbl.frames = 0;
+    vbl.frames = 0; /* lists shown before (display_show) run from the first frame */
 
     old_view = GfxBase->ActiView;
     LoadView(NULL);
@@ -139,6 +139,12 @@ BOOL display_open(void)
     vbl_added = TRUE;
     CUSTOM->dmacon = DMAF_SETCLR | DMAF_MASTER | DMAF_RASTER | DMAF_COPPER | DMAF_SPRITE;
     return TRUE;
+}
+
+void display_retake(void)
+{
+    if (vbl_added)
+        LoadView(NULL);
 }
 
 void display_close(void)

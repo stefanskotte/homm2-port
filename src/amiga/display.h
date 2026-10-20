@@ -54,6 +54,8 @@ void cop_end(Cop *c);
 
 BOOL display_open(void);
 void display_close(void);
+/* graphics.library's View away again (another program's screen closing brings one back). */
+void display_retake(void);
 /* Make lof/shf the lists for the long and short field, from the next frame on. */
 void display_show(const UWORD *lof, const UWORD *shf);
 /* Load the 256-entry palette (8-bit RGB triplets) straight into the colour registers. */

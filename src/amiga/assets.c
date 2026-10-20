@@ -79,14 +79,34 @@ static BOOL fail(const char *why)
     return FALSE;
 }
 
-BOOL load_install(const char *dir)
+BOOL load_install_early(const char *dir)
 {
     ULONG len;
     UBYTE *p;
-    if (!(p = load_data(dir, "pal.bin", &len, MEMF_ANY)) || len != 768)
+    if (sprites)
+        return TRUE;
+    if (!(p = load_data(dir, "pal.bin", &len, MEMF_ANY)) || len != 768) {
+        FreeVec(p);
         return fail("pal.bin missing or not 768 bytes");
+    }
     CopyMem(p, pal, 768);
     FreeVec(p);
+    sprites = AllocVec(MAX_SPRITES * sizeof(SpriteRec), MEMF_CLEAR);
+    anim_of = AllocVec(MAX_SPRITES * sizeof(UWORD), MEMF_CLEAR);
+    anims = AllocVec(1024 * sizeof(AnimRec), MEMF_CLEAR);
+    anim_ids = AllocVec(MAX_SPRITES * sizeof(UWORD), MEMF_CLEAR);
+    id_of = AllocVec(BANK_COUNT * 256 * sizeof(UWORD), MEMF_CLEAR);
+    strncpy(bank_dir, dir, sizeof bank_dir - 1);
+    if (!sprites || !anim_of || !anims || !anim_ids || !id_of)
+        return fail("out of memory for the asset tables");
+    return TRUE;
+}
+
+BOOL load_install(const char *dir)
+{
+    ULONG len;
+    if (!load_install_early(dir))
+        return FALSE;
     if (!(ground_file = load_data(dir, "ground.bin", &len, MEMF_ANY)) || memcmp(ground_file, "H2GR", 4))
         return fail("ground.bin missing or bad");
     nground = be16(ground_file + 4);
@@ -94,13 +114,7 @@ BOOL load_install(const char *dir)
     ground_colour = ground + nground * 1024UL;
     tile_chip = AllocVec(nground * 4UL * sizeof(UBYTE *), MEMF_CLEAR);
     tile_gen = AllocVec(nground * 4UL * sizeof(ULONG), MEMF_CLEAR);
-    sprites = AllocVec(MAX_SPRITES * sizeof(SpriteRec), MEMF_CLEAR);
-    anim_of = AllocVec(MAX_SPRITES * sizeof(UWORD), MEMF_CLEAR);
-    anims = AllocVec(1024 * sizeof(AnimRec), MEMF_CLEAR);
-    anim_ids = AllocVec(MAX_SPRITES * sizeof(UWORD), MEMF_CLEAR);
-    id_of = AllocVec(BANK_COUNT * 256 * sizeof(UWORD), MEMF_CLEAR);
-    strncpy(bank_dir, dir, sizeof bank_dir - 1);
-    if (!tile_chip || !tile_gen || !sprites || !anim_of || !anims || !anim_ids || !id_of)
+    if (!tile_chip || !tile_gen)
         return fail("out of memory for the asset tables");
     return TRUE;
 }
@@ -231,6 +245,30 @@ void scene_update_tile(const Map *m, ULONG i)
 {
     /* Its parts go to the end; the old ones stay unused. */
     nparts_used = scene_tile(m, i, nparts_used);
+}
+
+void scene_free(void)
+{
+    int t;
+    FreeVec(scene);
+    FreeVec(parts);
+    scene = NULL;
+    parts = NULL;
+    nparts_used = nparts_cap = 0;
+    map_w = map_h = 0;
+    for (t = 0; t < BANK_COUNT; t++) {
+        FreeVec(bank[t]);
+        bank[t] = NULL;
+    }
+    if (sprites)
+        memset(sprites, 0, MAX_SPRITES * sizeof(SpriteRec));
+    if (anim_of)
+        memset(anim_of, 0, MAX_SPRITES * sizeof(UWORD));
+    if (id_of)
+        memset(id_of, 0, BANK_COUNT * 256 * sizeof(UWORD));
+    nsprites = 0;
+    nanims = nanim_ids = 0;
+    sprite_pool.gen++; /* the chip copies are stale */
 }
 
 void assets_free(void)
