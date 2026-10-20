@@ -42,6 +42,7 @@
 #include "../game/route.h"
 #include "../game/world.h"
 #include "assets.h"
+#include "audio.h"
 #include "blit.h"
 #include "display.h"
 #include "../game/action.h"
@@ -902,11 +903,50 @@ static void update_panel(void);
 static void update_lists(BOOL force);
 static CastleScreenCtx castle_ctx;
 
+/* fheroes2 MUS::FromGround, MUS::FromRace (R_* order). */
+static int terrain_mus(LONG tile)
+{
+    switch (ground_of_terrain(world.map.tiles[tile].terrain)) {
+    case G_DESERT: return MUS_DESERT;
+    case G_SNOW: return MUS_SNOW;
+    case G_SWAMP: return MUS_SWAMP;
+    case G_WASTELAND: return MUS_WASTELAND;
+    case G_BEACH: case G_WATER: return MUS_OCEAN;
+    case G_LAVA: return MUS_LAVA;
+    case G_DIRT: return MUS_DIRT;
+    default: return MUS_GRASS;
+    }
+}
+
+static const UBYTE castle_mus[6] = { MUS_KNIGHT_CASTLE, MUS_BARBARIAN_CASTLE, MUS_SORCERESS_CASTLE,
+                                     MUS_WARLOCK_CASTLE, MUS_WIZARD_CASTLE, MUS_NECROMANCER_CASTLE };
+
+/* The terrain theme under the focus (fheroes2 Interface::Basic::SetFocus). */
+static void focus_music(void)
+{
+    if (sel >= 0 && !world.heroes[sel].gone)
+        music_play(terrain_mus(world_index(&world, world.heroes[sel].x, world.heroes[sel].y)));
+    else if (sel_castle >= 0)
+        music_play(terrain_mus(world_index(&world, world.castles[sel_castle].x, world.castles[sel_castle].y)));
+}
+
+/* Hero steps: WSND1x by the ground it walks on (fheroes2 Heroes::Move: PlayWalkSound). */
+static void walk_sound(const Hero *h)
+{
+    static const BYTE snd[9] = { 5, 5, 3, 2, 3, 4, 6, 1, 0 }; /* desert snow swamp wasteland beach lava dirt grass water */
+    unsigned g = ground_of_terrain(world.map.tiles[world_index(&world, h->x, h->y)].terrain), k;
+    for (k = 0; k < 9 && !(g & (1u << k)); k++)
+        ;
+    if (h->color == world.human)
+        sfx_play(M82_WSND10 + (k < 9 ? snd[k] : 1), SFX_ANY, SFX_PRI_LOW);
+}
+
 /* The castle screen for castle c (Castle::OpenDialog), hero the visiting hero or -1. The
  * panel shows what changed afterwards. */
 static void open_castle(int c, int hero)
 {
     CastleScreenCtx *cc = &castle_ctx;
+    BOOL ok;
     CsHookFn hook = cc->hook;
     void *hook_user = cc->hook_user;
     memset(cc, 0, sizeof *cc);
@@ -919,7 +959,13 @@ static void open_castle(int c, int hero)
     cc->restore = battle_restore;
     cc->hook = hook;
     cc->hook_user = hook_user;
-    if (castlescreen_run(cc) < 0) {
+    if (world.castles[c].race < 6)
+        music_play(castle_mus[world.castles[c].race]); /* Castle::OpenDialog */
+    if (!castlescreen_chip_ok())
+        music_stop(); /* the castle's own module did not leave room for the screen */
+    ok = castlescreen_run(cc) >= 0;
+    if (!ok) {
+        focus_music();
         message(world.castles[c].name, "There is not enough memory for the castle screen.");
         return;
     }
@@ -931,6 +977,7 @@ static void open_castle(int c, int hero)
            cc->fast_used / 1024);
     if (hero >= 0)
         update_hero(hero);
+    focus_music();
     panelinfo_invalidate();
     update_lists(TRUE);
     update_panel();
@@ -989,6 +1036,7 @@ static void visit(int i, LONG tile)
             }
             if (!bsc.shown || bsc.no_result_dialog)
                 battle_message(i, &br, won);
+            focus_music(); /* the battle music is left running */
             if (world.heroes[i].gone) {
                 if (sel == i)
                     sel = -1;
@@ -1054,6 +1102,7 @@ static void walk(int i)
             visit(i, ny * map_w + nx);
             return;
         }
+        walk_sound(h);
         h->sprite++;
     } else if (frame == 8) {
         LONG from = (LONG)h->y * map_w + h->x;
@@ -1070,6 +1119,8 @@ static void walk(int i)
         h->path.done++;
         h->sprite -= 8;
         path_reset(&pf);
+        if (i == sel)
+            music_play(terrain_mus(to));
         if (h->path.done >= h->path.len) {
             h->path.dest = -1;
             stop_hero(h);
@@ -1079,8 +1130,10 @@ static void walk(int i)
             return;
         } else if (h->path.steps[h->path.done].dir == h->dir && h->move_points >= h->path.steps[h->path.done].penalty) {
             LONG ax = nx + tile_step_x(h->dir), ay = ny + tile_step_y(h->dir);
-            if (!action_stay_in_front(&world, i, (int)(ay * map_w + ax)))
+            if (!action_stay_in_front(&world, i, (int)(ay * map_w + ax))) {
                 h->sprite++; /* keep walking the same way: skip the standing frame */
+                walk_sound(h);
+            }
         }
         set_marks(i);
     } else {
@@ -1240,6 +1293,7 @@ static void select_hero(int i)
     set_marks(sel);
     if (i >= 0)
         center_on(world.heroes[i].x, world.heroes[i].y);
+    focus_music();
 }
 
 /* The next of the player's heroes that can still move (fheroes2 NEXT HERO). */
@@ -1298,6 +1352,7 @@ static void panel_click(int mode, WORD x, WORD y)
             else {
                 sel_castle = ci;
                 center_on(c->x, c->y);
+                focus_music();
             }
         }
         for (k = 0; k < 8; k++) {
@@ -1383,6 +1438,7 @@ static void ai_turns(void)
 {
     static AiHooks hk;
     int c;
+    music_play(MUS_COMPUTER_TURN); /* AI::Planner::KingdomTurn */
     memset(&hk, 0, sizeof hk);
     hk.fog = fog.bits ? &fog : NULL;
     hk.battle = ai_battle_engine;
@@ -1412,6 +1468,10 @@ static void end_turn(void)
     ai_turns();
     world_new_day(&world);
     path_reset(&pf);
+    music_stop(); /* Game::StartGame: the human's turn starts with the focus's theme */
+    focus_music();
+    if (date_begin_week(world.day) && date_week_count(world.day) > 1)
+        music_play_event(date_begin_month(world.day) ? MUS_NEW_MONTH : MUS_NEW_WEEK);
     if (sel >= 0)
         set_marks(sel);
 }
@@ -1930,6 +1990,7 @@ static void frame(LONG vx, LONG vy, int mode)
     view_y = vy;
     view_mode = mode;
     ULONG t0 = now(), us, before = display_frames();
+    audio_poll();
     ULONG b0 = ring.blits;
     if (mode == M_SPRITE)
         vx = floor_div(vx, 64) * 64; /* no fine horizontal scroll under the sprite panel */
@@ -1987,6 +2048,7 @@ int main(void)
     data_dir = (const char *)args[0];
     if (!timer_open() || !load_install((const char *)args[0]))
         goto out;
+    audio_open(data_dir); /* no sound if it fails */
     {
         ULONG len;
         UBYTE *data = load_data("", (const char *)args[11], &len, MEMF_ANY);
@@ -2207,6 +2269,13 @@ out:
     sprpanel_free();
     pointer_free();
     assets_free();
+    {
+        const AudioStats *as = audio_stats();
+        Printf("audio: player %ld sfx %ld music %ld; %ld modules loaded (last %ld KB chip, %ld ms), %ld effects loaded, %ld hits, %ld refused\n",
+               (LONG)as->player, (LONG)as->sfx, (LONG)as->music, as->mod_loads, as->mod_chip / 1024, as->mod_load_us / 1000, as->loads,
+               as->hits, as->refused);
+    }
+    audio_close();
     timer_close();
     trace_close();
     FreeArgs(rda);

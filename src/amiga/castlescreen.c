@@ -20,6 +20,7 @@
 #include "../game/ground.h"
 #include "../game/monster.h"
 #include "assets.h"
+#include "audio.h"
 #include "castleinfo.h"
 #include "dialog.h"
 #include "display.h"
@@ -1371,6 +1372,7 @@ static BOOL do_build(ULONG b)
     if (!castle_build(cs, kg, b))
         return FALSE;
     ctx->built = 1;
+    sfx_play(M82_BUILDTWN, SFX_ANY, SFX_PRI_NORMAL); /* Castle::OpenDialog: BuyBuilding */
     Printf("castle: built %s\n", (ULONG)ci_name(race, b));
     town_changed();
     return TRUE;
