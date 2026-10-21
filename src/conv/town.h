@@ -9,6 +9,9 @@
  *                        name plate, resource panel frame and EXIT button
  *   CASLWIND CASLXTRA BLDGXTRA TOWNWIND STONEBAK   the build menu window and its pieces
  *   RECRBKG RECRUIT      the recruit dialog and its buttons
+ *   MAGEGLDK..MAGEGLDN   the mage guild buildings of its screen (castle_mageguild.cpp)
+ *   WELLBKG WELLXTRA     the well's screen and the guild's / well's EXIT button
+ *   TAVWIN TRADPOST BOATWIND   the tavern, marketplace and shipyard dialogs' pictures
  *   MONH0000..0065       the monster portraits of the army bars
  *   PORT00xx             the big hero (and captain) portraits */
 #ifndef H2_TOWN_H

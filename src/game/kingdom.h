@@ -28,6 +28,7 @@ typedef struct {
     uint8_t playing;    /* Players::GetPlayerInGame */
     uint8_t lost_town_days; /* days left without a town before the kingdom is lost */
     uint8_t visited_tents;  /* colours of the visited Tents (keymaster tents), bit per C_* */
+    uint8_t recruit[2];     /* the heroes for hire (HERO_*, 0: to be chosen), townrules.h */
     int32_t res[RS_COUNT];  /* funds */
 } Kingdom;
 

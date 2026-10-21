@@ -9,7 +9,9 @@
 #include "action.h"
 #include "randobj.h"
 #include "tilestate.h"
+#include "mageguild.h"
 #include "rnd.h"
+#include "townrules.h"
 
 #define OBJ_HERO_TILE (55 + 128) /* MP2 OBJ_HERO */
 #define HERO_BLOCK_SIZE 76
@@ -101,6 +103,58 @@ static void place_hero(World *w, int index, unsigned sprite_index)
     w->hero_at[index] = (int16_t)(++w->nheroes);
 }
 
+/* The mage guilds (Castle::_postLoad's MageGuild::initialize), once every race is known. Each
+ * castle draws from a seed of its own derived from the world seed: the game's sequence stays
+ * as it was and loading the map again gives the same guilds. */
+static void init_guilds(World *w)
+{
+    int k;
+    for (k = 0; k < w->ncastles; k++) {
+        Castle *c = &w->castles[k];
+        uint32_t seed = w->world_seed ^ (0x9E3779B9u * (uint32_t)(k + 1)), j;
+        for (j = 0; j < 4; j++) /* xorshift's first draws from close seeds are alike */
+            rnd_next(&seed);
+        if (c->race <= R_NECROMANCER)
+            mageguild_init(c->guild, c->race, castle_has_library_capability(c), &seed);
+    }
+}
+
+/* The map's rumours (World::LoadMapMP2): info blocks no object refers to that start with 0, are
+ * not a daily event, and hold a non-empty text from byte 8. */
+static void find_rumours(World *w)
+{
+    const Map *m = &w->map;
+    uint8_t *used;
+    int i, b;
+    w->nrumours = 0;
+    if (m->num_blocks <= 0 || !(used = calloc((size_t)m->num_blocks, 1)))
+        return;
+    for (i = 0; i < m->w * m->h; i++) {
+        const MapTile *t = &m->tiles[i];
+        const MapPart *mp;
+        if (t->quantity < 1 || t->quantity > (unsigned)m->num_blocks || !obj_need_ext_metadata(t->object_type))
+            continue;
+        mp = mp2_main_part(m, t);
+        if (mp && (mp->layer & 3) == L_OBJECT)
+            used[t->quantity - 1] = 1;
+    }
+    for (b = 0; b < m->num_blocks && w->nrumours < 16; b++) {
+        const uint8_t *p = m->blob + m->blocks[b].offset;
+        unsigned size = m->blocks[b].size;
+        if (used[b] || size < 9 || p[0] != 0 || (size >= 50 && p[42] == 1) || !p[8])
+            continue;
+        w->rumour[w->nrumours++] = (uint16_t)b;
+    }
+    free(used);
+}
+
+void world_ultimate(const World *w, int *tile, unsigned *artifact)
+{
+    (void)w;
+    *tile = randinfo.ultimate_tile;
+    *artifact = randinfo.ultimate_artifact;
+}
+
 uint32_t world_max_move_points(const World *w, const Hero *h)
 {
     return herostats_max_move_points_ex(&h->st, tile_is_water(&w->map, world_index(w, h->x, h->y)),
@@ -144,6 +198,8 @@ int world_load_setup(World *w, const uint8_t *mp2, size_t len, int expansion, ui
         }
         castles_assign_names(w->castles, w->ncastles, &w->seed);
     }
+    init_guilds(w);
+    find_rumours(w);
     week_pick(&w->week, w->world_seed, 1);
     n = w->map.w * w->map.h;
     w->hero_at = calloc((size_t)n, sizeof(int16_t));
@@ -174,6 +230,12 @@ int world_load_setup(World *w, const uint8_t *mp2, size_t len, int expansion, ui
     }
     for (i = 0; i < w->nheroes; i++)
         w->heroes[i].move_points = world_max_move_points(w, &w->heroes[i]);
+    /* _trainGuestHeroAndCaptainInMageGuild: heroes that start in their own castle */
+    for (i = 0; i < w->ncastles; i++) {
+        int g = castle_guest_hero(w, i);
+        if (g >= 0 && w->heroes[g].color == w->castles[i].color)
+            castle_train_hero(&w->castles[i], &w->heroes[g].st);
+    }
     return 0;
 }
 
@@ -206,6 +268,7 @@ void world_new_day(World *w)
     w->day++;
     if (date_begin_week(w->day)) {
         week_pick(&w->week, w->world_seed, date_week_count(w->day));
+        world_reset_recruits(w); /* World::NewWeek; the kingdoms choose again when asked */
         for (k = 0; k < w->ncastles; k++)
             castle_new_week(&w->castles[k], w->day, &w->week, &w->seed);
     }

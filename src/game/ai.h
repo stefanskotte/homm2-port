@@ -32,6 +32,7 @@
 
 #include "action.h"
 #include "army.h"
+#include "fight.h"
 #include "fog.h"
 #include "world.h"
 
@@ -45,6 +46,8 @@ typedef struct {
     uint8_t attacker_gone; /* the attacking hero leaves the map (lost, retreated, surrendered) */
     uint8_t defender_gone; /* the defending hero leaves the map */
     uint8_t sp_valid;      /* attacker_sp / defender_sp hold the heroes' spell points after it */
+    uint8_t attacker_fled, defender_fled; /* that side retreated or surrendered (its hero keeps
+                           * its artifacts: fheroes2 isLoserHeroAbandoned) */
     Army attacker;         /* survivors of the attacking hero's army */
     Army defender;         /* survivors of the defenders */
     uint32_t attacker_exp; /* experience for the attacking hero (if it won) */
@@ -84,10 +87,17 @@ typedef struct {
     /* Optional: the result of every action_visit / action_answer / action_battle_done step of
      * an AI hero (messages, changed tiles to redraw, events). */
     void (*visit)(World *w, int hero, int tile, const ActionResult *r, void *user);
+    /* Optional: map tiles whose objects changed outside a visit (a town built up to a castle:
+     * its sprite), to redraw. */
+    void (*map_changed)(World *w, const int32_t *tiles, int n, void *user);
     /* Optional: hero `hero` left the map (world_remove_hero: it is marked gone, indices stay). */
     void (*hero_removed)(World *w, int hero, void *user);
     /* Optional: hero `hero` was hired (a new entry, or the slot of a gone hero reused). */
     void (*hero_added)(World *w, int hero, void *user);
+    /* Optional: fheroes2 StatusPanel::drawAITurnProgress: the turn's progress, 0 (start) to 9
+     * (end), at the points fheroes2 reports it; also called while the AI thinks (the same
+     * value again), so the UI can animate its hourglass. */
+    void (*progress)(unsigned value, void *user);
     /* Optional: a line of English describing what the AI does (for logs / debugging). */
     void (*log)(const char *text, void *user);
     void *user;
@@ -110,6 +120,10 @@ void ai_battle_standin(World *w, int hero, const ActBattle *b, AiBattleOutcome *
  * in aibattle.c (set up by fight_setup, sieges included); it falls back to ai_battle_standin
  * only if the battle cannot be set up (an empty army). */
 void ai_battle_engine(World *w, int hero, const ActBattle *b, AiBattleOutcome *out, void *user);
+/* The same with the fight played by fn (fight.h FightFn, e.g. the battle screen for a human
+ * defender; NULL: battle_auto). Returns the battle's result (valid until the next battle), NULL
+ * if it fell back to ai_battle_standin. */
+const BattleResult *ai_battle_fight(World *w, int hero, const ActBattle *b, AiBattleOutcome *out, FightFn fn, void *ctx);
 
 /* --- World helpers the AI needs (candidates for world.c) --- */
 

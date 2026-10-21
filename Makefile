@@ -3,7 +3,8 @@
 #   make convert    install orig/gog into build/hd (data/ as the installer would, maps/),
 #                   and host reference renders of MAP into build/conv-out
 #   make scrolltest boot the A1200/030 rig and run the scrolling benchmark (with screenshots)
-#   make castletest the castle screen, scripted (screenshots in emu/shots/castle-*.png)
+#   make castletest the castle screen, scripted (screenshots in emu/shots/castle-*.png, castle2-*.png:
+#                   a town on HEROES.MP2 that becomes a castle)
 #   make launchtest the launcher (the installed Heroes2) and the startup timings
 #   make menutest   the front end and the file menu, scripted: new game, a turn, save, new game,
 #                   load (checked), memory before and after (screenshots in emu/shots/menu-*.png)
@@ -26,10 +27,10 @@ CONV_SRC := $(filter-out src/conv/h2sound.c src/conv/mkicon.c,$(wildcard src/con
 PTPLAYER_O := build/obj/ptplayer_os.o
 # The game rules linked into the engine (an explicit list: work in progress stays out).
 GAME_SRC := src/game/action.c src/game/acttext.c src/game/ai.c src/game/aibattle.c src/game/aipath.c src/game/army.c src/game/castle.c src/game/fight.c src/game/fog.c src/game/fogtile.c \
-            src/game/ground.c src/game/herodata.c src/game/kingdom.c src/game/mapedit.c src/game/mapinfo.c src/game/monster.c src/game/objinfo.c \
+            src/game/ground.c src/game/herodata.c src/game/kingdom.c src/game/mageguild.c src/game/mapedit.c src/game/mapinfo.c src/game/monster.c src/game/objinfo.c \
             src/game/objtab.c src/game/pass.c src/game/path.c src/game/randobj.c src/game/randtab.c src/game/rnd.c src/game/save.c \
             src/game/battle.c src/game/battle_ai.c src/game/battle_board.c src/game/battle_path.c src/game/battle_siege.c src/game/battle_spell.c \
-            src/game/battle_unit.c src/game/route.c src/game/tilestate.c src/game/turn.c src/game/world.c
+            src/game/battle_unit.c src/game/route.c src/game/tilestate.c src/game/townrules.c src/game/turn.c src/game/world.c
 SCROLL_SRC := src/amiga/scroll.c src/amiga/assets.c src/conv/mp2.c src/conv/io.c src/amiga/blit.c src/amiga/display.c src/amiga/mapcomp.c \
               src/amiga/pointer.c src/amiga/ring.c src/amiga/sprpanel.c src/amiga/heroview.c \
               src/amiga/text.c src/amiga/panelinfo.c src/amiga/dialog.c src/amiga/fogdraw.c src/amiga/panellist.c \
@@ -173,6 +174,7 @@ menutest: all
 # The castle screen (src/amiga/castlescreen.c): build and recruit by script, with screenshots.
 castletest: all
 	emu/run.sh tests/castle.autorun 600 castle
+	emu/run.sh tests/castle2.autorun 600 castle2
 
 clean:
 	rm -rf build/host build/hd/scroll build/hd/Heroes2 build/hd/Heroes2.game build/hd/h2conv build/hd/copdump build/hd/disptest build/hd/battleview build/hd/battleplay build/hd/data build/hd/data-spr \

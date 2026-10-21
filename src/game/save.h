@@ -34,7 +34,7 @@
 #include "fog.h"
 #include "world.h"
 
-#define SAVE_VERSION 1
+#define SAVE_VERSION 2 /* 2: the kingdoms' heroes for hire; version 1 saves are read too */
 
 enum {
     SAVE_OK = 0,

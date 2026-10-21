@@ -4,7 +4,7 @@
  *   'G'  u32 seed, u32 world_seed, u8 race[6], u8 human, u8 difficulty, u32 day,
  *        u8 week name, u8 week monster, u8 HERO_COUNT, u8 taken[HERO_COUNT]
  *   'K'  6 x kingdom: u8 color race control difficulty playing lost_town_days visited_tents,
- *        u32 res[7]
+ *        (version 2:) u8 recruit[2], u32 res[7]
  *   'C'  u8 ncastles, per castle: i16 x y, u8 color race flags, u32 buildings disabled,
  *        u32 dwelling[6], army, 14 name bytes
  *   'H'  u8 nheroes, per hero: i16 x y, u8 color race portrait dir sprite moving gone,
@@ -188,6 +188,7 @@ static void wbytes(Wr *o, const void *p, unsigned n)
 typedef struct {
     const uint8_t *p, *end;
     int err;
+    unsigned version; /* of the save being read */
 } Rd;
 
 static unsigned r8(Rd *r)
@@ -260,6 +261,7 @@ static void w_kingdom(Wr *o, const Kingdom *k)
     int i;
     w8(o, k->color), w8(o, k->race), w8(o, k->control), w8(o, k->difficulty);
     w8(o, k->playing), w8(o, k->lost_town_days), w8(o, k->visited_tents);
+    w8(o, k->recruit[0]), w8(o, k->recruit[1]);
     for (i = 0; i < RS_COUNT; i++)
         w32(o, (uint32_t)k->res[i]);
 }
@@ -269,6 +271,10 @@ static void r_kingdom(Rd *r, Kingdom *k)
     int i;
     k->color = (uint8_t)r8(r), k->race = (uint8_t)r8(r), k->control = (uint8_t)r8(r), k->difficulty = (uint8_t)r8(r);
     k->playing = (uint8_t)r8(r), k->lost_town_days = (uint8_t)r8(r), k->visited_tents = (uint8_t)r8(r);
+    if (r->version >= 2)
+        k->recruit[0] = (uint8_t)r8(r), k->recruit[1] = (uint8_t)r8(r);
+    else
+        k->recruit[0] = k->recruit[1] = 0; /* chosen again when asked */
     for (i = 0; i < RS_COUNT; i++)
         k->res[i] = (int32_t)r32(r);
 }
@@ -858,7 +864,8 @@ static int read_header(Rd *r, const uint8_t *data, uint32_t len, SaveInfo *info)
     r->p = data + 4;
     r->end = data + len - 4;
     r->err = 0;
-    if (r16(r) != SAVE_VERSION)
+    r->version = r16(r);
+    if (r->version < 1 || r->version > SAVE_VERSION)
         return SAVE_ERR_VERSION;
     if (save_crc32(0, data, len - 4) != stored)
         return SAVE_ERR_CRC;

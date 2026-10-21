@@ -10,6 +10,7 @@
 #include "../common/mus.h"
 #include "acttext.h"
 #include "ground.h"
+#include "mageguild.h"
 #include "mapedit.h"
 #include "monster.h"
 #include "objinfo.h"
@@ -1790,7 +1791,9 @@ static void visit_castle(World *w, ActionResult *r, int tile)
         return;
     cs = &w->castles[c];
     if (cs->color == h->color) {
-        r->event = AE_OPEN_CASTLE; /* TODO: trainHeroInMageGuild */
+        if (castle_train_hero(cs, &h->st)) /* trainHeroInMageGuild, then the castle dialog */
+            r->hero_changed = 1;
+        r->event = AE_OPEN_CASTLE;
         r->event_arg = c;
         return;
     }
@@ -1807,6 +1810,8 @@ static void visit_castle(World *w, ActionResult *r, int tile)
     }
     /* No defenders: the castle is taken. */
     action_capture(w, tile, h->color, r);
+    if (castle_train_hero(cs, &h->st))
+        r->hero_changed = 1;
     r->event = AE_OPEN_CASTLE;
     r->event_arg = c;
 }

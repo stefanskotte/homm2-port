@@ -4,8 +4,12 @@
  * gui/ui_castle.cpp (drawResourcePanel, drawCastleName), army/army_bar.cpp and
  * gui/ui_monster.cpp (the army bars), castle/castle_town.cpp (_openConstructionDialog),
  * castle/buildinginfo.cpp (BuildingInfo::Redraw / DialogBuyBuilding /
- * GetConditionDescription), castle/castle.cpp (DrawImageCastle, RecruitMonster) and
- * dialog/dialog_recruit.cpp (Dialog::RecruitMonster). */
+ * GetConditionDescription), castle/castle.cpp (DrawImageCastle, RecruitMonster),
+ * dialog/dialog_recruit.cpp (Dialog::RecruitMonster), castle/castle_town.cpp (DialogBuyHero,
+ * the heroes for hire), castle/castle_mageguild.cpp and gui/ui_mage_guild.cpp (the mage guild,
+ * SpellsInOneRow), gui/ui_dialog.cpp (SpellDialogElement, AnimationDialogElement),
+ * castle/castle_tavern.cpp, dialog/dialog_marketplace.cpp (TradeWindowGUI, Dialog::Marketplace),
+ * dialog/dialog_buyboat.cpp and castle/castle_well.cpp (_openWell, _wellRedrawBackground). */
 #include "castlescreen.h"
 
 #include <devices/inputevent.h>
@@ -17,8 +21,14 @@
 #include <string.h>
 
 #include "../common/layout.h"
+#include "../game/action.h"
+#include "../game/battle.h"
 #include "../game/ground.h"
+#include "../game/mageguild.h"
 #include "../game/monster.h"
+#include "../game/objinfo.h"
+#include "../game/tilestate.h"
+#include "../game/townrules.h"
 #include "assets.h"
 #include "audio.h"
 #include "castleinfo.h"
@@ -608,13 +618,20 @@ static void draw_building(ULONG b, const BRect *c, BRect *grow)
     }
     if (!grow)
         piece(icn, index, c, NULL);
+    /* redrawCastleBuildingExtended: a boat at the shipyard instead of its animation */
+    if (b == BUILD_SHIPYARD && castle_has_boat(wd, ctx->castle)) {
+        if (!grow)
+            piece(ci_boat_icn(race), 0, c, NULL);
+        anim_piece(ci_boat_icn(race), 0, anim_f, c, grow);
+        return;
+    }
     /* Knight: the castle's flags are behind the right turret, so they come after it. */
     if (!(knight_flags_case() && b == BUILD_CASTLE))
         anim_piece(icn, index, anim_f, c, grow);
     if (knight_flags_case() && b == BUILD_RIGHTTURRET)
         anim_piece(ci_icn(race, BUILD_CASTLE), 0, anim_f, c, grow);
     /* TODO: the pieces fheroes2 paints itself (knight's left farm, the barbarian and
-     * sorceress captain's left sides, the necromancer's bridge), boats at the shipyard. */
+     * sorceress captain's left sides, the necromancer's bridge). */
     if (race == R_BARBARIAN && !grow) {
         int lvl = castle_mage_guild_level(cs);
         if (lvl > 0 && b == (BUILD_MAGEGUILD1 << (lvl - 1)) && built(BUILD_SPEC))
@@ -1177,6 +1194,9 @@ static void date_text(char *s, int n, const char *prefix)
 
 static Dialog dlg; /* 1.7 KB: not on the stack */
 static BOOL dlg_open;
+/* An animated picture in the next dialog (AnimationDialogElement): called every animation
+ * tick with the frame number, then the dialog is shown again. Reset by run_dialog. */
+static void (*dlg_anim)(Dialog *d, void *u, ULONG f);
 
 /* A dialog.h dialog over the screen until a button is clicked (or Return / Esc). picture,
  * if set, draws into the dialog's canvas after it is rendered. */
@@ -1185,6 +1205,9 @@ static int run_dialog(const DlgSpec *spec, int ph, void (*picture)(Dialog *d, vo
     CsInput in;
     int result = DLG_NONE, was = phase, o;
     BOOL was_frozen = frozen;
+    void (*anim)(Dialog *, void *, ULONG) = dlg_anim;
+    ULONG anim_frame = 0, anim_at = display_frames();
+    dlg_anim = NULL;
     if (!dialog_layout(&dlg, spec, SCR_H))
         return spec->buttons == DLG_OK ? DLG_BUTTON_OK : DLG_BUTTON_CANCEL;
     note_fast();
@@ -1197,8 +1220,15 @@ static int run_dialog(const DlgSpec *spec, int ph, void (*picture)(Dialog *d, vo
     dlg_open = TRUE;
     phase = ph;
     q_tail = q_head;
+    if (anim)
+        anim(&dlg, u, anim_frame++);
     while (result == DLG_NONE && !quit) {
         frame();
+        if (anim && display_frames() - anim_at >= ANIM_VBL) {
+            anim_at = display_frames();
+            anim(&dlg, u, anim_frame++);
+            ov_redraw(o);
+        }
         while (result == DLG_NONE && pop(&in)) {
             if (in.kind == CS_IN_DOWN && dialog_hit(&dlg, in.x, in.y) != DLG_NONE) {
                 dialog_press(&dlg, dialog_hit(&dlg, in.x, in.y));
@@ -1367,15 +1397,125 @@ static void town_changed(void)
     draw_resources();
 }
 
+/* Map tiles the screen changed, for the adventure map to redraw. */
+static void note_changed(const int32_t *t, int n)
+{
+    int k, j;
+    for (k = 0; k < n; k++) {
+        for (j = 0; j < ctx->nchanged && ctx->changed[j] != t[k]; j++)
+            ;
+        if (j == ctx->nchanged && ctx->nchanged < (int)(sizeof ctx->changed / sizeof ctx->changed[0]))
+            ctx->changed[ctx->nchanged++] = t[k];
+    }
+}
+
 static BOOL do_build(ULONG b)
 {
-    if (!castle_build(cs, kg, b))
+    int32_t ch[40];
+    int n = 0;
+    /* BuyBuilding: the map's castle sprite for a new castle, the guest hero's guild spells */
+    if (!world_castle_build(wd, ctx->castle, b, ch, 40, &n))
         return FALSE;
+    note_changed(ch, n);
     ctx->built = 1;
     sfx_play(M82_BUILDTWN, SFX_ANY, SFX_PRI_NORMAL); /* Castle::OpenDialog: BuyBuilding */
     Printf("castle: built %s\n", (ULONG)ci_name(race, b));
     town_changed();
     return TRUE;
+}
+
+/* ---------------------------------------------------------------- heroes for hire (castle_town.cpp) */
+
+static const char *const race_names[6] = { "Knight", "Barbarian", "Sorceress", "Warlock", "Wizard", "Necromancer" };
+
+static const char *race_name(int r) { return r >= 0 && r < 6 ? race_names[r] : "Hero"; }
+
+static UBYTE recruits[2];          /* the kingdom's offers while the build menu is open */
+static HeroStats recruit_st[2];    /* their stats as hired */
+static int hire_status, menu_hired = -1;
+
+/* Castle::AllowBuyHero's message */
+static const char *hire_refusal(int st)
+{
+    switch (st) {
+    case HIRE_GUEST: return "Cannot recruit - you already have a Hero in this town.";
+    case HIRE_TOO_MANY: return "Cannot recruit - you have too many Heroes.";
+    case HIRE_NO_GOLD: return "Cannot afford a Hero.";
+    default: return "";
+    }
+}
+
+/* "Recruit Hero", the portrait in its frame (SURRENDR 4) */
+static void hire_picture(Dialog *d, void *u)
+{
+    const HeroStats *s = (const HeroStats *)u;
+    const SpriteRec *f = spr("SURRENDR", 4), *p = spr(hero_portrait(s->portrait), 0);
+    WORD fw = f ? (WORD)f->w : 111, x = (WORD)(d->area_x + (d->area_w - fw) / 2), y = (WORD)(d->top_y + 17 + 10);
+    text_draw_box(d->cv.plane, d->cv.bpr, d->area_x, d->top_y, d->area_w, 17, "Recruit Hero", UI_FONT_NORMAL, UI_TEXT_YELLOW,
+                  UI_ALIGN_CENTRE);
+    canvas_spr(&d->cv, f, x, y);
+    canvas_spr(&d->cv, p, (WORD)(x + 5), (WORD)(y + 6));
+}
+
+/* Castle::DialogBuyHero: TRUE if the player hires him (OK is not offered when he cannot be hired). */
+static BOOL buy_hero_dialog(const HeroStats *s, int status)
+{
+    static char body[160], cap[16];
+    DlgSpec sp;
+    int k, arts = 0;
+    for (k = 0; k < HERO_ARTIFACTS; k++)
+        if (s->artifacts[k] != ART_UNKNOWN && s->artifacts[k] != ART_MAGIC_BOOK)
+            arts++;
+    fmt(body, sizeof body, "%s is a level %ld %s ", (ULONG)s->name, (LONG)s->level, (ULONG)race_name(s->race));
+    if (arts > 1)
+        fmt(body + strlen(body), (int)(sizeof body - strlen(body)), "with %ld artifacts.", (LONG)arts);
+    else
+        strcat(body, arts ? "with 1 artifact." : "without artifacts.");
+    memset(&sp, 0, sizeof sp);
+    sp.body = body;
+    sp.top_h = 17 + 10 + 105 + 10;
+    sp.buttons = status == HIRE_OK ? DLG_OK_CANCEL : DLG_OK;
+    num(cap, RECRUIT_HERO_COST);
+    sp.nicons = 1;
+    sp.icons[0].bank = BANK_RESOURCE;
+    sp.icons[0].index = RS_GOLD;
+    strcpy(sp.icons[0].caption, cap);
+    return run_dialog(&sp, CS_PHASE_INFO, hire_picture, (void *)s) == DLG_BUTTON_OK && status == HIRE_OK;
+}
+
+/* The right-click view of a hero for hire (fheroes2 opens the hero screen read-only). */
+static void hire_info(const HeroStats *s)
+{
+    static char body[200];
+    int k, n = 0;
+    fmt(body, sizeof body, "Level %ld %s\n\nAttack Skill %ld\nDefense Skill %ld\nSpell Power %ld\nKnowledge %ld\n\nExperience %ld",
+        (LONG)s->level, (ULONG)race_name(s->race), (LONG)herostats_attack(s), (LONG)herostats_defense(s), (LONG)herostats_power(s),
+        (LONG)herostats_knowledge(s), (LONG)s->experience);
+    for (k = 0; k < HERO_SEC_SKILLS; k++)
+        if (s->sec_skill[k] != SK_NONE && s->sec_level[k] != SKL_NONE)
+            n++;
+    if (n)
+        fmt(body + strlen(body), (int)(sizeof body - strlen(body)), "\nSecondary skills: %ld", (LONG)n);
+    {
+        DlgSpec sp;
+        memset(&sp, 0, sizeof sp);
+        sp.title = s->name;
+        sp.body = body;
+        sp.buttons = DLG_NO_BUTTONS;
+        run_dialog(&sp, CS_PHASE_MESSAGE, NULL, NULL);
+    }
+}
+
+/* The hero is in the castle now: the bottom bar shows him (RecruitHero in OpenDialog). */
+static void hired(int h)
+{
+    guest = h;
+    ctx->hired = h;
+    sfx_play(M82_BUILDTWN, SFX_ANY, SFX_PRI_NORMAL);
+    Printf("castle: hired %s\n", (ULONG)wd->heroes[h].name);
+    draw_signs();
+    draw_armies();
+    draw_resources();
 }
 
 /* ---------------------------------------------------------------- the construction dialog (castle_town.cpp) */
@@ -1498,15 +1638,32 @@ static void menu_render(void)
     }
     if (built(BUILD_CAPTAIN)) {
         static const char *const skill[4] = { "Attack Skill", "Defense Skill", "Spell Power", "Knowledge" };
+        HeroStats cap;
+        LONG v[4];
+        char n[8];
+        /* Captain::LoadDefaults' skills (Captain::GetAttack ...). TODO: the army formation */
+        battle_captain_stats(&cap, (unsigned)race, cs->name);
+        v[0] = cap.attack, v[1] = cap.defense, v[2] = cap.power, v[3] = cap.knowledge;
         for (i = 0; i < 4; i++) {
             text(&menu, 535, (WORD)(170 + 12 * i), skill[i], UI_FONT_SMALL, UI_TEXT_WHITE);
-            /* TODO: the captain's own skills (Captain::GetAttack ...) and the army formation */
-            text(&menu, 535 + 90, (WORD)(170 + 12 * i), "1", UI_FONT_SMALL, UI_TEXT_WHITE);
+            num(n, v[i]);
+            text(&menu, 535 + 90, (WORD)(170 + 12 * i), n, UI_FONT_SMALL, UI_TEXT_WHITE);
         }
     }
-    /* TODO: the kingdom's two heroes for hire (Kingdom::GetRecruits) */
-    draw(&menu, "STRIP", 3, 443, 260);
-    draw(&menu, "STRIP", 3, 443, 363);
+    /* the kingdom's two heroes for hire (Kingdom::GetRecruits), marked when not possible */
+    kingdom_recruits(wd, cs->color, recruits);
+    hire_status = castle_hire_status(wd, ctx->castle);
+    for (i = 0; i < 2; i++) {
+        WORD hy = i ? 363 : 260;
+        const SpriteRec *deny = spr("TOWNWIND", 12);
+        if (recruits[i]) {
+            recruit_stats(wd, recruits[i], &recruit_st[i]);
+            draw(&menu, hero_portrait(recruit_st[i].portrait), 0, 443, hy);
+        } else
+            draw(&menu, "STRIP", 3, 443, hy);
+        if ((!recruits[i] || hire_status != HIRE_OK) && deny)
+            draw(&menu, "TOWNWIND", 12, (WORD)(443 + 102 - 4 + 1 - (WORD)deny->w), (WORD)(hy + 93 - 2 - (WORD)deny->h));
+    }
     draw_resources_into(&menu, RES_X, RES_Y);
     draw(&menu, "TREASURY", exit_down ? 2 : 1, EXIT_X, EXIT_Y);
 }
@@ -1526,13 +1683,21 @@ static int menu_box_at(WORD x, WORD y)
     return -1;
 }
 
-/* Castle::_openConstructionDialog: returns the building to buy, BUILD_NOTHING if none. */
+/* rectHero1 / rectHero2 */
+static int menu_hero_at(WORD x, WORD y)
+{
+    return in_box(x, y, 443, 260, 102, 93) ? 0 : in_box(x, y, 443, 363, 102, 94) ? 1 : -1;
+}
+
+/* Castle::_openConstructionDialog: returns the building to buy, BUILD_NOTHING if none; a hero
+ * hired here is in menu_hired (-1 if none). */
 static ULONG construction_dialog(void)
 {
     CsInput in;
     ULONG result = BUILD_NOTHING;
     BOOL done = FALSE, was_down = FALSE;
     char t[128];
+    menu_hired = -1;
     if (!surf_alloc(&menu, SCR_W, BAR_Y))
         return BUILD_NOTHING;
     frozen = TRUE;
@@ -1553,7 +1718,13 @@ static ULONG construction_dialog(void)
         i = menu_box_at(mx, my);
         if (in_box(mx, my, EXIT_X, EXIT_Y, EXIT_W, EXIT_H))
             strcpy(t, "Exit Castle Options");
-        else if (i >= 0 && boxes[i].b != BUILD_NOTHING)
+        else if (menu_hero_at(mx, my) >= 0 && recruits[menu_hero_at(mx, my)]) {
+            const HeroStats *hs = &recruit_st[menu_hero_at(mx, my)];
+            if (hire_status != HIRE_OK)
+                strcpy(t, hire_refusal(hire_status));
+            else
+                fmt(t, sizeof t, "Recruit %s the %s", (ULONG)hs->name, (ULONG)race_name(hs->race));
+        } else if (i >= 0 && boxes[i].b != BUILD_NOTHING)
             condition(&boxes[i], t, sizeof t);
         else
             date_text(t, sizeof t, "Castle Options. ");
@@ -1571,7 +1742,13 @@ static ULONG construction_dialog(void)
             else if (in.kind == CS_IN_UP) {
                 if (in_box(in.x, in.y, EXIT_X, EXIT_Y, EXIT_W, EXIT_H))
                     done = TRUE;
-                else if ((i = menu_box_at(in.x, in.y)) >= 0 &&
+                else if ((i = menu_hero_at(in.x, in.y)) >= 0 && recruits[i]) {
+                    /* recruitHeroDialog: DialogBuyHero, then RecruitHero */
+                    if (buy_hero_dialog(&recruit_st[i], hire_status) &&
+                        (menu_hired = castle_hire_hero(wd, ctx->castle, recruits[i])) >= 0)
+                        done = TRUE;
+                    phase = CS_PHASE_MENU;
+                } else if ((i = menu_box_at(in.x, in.y)) >= 0 &&
                          (boxes[i].status == BS_LACK_RESOURCES || boxes[i].status == BS_ALLOW_BUILD)) {
                     if (buy_dialog(&boxes[i], TRUE)) {
                         result = boxes[i].b;
@@ -1579,6 +1756,9 @@ static ULONG construction_dialog(void)
                     }
                     phase = CS_PHASE_MENU;
                 }
+            } else if (in.kind == CS_IN_RIGHT && (i = menu_hero_at(in.x, in.y)) >= 0 && recruits[i]) {
+                hire_info(&recruit_st[i]);
+                phase = CS_PHASE_MENU;
             } else if (in.kind == CS_IN_RIGHT && (i = menu_box_at(in.x, in.y)) >= 0) {
                 buy_dialog(&boxes[i], FALSE);
                 phase = CS_PHASE_MENU;
@@ -1599,6 +1779,10 @@ static ULONG construction_dialog(void)
             bank_drop(big[k]);
         bank_drop(ci_picture_icn(race));
         bank_drop(ci_captain_icn(race));
+        bank_drop("SURRENDR");
+        for (k = 0; k < 2; k++)
+            if (recruits[k])
+                bank_drop(hero_portrait(recruit_st[k].portrait));
     }
     frozen = FALSE;
     phase = CS_PHASE_TOWN;
@@ -1770,6 +1954,44 @@ static ULONG recruit_dialog(unsigned level)
     return ok ? count : 0;
 }
 
+/* the monster's portrait over the dwelling info's title */
+static void dwelling_picture(Dialog *d, void *u)
+{
+    const SpriteRec *p = spr(mon_portrait((unsigned)(ULONG)u), 0);
+    if (p)
+        canvas_spr(&d->cv, p, (WORD)(d->area_x + (d->area_w - (WORD)p->w) / 2), d->top_y);
+}
+
+/* Dialog::DwellingInfo (the right-click view of a dwelling): the monster, how many wait there,
+ * the cost per troop. fheroes2 draws it in a window of its own (StandardWindow) with the
+ * recruit dialog's monster info; here the standard frame. */
+static void dwelling_info(unsigned level)
+{
+    static char body[48], cap[2][12];
+    static const UBYTE res_icon[7] = { RS_GOLD, RS_WOOD, RS_MERCURY, RS_ORE, RS_SULFUR, RS_CRYSTAL, RS_GEMS }; /* RES_* */
+    unsigned mon = castle_level_monster(cs, level);
+    const MonsterInfo *mi = monster_info(mon);
+    const SpriteRec *p = spr(mon_portrait(mon), 0);
+    DlgSpec s;
+    if (!mon)
+        return;
+    memset(&s, 0, sizeof s);
+    s.title = mi->plural;
+    fmt(body, sizeof body, "Available: %ld", (LONG)cs->dwelling[level]);
+    s.body = body;
+    s.top_h = (WORD)((p ? p->h : 0) + 6);
+    s.buttons = DLG_NO_BUTTONS;
+    num(cap[0], mi->gold);
+    s.icons[0].bank = BANK_RESOURCE, s.icons[0].index = RS_GOLD, strcpy(s.icons[0].caption, cap[0]);
+    s.nicons = 1;
+    if (mi->res != RES_NONE) {
+        num(cap[1], mi->res_amount);
+        s.icons[1].bank = BANK_RESOURCE, s.icons[1].index = res_icon[mi->res], strcpy(s.icons[1].caption, cap[1]);
+        s.nicons = 2;
+    }
+    run_dialog(&s, CS_PHASE_MESSAGE, dwelling_picture, (void *)(ULONG)mon);
+}
+
 /* Castle::RecruitMonster: into the garrison, or the guest hero's army if it is full. */
 static void recruit(unsigned level)
 {
@@ -1787,6 +2009,1077 @@ static void recruit(unsigned level)
     Printf("castle: recruited %ld %s\n", (LONG)got, (ULONG)monster_info(castle_level_monster(cs, level))->plural);
     draw_armies();
     draw_resources();
+}
+
+/* ---------------------------------------------------------------- full-screen windows: guild, well */
+
+static Surf full;      /* the mage guild's and the well's 640 x 480 picture */
+static int full_ov = -1;
+static const char *full_status = "";
+static BOOL full_exit_down;
+
+#define GW_EXIT_X 579  /* WELLXTRA's EXIT: 640 - its width, on the status bar line */
+
+/* Copy w x h pixels from (sx, sy) of a bank image into the window at (dx, dy), no mask (for
+ * parts of opaque pieces at any x). */
+static void full_part(const char *bank, unsigned index, WORD sx, WORD sy, WORD w, WORD h, WORD dx, WORD dy)
+{
+    const SpriteRec *r = spr(bank, index);
+    Surf t;
+    UBYTE *src[8], *dst[8];
+    if (!r || !surf_alloc(&t, (UWORD)r->w, (UWORD)r->h))
+        return;
+    draw(&t, bank, index, 0, 0);
+    surf_planes(&t, src);
+    surf_planes(&full, dst);
+    rect_copy(dst, surf_bpr(&full), dx, dy, src, surf_bpr(&t), sx, sy, w, h);
+    surf_free(&t);
+}
+
+/* The status bar text, centred in the bar from x0 to x1 */
+static void full_text_bar(WORD x0, WORD x1, const char *t)
+{
+    UBYTE *pl[8];
+    TextClip tc;
+    surf_planes(&full, pl);
+    tc.x0 = x0, tc.x1 = x1, tc.y0 = BAR_Y, tc.y1 = BAR_Y + 19;
+    text_draw_clip(pl, surf_bpr(&full), &tc, (WORD)((x0 + x1) / 2 - (WORD)text_width(t, UI_FONT_NORMAL) / 2), BAR_Y + 2, t,
+                   UI_FONT_NORMAL, UI_TEXT_WHITE);
+}
+
+static BOOL full_open(void)
+{
+    UBYTE *pl[8];
+    if (!surf_alloc(&full, SCR_W, SCR_H))
+        return FALSE;
+    frozen = TRUE;
+    full_exit_down = FALSE;
+    surf_planes(&full, pl);
+    full_ov = ov_push(pl, surf_bpr(&full), 0, 0, SCR_W, SCR_H);
+    return TRUE;
+}
+
+static void full_close(void)
+{
+    note_fast();
+    ov_pop(full_ov);
+    full_ov = -1;
+    frame(); /* the town is back on screen before the window's memory goes */
+    frame();
+    surf_free(&full);
+    frozen = FALSE;
+    status_text[0] = 1;
+}
+
+/* ---------------------------------------------------------------- the mage guild (castle_mageguild.cpp) */
+
+/* Spell::IndexSprite in SPELLS.ICN; fheroes2 made the mass spells' pictures (60..65, 73)
+ * itself: the single spell's instead (as battlebook.c). */
+static unsigned spell_icon(unsigned sp)
+{
+    unsigned i = spell_info(sp)->sprite;
+    switch (i) {
+    case 60: return 6;
+    case 61: return 14;
+    case 62: return 1;
+    case 63: return 7;
+    case 64: return 3;
+    case 65: return 15;
+    case 73: return 18;
+    default: return i < 60 ? i : 0;
+    }
+}
+
+/* Spell::GetDescription with %{count} as the spell's extra value (no hero: getSpellDescription). */
+static void spell_text(unsigned sp, char *out, int n)
+{
+    const char *d = spell_description(sp), *p = strstr(d, "%{count}");
+    if (p) {
+        char v[12];
+        int k = (int)(p - d) < n - 1 ? (int)(p - d) : n - 1;
+        memcpy(out, d, (size_t)k);
+        out[k] = 0;
+        num(v, spell_info(sp)->extra);
+        strncat(out, v, (size_t)(n - 1 - (int)strlen(out)));
+        strncat(out, p + 8, (size_t)(n - 1 - (int)strlen(out)));
+    } else {
+        strncpy(out, d, (size_t)n - 1);
+        out[n - 1] = 0;
+    }
+}
+
+static void spell_picture(Dialog *d, void *u)
+{
+    unsigned sp = (unsigned)(ULONG)u;
+    const SpriteRec *r = spr("SPELLS", spell_icon(sp));
+    char cap[48];
+    WORD y = d->top_y;
+    if (r)
+        canvas_spr(&d->cv, r, (WORD)(d->area_x + (d->area_w - (WORD)r->w) / 2), y);
+    fmt(cap, sizeof cap, "%s [%ld]", (ULONG)spell_info(sp)->name, (LONG)spell_info(sp)->cost);
+    text_draw_box(d->cv.plane, d->cv.bpr, d->area_x, (WORD)(y + (r ? (WORD)r->h : 0) + 4), d->area_w, 11, cap, UI_FONT_SMALL,
+                  UI_TEXT_WHITE, UI_ALIGN_CENTRE);
+}
+
+/* SpellDialogElement::showPopup: OK for a left click, none for the right-click view. */
+static void spell_popup(unsigned sp, BOOL ok)
+{
+    static char body[300];
+    const SpriteRec *r = spr("SPELLS", spell_icon(sp));
+    DlgSpec s;
+    spell_text(sp, body, sizeof body);
+    memset(&s, 0, sizeof s);
+    s.body = body;
+    s.top_h = (WORD)((r ? r->h : 0) + 4 + 11 + 6);
+    s.buttons = ok ? DLG_OK : DLG_NO_BUTTONS;
+    run_dialog(&s, CS_PHASE_MESSAGE, spell_picture, (void *)(ULONG)sp);
+}
+
+static struct {
+    UBYTE spell[GUILD_LEVELS][4];
+    UBYTE count[GUILD_LEVELS];   /* scrolls per row */
+} gd;
+
+/* SpellsInOneRow::setPosition: the scroll's top left (open or folded) */
+static void guild_scroll(int lvl, int i, BOOL open, WORD *x, WORD *y, WORD *w, WORD *h)
+{
+    const SpriteRec *s = spr("TOWNWIND", open ? 0 : 1);
+    WORD sw = s ? (WORD)s->w : (open ? 106 : 61), sh = s ? (WORD)s->h : (open ? 94 : 79);
+    *x = (WORD)(250 + i * 110 - sw / 2);
+    *y = (WORD)(365 - 90 * (lvl - 1) + (open ? 0 : 7));
+    *w = sw, *h = sh;
+}
+
+static int guild_spell_at(WORD x, WORD y, int *lvl)
+{
+    int l, i;
+    for (l = 1; l <= GUILD_LEVELS; l++)
+        for (i = 0; i < gd.count[l - 1]; i++) {
+            WORD sx, sy, sw, sh;
+            if (!gd.spell[l - 1][i])
+                continue;
+            guild_scroll(l, i, TRUE, &sx, &sy, &sw, &sh);
+            if (in_box(x, y, sx, sy, sw, sh)) {
+                *lvl = l;
+                return gd.spell[l - 1][i];
+            }
+        }
+    return 0;
+}
+
+/* The spell's name under its icon, on up to two lines 78 pixels wide (Text::draw with a width). */
+static void guild_name(WORD x, WORD y, const char *name)
+{
+    char a[40], b[40];
+    int k, cut = -1;
+    UBYTE *pl[8];
+    surf_planes(&full, pl);
+    strncpy(a, name, sizeof a - 1);
+    a[sizeof a - 1] = 0;
+    b[0] = 0;
+    if (text_width(a, UI_FONT_SMALL) > 78) {
+        for (k = 0; a[k]; k++)
+            if (a[k] == ' ') {
+                char t = a[k];
+                a[k] = 0;
+                if (text_width(a, UI_FONT_SMALL) <= 78)
+                    cut = k;
+                a[k] = t;
+            }
+        if (cut > 0) {
+            strcpy(b, a + cut + 1);
+            a[cut] = 0;
+        }
+    }
+    text_draw_box(pl, surf_bpr(&full), x, y, 78, 11, a, UI_FONT_SMALL, UI_TEXT_WHITE, UI_ALIGN_CENTRE);
+    if (b[0])
+        text_draw_box(pl, surf_bpr(&full), x, (WORD)(y + 11), 78, 11, b, UI_FONT_SMALL, UI_TEXT_WHITE, UI_ALIGN_CENTRE);
+}
+
+static void guild_bar(void)
+{
+    const SpriteRec *b = spr("SMALLBAR", 0);
+    WORD bw = (WORD)(GW_EXIT_X - 21 - 21), bx = 21; /* between the previous / next town buttons */
+    WORD half = (WORD)(bw / 2);
+    draw(&full, "SMALLBAR", 1, 0, BAR_Y);
+    if (b) {
+        /* SMALLBAR's first column is black: the bar from its column 1, its right end at the end */
+        full_part("SMALLBAR", 0, 1, 0, half, 19, bx, BAR_Y);
+        full_part("SMALLBAR", 0, (WORD)(b->w - (bw - half)), 0, (WORD)(bw - half), 19, (WORD)(bx + half), BAR_Y);
+    }
+    draw(&full, "SMALLBAR", 3, (WORD)(GW_EXIT_X - 21), BAR_Y);
+    draw(&full, "WELLXTRA", full_exit_down ? 1 : 0, GW_EXIT_X, BAR_Y);
+    /* the text's room: 16 pixels in from the left button, the bar's width (StatusBar::setRoi) */
+    full_text_bar(16, (WORD)(16 + bw), full_status);
+    mark(0, BAR_Y, SCR_W, SCR_H - BAR_Y);
+}
+
+static void guild_render(void)
+{
+    static const char *const icn[6] = { "MAGEGLDK", "MAGEGLDB", "MAGEGLDS", "MAGEGLDW", "MAGEGLDZ", "MAGEGLDN" };
+    int lvl = castle_mage_guild_level(cs), l, i;
+    const SpriteRec *g = spr(icn[race], (unsigned)(lvl - 1));
+    draw(&full, "STONEBAK", 0, 0, 0);
+    /* renderMageGuildBuilding: centred on x 100, standing on line 290 */
+    if (g)
+        draw(&full, icn[race], (unsigned)(lvl - 1), (WORD)(100 - (WORD)g->w / 2), (WORD)(290 - (WORD)g->h));
+    for (l = 1; l <= GUILD_LEVELS; l++) {
+        int n = castle_guild_spells(cs, l, gd.spell[l - 1]);
+        gd.count[l - 1] = (UBYTE)mageguild_max_spells(l, castle_has_library_capability(cs));
+        for (i = n; i < 4; i++)
+            gd.spell[l - 1][i] = 0;
+        for (i = 0; i < gd.count[l - 1]; i++) {
+            WORD x, y, w, h;
+            unsigned sp = gd.spell[l - 1][i];
+            guild_scroll(l, i, sp != 0, &x, &y, &w, &h);
+            draw(&full, "TOWNWIND", sp ? 0 : 1, x, y);
+            if (sp) {
+                const SpriteRec *ic = spr("SPELLS", spell_icon(sp));
+                if (ic)
+                    draw(&full, "SPELLS", spell_icon(sp), (WORD)(x + 3 + (w - (WORD)ic->w) / 2), (WORD)(y + 31 - (WORD)ic->h / 2));
+                guild_name((WORD)(x + 18), (WORD)(y + 57), spell_info(sp)->name);
+            }
+        }
+    }
+    guild_bar();
+    mark(0, 0, SCR_W, SCR_H);
+}
+
+/* purchaseSpellBookIfNecessary + Heroes::BuySpellBook's dialogs */
+static void offer_spell_book(void)
+{
+    static char body[200];
+    Hero *h;
+    DlgSpec s;
+    int32_t cost[RS_COUNT];
+    if (guest < 0 || herostats_has_spell_book(&(h = &wd->heroes[guest])->st))
+        return;
+    memset(&s, 0, sizeof s);
+    s.title = h->name;
+    s.body = body;
+    {
+        int k, used = 0;
+        for (k = 0; k < HERO_ARTIFACTS; k++)
+            used += h->st.artifacts[k] != ART_UNKNOWN;
+        if (used >= HERO_ARTIFACTS) {
+            message(h->name, "You must purchase a spell book to use the mage guild, but you currently have no room for a spell book. "
+                             "Try giving one of your artifacts to another hero.");
+            return;
+        }
+    }
+    s.nicons = 1;
+    s.icons[0].bank = BANK_ARTIFACT;
+    s.icons[0].index = ART_MAGIC_BOOK;
+    strcpy(s.icons[0].caption, "Magic Book");
+    memset(cost, 0, sizeof cost);
+    cost[RS_GOLD] = SPELL_BOOK_GOLD;
+    fmt(body, sizeof body, "To cast spells, you must first buy a spell book for %ld gold.", (LONG)SPELL_BOOK_GOLD);
+    if (!kingdom_can_pay(kg, cost)) {
+        strcat(body, " Unfortunately, you seem to be a little short of cash at the moment.");
+        s.buttons = DLG_OK;
+        run_dialog(&s, CS_PHASE_INFO, NULL, NULL);
+        return;
+    }
+    strcat(body, " Do you wish to buy one?");
+    s.buttons = DLG_YES_NO;
+    if (run_dialog(&s, CS_PHASE_INFO, NULL, NULL) != DLG_BUTTON_YES)
+        return;
+    if (castle_give_spell_book(cs, &h->st)) {
+        kingdom_pay(kg, cost);
+        Printf("castle: %s bought a spell book\n", (ULONG)h->name);
+        draw_resources();
+    }
+}
+
+/* Castle::_openMageGuild */
+static void guild_screen(void)
+{
+    CsInput in;
+    BOOL done = FALSE, was_down = FALSE;
+    const char *dflt = guest >= 0 && herostats_has_spell_book(&wd->heroes[guest].st)
+                           ? "The spells the hero can learn have been added to their book."
+                           : "The above spells are available here.";
+    if (castle_mage_guild_level(cs) < 1 || !full_open())
+        return;
+    full_status = dflt;
+    guild_render();
+    phase = CS_PHASE_GUILD;
+    q_tail = q_head;
+    while (!done && !quit) {
+        const char *st;
+        BOOL down;
+        int l;
+        frame();
+        st = in_box(mx, my, GW_EXIT_X, BAR_Y, 61, 19) ? "Exit Mage Guild" : dflt;
+        down = lmb && in_box(mx, my, GW_EXIT_X, BAR_Y, 61, 19);
+        if (st != full_status || down != was_down) {
+            full_status = st;
+            full_exit_down = was_down = down;
+            guild_bar();
+            ov_redraw(full_ov);
+        }
+        while (!done && pop(&in)) {
+            unsigned sp;
+            if (in.kind == CS_IN_KEY && ((in.code & 0x7F) == K_ESC || (in.code & 0x7F) == K_RETURN))
+                done = TRUE;
+            else if (in.kind == CS_IN_UP && in_box(in.x, in.y, GW_EXIT_X, BAR_Y, 61, 19))
+                done = TRUE;
+            else if ((in.kind == CS_IN_UP || in.kind == CS_IN_RIGHT) && (sp = (unsigned)guild_spell_at(in.x, in.y, &l))) {
+                spell_popup(sp, in.kind == CS_IN_UP);
+                phase = CS_PHASE_GUILD;
+            }
+        }
+    }
+    full_close();
+    {
+        static const char *const big[] = { "STONEBAK", "SPELLS", "WELLXTRA", "MAGEGLDK", "MAGEGLDB", "MAGEGLDS", "MAGEGLDW",
+                                           "MAGEGLDZ", "MAGEGLDN" };
+        int k;
+        for (k = 0; k < 9; k++)
+            bank_drop(big[k]);
+    }
+    phase = CS_PHASE_TOWN;
+}
+
+/* ---------------------------------------------------------------- the tavern (castle_tavern.cpp) */
+
+#define TAV_W 188
+#define TAV_H 100
+
+/* AnimationDialogElement( TAVWIN, { 0, 1 }, 0 ): the frame, the room, the barkeep's frame f */
+static void tavern_picture(Dialog *d, void *u, ULONG f)
+{
+    const SpriteRec *room = spr("TAVWIN", 1), *a;
+    WORD x = (WORD)(d->area_x + (d->area_w - TAV_W) / 2), y = (WORD)(d->top_y + 17 + 10), ix = 3, iy = 3;
+    unsigned k = ci_anim_index("TAVWIN", 0, (unsigned)f);
+    (void)u;
+    if (f == 0) {
+        text_draw_box(d->cv.plane, d->cv.bpr, d->area_x, d->top_y, d->area_w, 17, ci_name(race, BUILD_TAVERN), UI_FONT_NORMAL,
+                      UI_TEXT_YELLOW, UI_ALIGN_CENTRE);
+        canvas_spr(&d->cv, spr("TAVWIN", 0), x, y);
+    }
+    if (room) {
+        ix = (WORD)((TAV_W - (WORD)room->w) / 2), iy = (WORD)((TAV_H - (WORD)room->h) / 2);
+        canvas_spr(&d->cv, room, (WORD)(x + ix), (WORD)(y + iy));
+    }
+    if (k && (a = spr("TAVWIN", k)))
+        canvas_spr(&d->cv, a, (WORD)(x + ix + a->ox), (WORD)(y + iy + a->oy));
+}
+
+static void tavern_dialog(void)
+{
+    static char body[400];
+    char rumour[256];
+    DlgSpec s;
+    world_rumour(wd, rumour, sizeof rumour);
+    strcpy(body, "A generous tip for the barkeep yields the following rumor:\n\n");
+    strncat(body, rumour, sizeof body - strlen(body) - 1);
+    memset(&s, 0, sizeof s);
+    s.body = body;
+    s.top_h = 17 + 10 + TAV_H + 10;
+    s.buttons = DLG_OK;
+    dlg_anim = tavern_picture;
+    run_dialog(&s, CS_PHASE_MESSAGE, NULL, NULL);
+    bank_drop("TAVWIN");
+}
+
+/* ---------------------------------------------------------------- the marketplace (dialog_marketplace.cpp) */
+
+static struct {
+    int from, to;          /* RS_*, -1 none (Resource::UNKNOWN) */
+    ULONG seek, max_seek;  /* the scrollbar: trades of one unit (of what is bought, or sold for gold) */
+    ULONG max_sell, max_buy;
+    BOOL first;            /* firstExchange */
+    int pressed;           /* CS_MK_* held down, -1 none */
+    Dialog *d;
+} mk;
+
+#define MK_W 244
+
+static ULONG mk_rate(void) { return trade_cost(kingdom_marketplaces(wd, cs->color), mk.from, mk.to); }
+static BOOL mk_trading(void)
+{
+    return mk.from >= 0 && mk.to >= 0 && mk.from != mk.to && kg->res[mk.from] > 0 && (mk.to == RS_GOLD || mk.max_buy);
+}
+static ULONG mk_sell(void) { return mk.to == RS_GOLD ? mk.seek : mk.seek * mk_rate(); }
+static ULONG mk_buy(void) { return mk.to == RS_GOLD ? mk.seek * mk_rate() : mk.seek; }
+
+/* The clickable places, canvas relative (the dialog's text area is TradeWindowGUI's pos_rt). */
+static BOOL mk_rect(int what, WORD *x, WORD *y, WORD *w, WORD *h)
+{
+    static const UBYTE cell[7][2] = { { 0, 0 }, { 37, 0 }, { 74, 0 }, { 0, 37 }, { 37, 37 }, { 74, 37 }, { 37, 74 } };
+    Dialog *d = mk.d;
+    WORD ox = d->area_x, oy = d->area_y;
+    *w = 34, *h = 34;
+    if (what < CS_MK_TO) {
+        *x = (WORD)(ox + cell[what][0]), *y = (WORD)(oy + 190 + cell[what][1]);
+        return TRUE;
+    }
+    if (what < CS_MK_LEFT) {
+        *x = (WORD)(ox + 136 + cell[what - CS_MK_TO][0]), *y = (WORD)(oy + 190 + cell[what - CS_MK_TO][1]);
+        return TRUE;
+    }
+    switch (what) {
+    case CS_MK_LEFT: *x = (WORD)(ox + 11), *y = (WORD)(oy + 129), *w = 14, *h = 14; return mk_trading();
+    case CS_MK_RIGHT: *x = (WORD)(ox + 220), *y = (WORD)(oy + 129), *w = 14, *h = 14; return mk_trading();
+    case CS_MK_MAX:
+        *w = (WORD)text_width("Max", UI_FONT_SMALL), *h = 11;
+        *x = (WORD)(ox + (MK_W - *w) / 2 - 5), *y = (WORD)(oy + 80);
+        return mk_trading();
+    case CS_MK_TRADE: *x = (WORD)(ox + (MK_W - 96) / 2), *y = (WORD)(oy + 150), *w = 96, *h = 25; return mk_trading();
+    case CS_MK_EXIT: *x = (WORD)(ox + 68 + (MK_W - 96) / 2), *y = (WORD)(oy + d->area_h - 25), *w = 96, *h = 25; return TRUE;
+    default: return FALSE;
+    }
+}
+
+static int mk_at(WORD sx, WORD sy)
+{
+    int k;
+    for (k = 0; k <= CS_MK_EXIT; k++) {
+        WORD x, y, w, h;
+        if (mk_rect(k, &x, &y, &w, &h) && in_box((WORD)(sx - mk.d->x), (WORD)(sy - mk.d->y), x, y, w, h))
+            return k;
+    }
+    return -1;
+}
+
+static void cv_text(Canvas *cv, WORD x, WORD y, const char *t, int font, int colour)
+{
+    text_draw(cv->plane, cv->bpr, x, y, t, font, colour);
+}
+
+/* fheroes2 multi-line Text::draw( x, y, width ): word-wrapped lines, each centred */
+static void cv_wrapped(Canvas *cv, WORD x, WORD y, WORD w, const char *t)
+{
+    char line[64];
+    while (*t) {
+        int len = 0, last = -1;
+        while (t[len] && len < 63) {
+            line[len] = t[len];
+            line[len + 1] = 0;
+            if (t[len] == ' ')
+                last = len;
+            if (text_width(line, UI_FONT_NORMAL) > (UWORD)w) {
+                if (last > 0)
+                    len = last;
+                break;
+            }
+            len++;
+        }
+        line[len] = 0;
+        text_draw_box(cv->plane, cv->bpr, x, y, w, 17, line, UI_FONT_NORMAL, UI_TEXT_WHITE, UI_ALIGN_CENTRE);
+        y += 17;
+        t += len;
+        while (*t == ' ')
+            t++;
+    }
+}
+
+static const char *const res_name[RS_COUNT] = { "wood", "mercury", "ore", "sulfur", "crystal", "gems", "gold" };
+
+static void mk_draw(Dialog *d, void *u)
+{
+    Canvas *cv = &d->cv;
+    WORD ox = d->area_x, oy = d->area_y, x, y, w, h;
+    char t[120];
+    int k;
+    ULONG rate = mk_rate();
+    (void)u;
+    text_draw_box(cv->plane, cv->bpr, ox, (WORD)(oy + 2), MK_W, 17, "Marketplace", UI_FONT_NORMAL, UI_TEXT_YELLOW, UI_ALIGN_CENTRE);
+    if (!mk_trading()) {
+        cv_wrapped(cv, ox, (WORD)(oy + 32 + 2), MK_W,
+                   mk.first && (mk.from == mk.to || !mk.max_buy || mk.from < 0 || mk.to < 0)
+                       ? "Please inspect our fine wares. If you feel like offering a trade, click on the items you wish to trade with and for."
+                       : "You have received quite a bargain. I expect to make no profit on the deal. Can I interest you in any of my other wares?");
+    } else {
+        const SpriteRec *bar = spr("TRADPOST", 1), *rf = spr("RESOURCE", (unsigned)mk.from), *rt = spr("RESOURCE", (unsigned)mk.to);
+        WORD bw = bar ? (WORD)bar->w : 230, sx = (WORD)(ox + (MK_W - bw) / 2 + 22);
+        canvas_spr(cv, bar, (WORD)(ox + (MK_W - bw) / 2 - 2), (WORD)(oy + 128));
+        /* the slider over the scrollbar's 187 pixels */
+        canvas_spr(cv, spr("TRADPOST", 2), (WORD)(sx + (mk.max_seek ? (LONG)(187 - 17) * (LONG)mk.seek / (LONG)mk.max_seek : 0)),
+                   (WORD)(oy + 131 + 1));
+        if (mk.to == RS_GOLD)
+            fmt(t, sizeof t, "I can offer you %ld for 1 unit of %s.", (LONG)rate, (ULONG)res_name[mk.from]);
+        else
+            fmt(t, sizeof t, "I can offer you 1 unit of %s for %ld units of %s.", (ULONG)res_name[mk.to], (LONG)rate,
+                (ULONG)res_name[mk.from]);
+        cv_wrapped(cv, ox, (WORD)(oy + 32 + 2), MK_W, t);
+        if (rf)
+            canvas_spr(cv, rf, (WORD)(ox + (MK_W - (WORD)rf->w + 1) / 2 - 70), (WORD)(oy + 115 - (WORD)rf->h));
+        if (rt)
+            canvas_spr(cv, rt, (WORD)(ox + (MK_W - (WORD)rt->w + 1) / 2 + 70), (WORD)(oy + 115 - (WORD)rt->h));
+        canvas_spr(cv, spr("TRADPOST", 0), (WORD)(ox + (MK_W - 43) / 2), (WORD)(oy + 90));
+        cv_text(cv, (WORD)(ox + (MK_W - (WORD)text_width("Max", UI_FONT_SMALL)) / 2 - 5), (WORD)(oy + 80 + 2), "Max", UI_FONT_SMALL,
+                UI_TEXT_YELLOW);
+        cv_text(cv, (WORD)(ox + (MK_W - (WORD)text_width("Min", UI_FONT_SMALL)) / 2 - 5), (WORD)(oy + 103 + 2), "Min", UI_FONT_SMALL,
+                UI_TEXT_YELLOW);
+        cv_text(cv, (WORD)(ox + (MK_W - (WORD)text_width("Qty to trade", UI_FONT_SMALL)) / 2), (WORD)(oy + 115 + 2), "Qty to trade",
+                UI_FONT_SMALL, UI_TEXT_WHITE);
+        mk_rect(CS_MK_LEFT, &x, &y, &w, &h);
+        canvas_spr(cv, spr("TRADPOST", mk.pressed == CS_MK_LEFT ? 4 : 3), x, y);
+        mk_rect(CS_MK_RIGHT, &x, &y, &w, &h);
+        canvas_spr(cv, spr("TRADPOST", mk.pressed == CS_MK_RIGHT ? 6 : 5), x, y);
+        mk_rect(CS_MK_TRADE, &x, &y, &w, &h);
+        canvas_spr(cv, spr("TRADPOST", mk.pressed == CS_MK_TRADE ? 16 : 15), x, y);
+        /* RedrawInfoBuySell */
+        fmt(t, sizeof t, "-%ld (%ld)", (LONG)mk_sell(), (LONG)(mk.max_sell - mk_sell()));
+        cv_text(cv, (WORD)(ox + MK_W / 2 - 70 - ((WORD)text_width(t, UI_FONT_SMALL) + 1) / 2), (WORD)(oy + 116), t, UI_FONT_SMALL,
+                UI_TEXT_WHITE);
+        fmt(t, sizeof t, "+%ld (%ld)", (LONG)mk_buy(), (LONG)(kg->res[mk.to] + (LONG)mk_buy()));
+        cv_text(cv, (WORD)(ox + MK_W / 2 + 70 - ((WORD)text_width(t, UI_FONT_SMALL) + 1) / 2), (WORD)(oy + 116), t, UI_FONT_SMALL,
+                UI_TEXT_WHITE);
+    }
+    /* the two resource panels (RedrawFromResource, RedrawToResource) */
+    cv_text(cv, (WORD)(ox + (108 - (WORD)text_width("Your Resources", UI_FONT_SMALL)) / 2), (WORD)(oy + 190 - 15 + 2), "Your Resources",
+            UI_FONT_SMALL, UI_TEXT_WHITE);
+    cv_text(cv, (WORD)(ox + 136 + (108 - (WORD)text_width("Available Trades", UI_FONT_SMALL)) / 2), (WORD)(oy + 190 - 15 + 2),
+            "Available Trades", UI_FONT_SMALL, UI_TEXT_WHITE);
+    for (k = 0; k < RS_COUNT; k++) {
+        mk_rect(CS_MK_FROM + k, &x, &y, &w, &h);
+        canvas_spr(cv, spr("TRADPOST", (unsigned)(7 + k)), x, y);
+        num(t, kg->res[k]);
+        cv_text(cv, (WORD)(x + (34 - (WORD)text_width(t, UI_FONT_SMALL)) / 2), (WORD)(y + 23), t, UI_FONT_SMALL, UI_TEXT_WHITE);
+        if (mk.from == k)
+            canvas_spr(cv, spr("TRADPOST", 14), (WORD)(x - 2), (WORD)(y - 2));
+        mk_rect(CS_MK_TO + k, &x, &y, &w, &h);
+        canvas_spr(cv, spr("TRADPOST", (unsigned)(7 + k)), x, y);
+        if (mk.from >= 0) {
+            if (mk.from == k)
+                strcpy(t, "n/a");
+            else
+                fmt(t, sizeof t, "1/%ld", (LONG)trade_cost(kingdom_marketplaces(wd, cs->color), mk.from, k));
+            cv_text(cv, (WORD)(x + (34 - (WORD)text_width(t, UI_FONT_SMALL)) / 2), (WORD)(y + 23), t, UI_FONT_SMALL, UI_TEXT_WHITE);
+        }
+        if (mk.to == k && mk.from >= 0)
+            canvas_spr(cv, spr("TRADPOST", 14), (WORD)(x - 2), (WORD)(y - 2));
+    }
+    mk_rect(CS_MK_EXIT, &x, &y, &w, &h);
+    canvas_spr(cv, spr("TRADPOST", mk.pressed == CS_MK_EXIT ? 18 : 17), x, y);
+}
+
+/* the click from / to: the new maxima, the quantity back to nothing */
+static void mk_select(void)
+{
+    ULONG rate = mk_rate();
+    mk.max_sell = mk.from >= 0 && kg->res[mk.from] > 0 ? (ULONG)kg->res[mk.from] : 0;
+    mk.max_buy = rate ? (mk.to == RS_GOLD ? mk.max_sell * rate : mk.max_sell / rate) : 0;
+    mk.max_seek = mk.to == RS_GOLD ? mk.max_sell : mk.max_buy;
+    mk.seek = 0;
+}
+
+/* One input of Dialog::Marketplace's loop: 1 redraw, -1 close, 0 nothing. */
+static int mk_input(const CsInput *in)
+{
+    int k = mk_at(in->x, in->y);
+    if (in->kind == CS_IN_KEY)
+        return (in->code & 0x7F) == K_ESC || (in->code & 0x7F) == K_RETURN ? -1 : 0;
+    if (in->kind == CS_IN_DOWN) {
+        if (k == CS_MK_LEFT || k == CS_MK_RIGHT || k == CS_MK_TRADE || k == CS_MK_EXIT) {
+            mk.pressed = k;
+            return 1;
+        }
+        /* the scrollbar: the slider to where it was clicked */
+        if (mk_trading() && mk.max_seek) {
+            WORD sx = (WORD)(mk.d->x + mk.d->area_x + (MK_W - 230) / 2 + 22), sy = (WORD)(mk.d->y + mk.d->area_y + 131);
+            if (in_box(in->x, in->y, sx, sy, 187, 11)) {
+                LONG p = in->x - sx - 8;
+                mk.seek = p <= 0 ? 0 : (ULONG)((p * (LONG)mk.max_seek + (187 - 17) / 2) / (187 - 17));
+                if (mk.seek > mk.max_seek)
+                    mk.seek = mk.max_seek;
+                return 1;
+            }
+        }
+        return 0;
+    }
+    if (in->kind == CS_IN_RIGHT)
+        return 0;
+    if (in->kind != CS_IN_UP)
+        return 0;
+    if (mk.pressed >= 0 && k != mk.pressed) {
+        mk.pressed = -1;
+        return 1;
+    }
+    mk.pressed = -1;
+    if (k == CS_MK_EXIT)
+        return -1;
+    if (k >= CS_MK_FROM && k < CS_MK_TO) {
+        mk.from = k - CS_MK_FROM;
+        mk_select();
+    } else if (k >= CS_MK_TO && k < CS_MK_LEFT) {
+        mk.to = k - CS_MK_TO;
+        mk_select();
+    } else if (k == CS_MK_LEFT) {
+        if (mk.seek)
+            mk.seek--;
+    } else if (k == CS_MK_RIGHT) {
+        if (mk.seek < mk.max_seek)
+            mk.seek++;
+    } else if (k == CS_MK_MAX) {
+        mk.seek = mk.max_seek;
+    } else if (k == CS_MK_TRADE && mk.seek) {
+        ULONG sell = mk_sell(), buy = mk_buy();
+        kg->res[mk.from] -= (LONG)sell;
+        kg->res[mk.to] += (LONG)buy;
+        Printf("castle: traded %ld %s for %ld %s\n", (LONG)sell, (ULONG)res_name[mk.from], (LONG)buy, (ULONG)res_name[mk.to]);
+        mk.first = FALSE;
+        mk.from = mk.to = -1;
+        mk_select();
+    } else
+        return 0;
+    return 1;
+}
+
+static void market_dialog(void)
+{
+    DlgSpec s;
+    CsInput in;
+    int o, was = phase, r = 0;
+    BOOL was_frozen = frozen;
+    memset(&mk, 0, sizeof mk);
+    mk.from = mk.to = -1;
+    mk.first = TRUE;
+    mk.pressed = -1;
+    memset(&s, 0, sizeof s);
+    s.buttons = DLG_NO_BUTTONS;
+    s.top_h = 297 + 40 - 10; /* FrameBox( 297, true ): the box and its buttons' row */
+    if (!dialog_layout(&dlg, &s, SCR_H))
+        return;
+    mk.d = &dlg;
+    note_fast();
+    frozen = TRUE;
+    grab(dlg.cv.plane, dlg.cv.bpr, dlg.x, dlg.y, dlg.cv.w, dlg.cv.h);
+    dialog_render(&dlg);
+    mk_draw(&dlg, NULL);
+    o = ov_push(dlg.cv.plane, dlg.cv.bpr, dlg.x, dlg.y, dlg.cv.w, dlg.cv.h);
+    dlg_open = TRUE;
+    phase = CS_PHASE_MARKET;
+    q_tail = q_head;
+    while (r >= 0 && !quit) {
+        frame();
+        while (r >= 0 && pop(&in))
+            if ((r = mk_input(&in)) > 0) {
+                dialog_render(&dlg); /* the frame is opaque inside: drawing it again clears the box */
+                mk_draw(&dlg, NULL);
+                ov_redraw(o);
+            }
+    }
+    ov_pop(o);
+    dlg_open = FALSE;
+    mk.d = NULL;
+    dialog_free(&dlg);
+    frame();
+    frozen = was_frozen;
+    phase = was;
+    q_tail = q_head;
+    bank_drop("TRADPOST");
+    draw_resources();
+}
+
+/* ---------------------------------------------------------------- the shipyard (dialog_buyboat.cpp) */
+
+static void boat_picture(Dialog *d, void *u)
+{
+    const SpriteRec *b = spr("BOATWIND", 0);
+    WORD y = d->top_y, bh = b ? (WORD)b->h : 58;
+    (void)u;
+    text_draw_box(d->cv.plane, d->cv.bpr, d->area_x, y, d->area_w, 17, "Build a new ship:", UI_FONT_NORMAL, UI_TEXT_WHITE,
+                  UI_ALIGN_CENTRE);
+    if (b)
+        canvas_spr(&d->cv, b, (WORD)(d->area_x + (d->area_w - (WORD)b->w) / 2), (WORD)(y + 17 + 10));
+    text_draw_box(d->cv.plane, d->cv.bpr, d->area_x, (WORD)(y + 17 + 10 + bh + 10), d->area_w, 17, "Resource cost:",
+                  UI_FONT_NORMAL, UI_TEXT_WHITE, UI_ALIGN_CENTRE);
+}
+
+/* Dialog::BuyBoat( AllowBuyBoat( true ) ), then Castle::BuyBoat */
+static void shipyard_dialog(void)
+{
+    static char cap[2][12];
+    DlgSpec s;
+    int32_t cost[RS_COUNT], ch[2];
+    const SpriteRec *b = spr("BOATWIND", 0);
+    BOOL allow;
+    int n;
+    memset(cost, 0, sizeof cost);
+    cost[RS_GOLD] = BOAT_COST_GOLD;
+    cost[RS_WOOD] = BOAT_COST_WOOD;
+    allow = kingdom_can_pay(kg, cost) && !castle_has_boat(wd, ctx->castle) && castle_boat_tile(wd, ctx->castle) >= 0;
+    memset(&s, 0, sizeof s);
+    s.top_h = (WORD)(17 + 10 + (b ? b->h : 58) + 10 + 17);
+    s.buttons = allow ? DLG_OK_CANCEL : DLG_OK;
+    num(cap[0], BOAT_COST_GOLD);
+    num(cap[1], BOAT_COST_WOOD);
+    s.nicons = 2;
+    s.icons[0].bank = BANK_RESOURCE, s.icons[0].index = RS_GOLD, strcpy(s.icons[0].caption, cap[0]);
+    s.icons[1].bank = BANK_RESOURCE, s.icons[1].index = RS_WOOD, strcpy(s.icons[1].caption, cap[1]);
+    if (run_dialog(&s, CS_PHASE_INFO, boat_picture, NULL) == DLG_BUTTON_OK && allow &&
+        (n = castle_buy_boat(wd, ctx->castle, ch, 2)) > 0) {
+        note_changed(ch, n);
+        sfx_play(M82_BUILDTWN, SFX_ANY, SFX_PRI_NORMAL);
+        Printf("castle: bought a boat\n");
+        town_changed();
+    }
+    bank_drop("BOATWIND");
+}
+
+/* ---------------------------------------------------------------- the well (castle_well.cpp) */
+
+static const UWORD well_off[CASTLE_DWELLINGS][2] = { { 0, 1 }, { 0, 151 }, { 0, 301 }, { 314, 1 }, { 314, 151 }, { 314, 301 } };
+
+static const char *speed_name(unsigned s) /* Speed::String */
+{
+    static const char *const n[10] = { "Standing", "Crawling", "Very Slow", "Slow", "Average", "Fast", "Very Fast", "Ultra Fast",
+                                       "Blazing", "Instant" };
+    return s < 10 ? n[s] : "";
+}
+
+static void well_text_c(WORD cx, WORD y, const char *t, int font, int colour)
+{
+    text_centre(&full, cx, y, t, font, colour);
+}
+
+/* _wellRedrawBackground and _wellRedrawAvailableMonsters */
+static void well_render(void)
+{
+    static const UBYTE pic[CASTLE_DWELLINGS] = { 19, 20, 21, 22, 23, 24 };
+    int l;
+    char t[48];
+    draw(&full, "WELLBKG", 0, 0, 0);
+    draw(&full, "WELLXTRA", full_exit_down ? 1 : 0, GW_EXIT_X, BAR_Y);
+    full_text_bar(0, GW_EXIT_X, "Town Population Information and Statistics");
+    for (l = 0; l < CASTLE_DWELLINGS; l++) {
+        ULONG base = DWELLING_MONSTER1 << l, d = castle_actual_dwelling(cs, base);
+        unsigned m = dwelling_monster(race, d), idx = pic[l];
+        const MonsterInfo *mi = monster_info(m);
+        const SpriteRec *p = spr(mon_portrait(m), 0);
+        WORD ox = (WORD)well_off[l][0], oy = (WORD)well_off[l][1], cx = (WORD)(ox + 269), y = (WORD)(oy + 22);
+        if (l > 0 && (cs->buildings & (DWELLING_UPGRADE2 << (l - 1))))
+            idx = (unsigned)(25 + l - 1);
+        if (l == 5 && (cs->buildings & DWELLING_UPGRADE7))
+            idx = 30;
+        draw(&full, ci_picture_icn(race), idx, (WORD)(ox + 21), (WORD)(oy + 35));
+        well_text_c((WORD)(ox + 86), (WORD)(oy + 104), ci_name(race, d), UI_FONT_SMALL, UI_TEXT_WHITE);
+        well_text_c((WORD)(ox + 122), (WORD)(oy + 19), mi->plural, UI_FONT_SMALL, UI_TEXT_WHITE);
+        /* fheroes2 animates the monster here (RandomMonsterAnimation): its portrait instead */
+        if (p) {
+            BRect c;
+            c.x0 = (WORD)((ox + 160) & ~15), c.y0 = (WORD)(oy + 20), c.x1 = (WORD)((ox + 240) & ~15), c.y1 = (WORD)(oy + 125);
+            put_img(&full, p, (WORD)(ox + 193 - (WORD)p->w / 2 + 8), (WORD)(oy + 124 - (WORD)p->h), &c);
+        }
+        fmt(t, sizeof t, "Attack: %ld", (LONG)mi->attack);
+        well_text_c(cx, y, t, UI_FONT_SMALL, UI_TEXT_WHITE), y += 11;
+        fmt(t, sizeof t, "Defense: %ld", (LONG)mi->defense);
+        well_text_c(cx, y, t, UI_FONT_SMALL, UI_TEXT_WHITE), y += 11;
+        if (mi->dmg_min != mi->dmg_max)
+            fmt(t, sizeof t, "Damage: %ld-%ld", (LONG)mi->dmg_min, (LONG)mi->dmg_max);
+        else
+            fmt(t, sizeof t, "Damage: %ld", (LONG)mi->dmg_min);
+        well_text_c(cx, y, t, UI_FONT_SMALL, UI_TEXT_WHITE), y += 11;
+        fmt(t, sizeof t, "HP: %ld", (LONG)mi->hp);
+        well_text_c(cx, y, t, UI_FONT_SMALL, UI_TEXT_WHITE), y += 22;
+        well_text_c(cx, y, "Speed:", UI_FONT_SMALL, UI_TEXT_WHITE), y += 11;
+        well_text_c(cx, y, speed_name(mi->speed), UI_FONT_SMALL, UI_TEXT_WHITE), y += 22;
+        if (cs->buildings & base) {
+            ULONG g = mi->growth + (built(BUILD_WELL) ? 2 : 0) + (l == 0 && built(BUILD_WEL2) ? 8 : 0);
+            well_text_c(cx, y, "Growth", UI_FONT_SMALL, UI_TEXT_WHITE), y += 11;
+            fmt(t, sizeof t, "+ %ld / week", (LONG)g);
+            well_text_c(cx, y, t, UI_FONT_SMALL, UI_TEXT_WHITE);
+            /* "Available:" and the population */
+            num(t, cs->dwelling[l]);
+            text(&full, (WORD)(ox + 20 + 109 - (WORD)text_width(t, UI_FONT_NORMAL) / 2), (WORD)(oy + 120), t, UI_FONT_NORMAL,
+                 UI_TEXT_YELLOW);
+            text(&full, (WORD)(ox + 20 + (106 - (WORD)text_width("Available:", UI_FONT_SMALL)) / 2), (WORD)(oy + 122), "Available:",
+                 UI_FONT_SMALL, UI_TEXT_WHITE);
+        }
+    }
+    mark(0, 0, SCR_W, SCR_H);
+}
+
+static int well_dwelling_at(WORD x, WORD y)
+{
+    int l;
+    for (l = 0; l < CASTLE_DWELLINGS; l++)
+        if (in_box(x, y, (WORD)(20 + well_off[l][0]), (WORD)(18 + well_off[l][1] - 1), 288, 124))
+            return l;
+    return -1;
+}
+
+/* Castle::_openWell (without the MAX button fheroes2 added) */
+static void well_screen(void)
+{
+    CsInput in;
+    BOOL done = FALSE, was_down = FALSE;
+    if (!full_open())
+        return;
+    well_render();
+    phase = CS_PHASE_WELL;
+    q_tail = q_head;
+    while (!done && !quit) {
+        BOOL down;
+        int l;
+        frame();
+        down = lmb && in_box(mx, my, GW_EXIT_X, BAR_Y, 61, 19);
+        if (down != was_down) {
+            full_exit_down = was_down = down;
+            draw(&full, "WELLXTRA", down ? 1 : 0, GW_EXIT_X, BAR_Y);
+            mark(GW_EXIT_X, BAR_Y, 61, 19);
+            ov_redraw(full_ov);
+        }
+        while (!done && pop(&in)) {
+            if (in.kind == CS_IN_KEY && ((in.code & 0x7F) == K_ESC || (in.code & 0x7F) == K_RETURN))
+                done = TRUE;
+            else if (in.kind == CS_IN_UP && in_box(in.x, in.y, GW_EXIT_X, BAR_Y, 61, 19))
+                done = TRUE;
+            else if (in.kind == CS_IN_UP && (l = well_dwelling_at(in.x, in.y)) >= 0 && built(DWELLING_MONSTER1 << l)) {
+                recruit((unsigned)l);
+                phase = CS_PHASE_WELL;
+                well_render();
+                ov_redraw(full_ov);
+            }
+        }
+    }
+    full_close();
+    bank_drop("WELLBKG");
+    bank_drop("WELLXTRA");
+    bank_drop(ci_picture_icn(race));
+    phase = CS_PHASE_TOWN;
+}
+
+/* ---------------------------------------------------------------- the thieves' guild (dialog_thievesguild.cpp) */
+
+/* Kingdom::GetBestHero (the strongest army), -1 if the kingdom has no hero */
+static int tg_best_hero(UBYTE c)
+{
+    int i, best = -1;
+    ULONG s = 0;
+    for (i = 0; i < wd->nheroes; i++) {
+        const Hero *h = &wd->heroes[i];
+        if (h->gone || h->color != c)
+            continue;
+        if (best < 0 || army_strength(&h->st.army) > s)
+            best = i, s = army_strength(&h->st.army);
+    }
+    return best;
+}
+
+/* Kingdom::GetStrongestMonster over the heroes' and the castles' armies */
+static unsigned tg_best_monster(UBYTE c)
+{
+    unsigned best = MON_UNKNOWN, k;
+    int i;
+    for (i = -wd->ncastles; i < wd->nheroes; i++) {
+        const Army *a;
+        if (i < 0) {
+            if (wd->castles[-i - 1].color != c)
+                continue;
+            a = &wd->castles[-i - 1].army;
+        } else {
+            if (wd->heroes[i].gone || wd->heroes[i].color != c)
+                continue;
+            a = &wd->heroes[i].st.army;
+        }
+        for (k = 0; k < ARMY_SLOTS; k++)
+            if (troop_is_valid(&a->t[k]) && monster_info(a->t[k].monster)->strength100 > monster_info(best)->strength100)
+                best = a->t[k].monster;
+    }
+    return best;
+}
+
+/* The value of ranking row r for kingdom c */
+static LONG tg_value(int r, UBYTE c)
+{
+    const Kingdom *k = &wd->kingdoms[c];
+    LONG v = 0;
+    int i, j;
+    switch (r) {
+    case 0: case 1: /* towns, castles */
+        for (i = 0; i < wd->ncastles; i++)
+            if (wd->castles[i].color == c && (castle_is_castle(&wd->castles[i]) != 0) == (r == 1))
+                v++;
+        return v;
+    case 2: return kingdom_hero_count(wd, c);
+    case 3: return k->res[RS_GOLD];
+    case 4: return k->res[RS_WOOD] + k->res[RS_ORE];
+    case 5: return k->res[RS_GEMS] + k->res[RS_CRYSTAL] + k->res[RS_SULFUR] + k->res[RS_MERCURY];
+    case 6: { /* CountVisitedObjects( OBJ_OBELISK ) */
+        const TileState *ts = tilestate_of(wd);
+        if (ts)
+            for (i = 0; i < ts->kingdom_visits[c].n; i++)
+                v += ts->kingdom_visits[c].v[i].type == OBJ_OBELISK;
+        return v;
+    }
+    case 7: /* GetCountArtifacts: what the heroes carry, the spell book not counted */
+        for (i = 0; i < wd->nheroes; i++)
+            if (!wd->heroes[i].gone && wd->heroes[i].color == c)
+                for (j = 0; j < HERO_ARTIFACTS; j++)
+                    v += wd->heroes[i].st.artifacts[j] != ART_UNKNOWN && wd->heroes[i].st.artifacts[j] != ART_MAGIC_BOOK;
+        return v;
+    case 8: /* GetArmiesStrength */
+        for (i = 0; i < wd->nheroes; i++)
+            if (!wd->heroes[i].gone && wd->heroes[i].color == c)
+                v += (LONG)army_strength(&wd->heroes[i].st.army);
+        for (i = 0; i < wd->ncastles; i++)
+            if (wd->castles[i].color == c)
+                v += (LONG)army_strength(&wd->castles[i].army);
+        return v;
+    default: { /* GetIncome().gold */
+        UBYTE mines[RS_COUNT];
+        int32_t inc[RS_COUNT];
+        action_mines_owned(wd, c, mines);
+        kingdom_income(k, wd->castles, wd->ncastles, mines, 0, inc);
+        return inc[RS_GOLD];
+    }
+    }
+}
+
+/* drawFlags: the kingdoms grouped by value, best first, a column of flags per group */
+static void tg_flags(int r, const UBYTE *colors, int n, WORD y)
+{
+    LONG val[6];
+    UBYTE used[6];
+    int i, g = 0;
+    const SpriteRec *f = spr("TOWNWIND", 22);
+    WORD fw = f ? (WORD)f->w : 18;
+    for (i = 0; i < n; i++)
+        val[i] = tg_value(r, colors[i]), used[i] = 0;
+    for (g = 0; g < n; g++) {
+        int best = -1, cnt = 0;
+        WORD x;
+        for (i = 0; i < n; i++)
+            if (!used[i] && (best < 0 || val[i] > val[best]))
+                best = i;
+        if (best < 0)
+            break;
+        for (i = 0; i < n; i++)
+            cnt += !used[i] && val[i] == val[best];
+        x = (WORD)(264 + g * 68 - cnt * fw / 2 + 3);
+        for (i = 0; i < n; i++)
+            if (!used[i] && val[i] == val[best]) {
+                draw(&full, "TOWNWIND", (unsigned)(22 + colors[i]), x, (WORD)(y - 4));
+                x += fw;
+                used[i] = 1;
+            }
+    }
+}
+
+static void tg_render(void)
+{
+    static const char *const order[6] = { "1st", "2nd", "3rd", "4th", "5th", "6th" };
+    static const char *const rows[10] = { "Number of Towns:", "Number of Castles:", "Number of Heroes:", "Gold in Treasury:",
+                                          "Wood & Ore:", "Gems, Cr, Slf & Mer:", "Obelisks Found:", "Artifacts:",
+                                          "Total Army Strength:", "Income:" };
+    static const UBYTE need[10] = { 0, 0, 0, 1, 1, 2, 2, 3, 3, 4 }; /* guilds the row needs, more than */
+    static const char *const cname[6] = { "Blue", "Green", "Red", "Yellow", "Orange", "Purple" };
+    UBYTE colors[6];
+    int n = 0, c, r, guilds = 0, i;
+    WORD y, x;
+    Canvas cv;
+    for (c = 0; c < 6; c++)
+        if (wd->kingdoms[c].playing)
+            colors[n++] = (UBYTE)c;
+    for (i = 0; i < wd->ncastles; i++)
+        guilds += wd->castles[i].color == cs->color && (wd->castles[i].buildings & BUILD_THIEVESGUILD) != 0;
+    draw(&full, "STONEBAK", 0, 0, 0);
+    for (i = 0; i < n; i++)
+        text_centre(&full, (WORD)(264 + i * 68), 3, order[i], UI_FONT_NORMAL, UI_TEXT_WHITE);
+    /* the status bar: SMALLBAR in two halves around the EXIT button */
+    full_part("SMALLBAR", 0, 1, 0, SCR_W / 2, 19, 0, BAR_Y);
+    {
+        const SpriteRec *b = spr("SMALLBAR", 0);
+        WORD bw = b ? (WORD)b->w : 598;
+        full_part("SMALLBAR", 0, (WORD)(bw - SCR_W / 2 + 61 - 1), 0, (WORD)(SCR_W / 2 - 61 + 1), 19, SCR_W / 2, BAR_Y);
+    }
+    draw(&full, "WELLXTRA", full_exit_down ? 1 : 0, GW_EXIT_X, BAR_Y);
+    text(&full, (WORD)((SCR_W - 61 - (WORD)text_width("Thieves' Guild: Player Rankings", UI_FONT_NORMAL)) / 2), 464,
+         "Thieves' Guild: Player Rankings", UI_FONT_NORMAL, UI_TEXT_WHITE);
+    for (r = 0, y = 31; r < 10; r++, y += 24) {
+        text(&full, (WORD)(207 - (WORD)text_width(rows[r], UI_FONT_NORMAL)), y, rows[r], UI_FONT_NORMAL, UI_TEXT_WHITE);
+        if (guilds > need[r])
+            tg_flags(r, colors, n, y);
+    }
+    for (i = 0; i < n; i++)
+        text_centre(&full, (WORD)(264 + i * 68), (WORD)(y + ((i & 1) ? 15 : 0)), cname[colors[i]], UI_FONT_NORMAL, UI_TEXT_WHITE);
+    y += 38;
+    text(&full, (WORD)(207 - (WORD)text_width("Best Hero:", UI_FONT_NORMAL)), y, "Best Hero:", UI_FONT_NORMAL, UI_TEXT_WHITE);
+    y -= 4;
+    surf_canvas(&full, &cv);
+    for (i = 0, x = 264 + 1; i < n; i++, x += 68) {
+        int h = tg_best_hero(colors[i]);
+        LONG id;
+        const HeroStats *s;
+        if (h < 0)
+            continue;
+        s = &wd->heroes[h].st;
+        if ((id = sprite_id(BANK_LOCATORS, 22)) >= 0)
+            canvas_sprite(&cv, BANK_LOCATORS, 22, (WORD)(x - (WORD)sprites[id].w / 2), (WORD)(y - 4), FALSE);
+        if ((id = sprite_id(BANK_MINIPORT, wd->heroes[h].portrait)) >= 0)
+            canvas_sprite(&cv, BANK_MINIPORT, wd->heroes[h].portrait, (WORD)(x - (WORD)sprites[id].w / 2), y, FALSE);
+        if (guilds > 1) { /* drawHeroStats */
+            static const char *const st[4] = { "Att.", "Def.", "Power", "Knowl" };
+            LONG v[4];
+            int k;
+            char t[8];
+            v[0] = herostats_attack(s), v[1] = herostats_defense(s), v[2] = herostats_power(s), v[3] = herostats_knowledge(s);
+            for (k = 0; k < 4; k++) {
+                text(&full, (WORD)(x - 26), (WORD)(y + 34 + 11 * k), st[k], UI_FONT_SMALL, UI_TEXT_WHITE);
+                num(t, v[k]);
+                text(&full, (WORD)(x - 26 + 50 - (WORD)text_width(t, UI_FONT_SMALL)), (WORD)(y + 34 + 11 * k), t, UI_FONT_SMALL,
+                     UI_TEXT_WHITE);
+            }
+        }
+    }
+    y += 47;
+    text(&full, (WORD)(207 - (WORD)text_width("Best Hero Stats:", UI_FONT_NORMAL)), y, "Best Hero Stats:", UI_FONT_NORMAL,
+         UI_TEXT_WHITE);
+    y += 42;
+    text(&full, (WORD)(207 - (WORD)text_width("Personality:", UI_FONT_NORMAL)), y, "Personality:", UI_FONT_NORMAL, UI_TEXT_WHITE);
+    y += 3;
+    if (guilds > 2) /* fheroes2's AI personalities (Warrior, Builder, Explorer) are not ported: "Computer" */
+        for (i = 0; i < n; i++)
+            text_centre(&full, (WORD)(264 + i * 68), y, wd->kingdoms[colors[i]].control == CONTROL_HUMAN ? "Human" : "Computer",
+                        UI_FONT_SMALL, UI_TEXT_WHITE);
+    y += 32;
+    text(&full, (WORD)(207 - (WORD)text_width("Best Monster:", UI_FONT_NORMAL)), y, "Best Monster:", UI_FONT_NORMAL, UI_TEXT_WHITE);
+    y += 8;
+    if (guilds > 3)
+        for (i = 0; i < n; i++) {
+            unsigned m = tg_best_monster(colors[i]);
+            LONG id = m ? sprite_id(ICN_MONS32, m - 1) : -1;
+            if (id >= 0)
+                canvas_sprite(&cv, ICN_MONS32, (UWORD)(m - 1), (WORD)(264 + i * 68 - (WORD)sprites[id].w / 2),
+                              (WORD)(y - (WORD)sprites[id].h / 2), FALSE);
+        }
+    mark(0, 0, SCR_W, SCR_H);
+}
+
+/* Dialog::ThievesGuild( false ) */
+static void thieves_screen(void)
+{
+    CsInput in;
+    BOOL done = FALSE, was_down = FALSE;
+    if (!full_open())
+        return;
+    tg_render();
+    phase = CS_PHASE_WELL; /* (the same kind of window: EXIT at the same place) */
+    q_tail = q_head;
+    while (!done && !quit) {
+        BOOL down;
+        frame();
+        down = lmb && in_box(mx, my, GW_EXIT_X, BAR_Y, 61, 19);
+        if (down != was_down) {
+            full_exit_down = was_down = down;
+            draw(&full, "WELLXTRA", down ? 1 : 0, GW_EXIT_X, BAR_Y);
+            mark(GW_EXIT_X, BAR_Y, 61, 19);
+            ov_redraw(full_ov);
+        }
+        while (!done && pop(&in))
+            if ((in.kind == CS_IN_KEY && ((in.code & 0x7F) == K_ESC || (in.code & 0x7F) == K_RETURN)) ||
+                (in.kind == CS_IN_UP && in_box(in.x, in.y, GW_EXIT_X, BAR_Y, 61, 19)))
+                done = TRUE;
+    }
+    full_close();
+    bank_drop("STONEBAK");
+    bank_drop("WELLXTRA");
+    phase = CS_PHASE_TOWN;
 }
 
 /* ---------------------------------------------------------------- the town's buildings */
@@ -1828,7 +3121,8 @@ static void building_click(ULONG b)
     ULONG d = castle_actual_dwelling(cs, b);
     int lvl;
     if (b & BUILD_MAGEGUILD) {
-        building_message(b, "(The mage guild is not in this version yet.)"); /* TODO: _openMageGuild */
+        offer_spell_book(); /* purchaseSpellBookIfNecessary */
+        guild_screen();
         return;
     }
     if (d != BUILD_NOTHING && (lvl = castle_dwelling_level(d)) >= 0) {
@@ -1836,11 +3130,11 @@ static void building_click(ULONG b)
         return;
     }
     switch (b) {
-    case BUILD_THIEVESGUILD: building_message(b, "(The thieves' guild is not in this version yet.)"); break; /* TODO */
-    case BUILD_TAVERN: building_message(b, "(The tavern is not in this version yet.)"); break;              /* TODO */
-    case BUILD_SHIPYARD: building_message(b, "(Buying boats is not in this version yet.)"); break;          /* TODO */
-    case BUILD_MARKETPLACE: building_message(b, "(The marketplace is not in this version yet.)"); break;    /* TODO */
-    case BUILD_WELL: building_message(b, "(The well's overview is not in this version yet.)"); break;       /* TODO */
+    case BUILD_THIEVESGUILD: thieves_screen(); break;
+    case BUILD_TAVERN: tavern_dialog(); break;
+    case BUILD_SHIPYARD: shipyard_dialog(); break;
+    case BUILD_MARKETPLACE: market_dialog(); break;
+    case BUILD_WELL: well_screen(); break;
     case BUILD_TENT: {
         BInfo bi;
         if (!castle_may_build_castle(cs)) {
@@ -1856,6 +3150,8 @@ static void building_click(ULONG b)
         ULONG nb = construction_dialog();
         if (nb != BUILD_NOTHING)
             do_build(nb);
+        else if (menu_hired >= 0)
+            hired(menu_hired);
         break;
     }
     default: /* captain, statue, WEL2, moat, SPEC, shrine */
@@ -1996,8 +3292,14 @@ static void town_loop(void)
                     message("Income", "The kingdom's income overview is not in this version yet."); /* TODO */
                 else if (guest >= 0 && in_box(in.x, in.y, SIGN_X, SIGN2_Y, 100, 92))
                     message(wd->heroes[guest].name, "The hero screen is not in this version yet."); /* TODO */
-            } else if (in.kind == CS_IN_RIGHT && in.y < TOWN_H && (b = building_at(in.x, in.y)) != BUILD_NOTHING)
-                building_message(b, NULL);
+            } else if (in.kind == CS_IN_RIGHT && in.y < TOWN_H && (b = building_at(in.x, in.y)) != BUILD_NOTHING) {
+                ULONG d = castle_actual_dwelling(cs, b);
+                if (d != BUILD_NOTHING && castle_dwelling_level(d) >= 0)
+                    dwelling_info((unsigned)castle_dwelling_level(d)); /* Dialog::DwellingInfo */
+                else
+                    building_message(b, NULL);
+                phase = CS_PHASE_TOWN;
+            }
         }
     }
 }
@@ -2055,6 +3357,7 @@ static void release(void)
     surf_free(&bot);
     surf_free(&menu);
     surf_free(&rec);
+    surf_free(&full);
     banks_free();
 }
 
@@ -2087,6 +3390,8 @@ int castlescreen_run(CastleScreenCtx *c)
     guest = c->hero;
     c->built = 0;
     c->recruited = 0;
+    c->hired = -1;
+    c->nchanged = 0;
     c->chip_free_before = AvailMem(MEMF_CHIP);
     fast_low = AvailMem(MEMF_FAST);
     {
@@ -2231,4 +3536,169 @@ BOOL castlescreen_dialog_ok_pos(WORD *x, WORD *y)
     *x = (WORD)(dlg.x + dlg.button_x[0] + dlg.button_w / 2);
     *y = (WORD)(dlg.y + dlg.button_y + dlg.button_h / 2);
     return TRUE;
+}
+
+void castlescreen_hire_pos(int i, WORD *x, WORD *y)
+{
+    *x = 443 + 51;
+    *y = (WORD)((i ? 363 : 260) + 46);
+}
+
+void castlescreen_guild_pos(int level, int i, WORD *x, WORD *y)
+{
+    WORD sx, sy, sw, sh;
+    guild_scroll(level, i, TRUE, &sx, &sy, &sw, &sh);
+    *x = (WORD)(sx + sw / 2);
+    *y = (WORD)(sy + sh / 2);
+}
+
+void castlescreen_guild_exit_pos(WORD *x, WORD *y)
+{
+    *x = GW_EXIT_X + 30;
+    *y = BAR_Y + 9;
+}
+
+void castlescreen_well_exit_pos(WORD *x, WORD *y) { castlescreen_guild_exit_pos(x, y); }
+
+BOOL castlescreen_market_pos(int what, WORD *x, WORD *y)
+{
+    WORD rx, ry, rw, rh;
+    if (!mk.d || !mk_rect(what, &rx, &ry, &rw, &rh))
+        return FALSE;
+    *x = (WORD)(mk.d->x + rx + rw / 2);
+    *y = (WORD)(mk.d->y + ry + rh / 2);
+    return TRUE;
+}
+
+/* ---------------------------------------------------------------- the test rig's tour */
+
+static const ULONG tour_list[] = { BUILD_MAGEGUILD, BUILD_TAVERN, BUILD_MARKETPLACE, BUILD_WELL, BUILD_SHIPYARD,
+                                   BUILD_THIEVESGUILD, BUILD_CASTLE, BUILD_NOTHING };
+static const char *const tour_name[] = { "guild", "tavern", "market", "well", "shipyard", "thieves", "menu" };
+
+static void tour_click(CsTour *t, WORD x, WORD y)
+{
+    t->ev[0].kind = CS_IN_MOVE, t->ev[0].x = x, t->ev[0].y = y;
+    t->ev[1].kind = CS_IN_DOWN, t->ev[1].x = x, t->ev[1].y = y;
+    t->ev[2].kind = CS_IN_UP, t->ev[2].x = x, t->ev[2].y = y;
+    t->nev = 3;
+    t->iev = 0;
+    t->wait = 12;
+}
+
+static void tour_shot(CsTour *t, const char *what)
+{
+    char label[32];
+    fmt(label, sizeof label, "%s%s%s", (ULONG)tour_name[t->step], (ULONG)(what[0] ? "-" : ""), (ULONG)what);
+    display_wait_frame();
+    display_wait_frame();
+    if (t->shot)
+        t->shot(label);
+}
+
+int castlescreen_tour(void *u, int ph, CsInput *in)
+{
+    CsTour *t = (CsTour *)u;
+    WORD x, y;
+    if (t->iev < t->nev) {
+        *in = t->ev[t->iev++];
+        return 1;
+    }
+    if (++t->frames > 8000) { /* stuck: leave */
+        in->kind = CS_IN_KEY, in->code = K_ESC;
+        return 1;
+    }
+    if (t->wait > 0) {
+        t->wait--;
+        return 0;
+    }
+    switch (ph) {
+    case CS_PHASE_TOWN:
+        if (t->sub) { /* back from a building */
+            if (tour_list[t->step] == BUILD_CASTLE)
+                tour_shot(t, "after");
+            t->step++;
+            t->sub = 0;
+        }
+        for (; tour_list[t->step] != BUILD_NOTHING; t->step++) {
+            ULONG b = tour_list[t->step];
+            if (b == BUILD_MAGEGUILD)
+                b = castle_mage_guild_level(cs) ? BUILD_MAGEGUILD1 << (castle_mage_guild_level(cs) - 1) : 0;
+            if (b == BUILD_CASTLE && !castle_is_castle(cs))
+                b = 0;
+            if (b && built(b) && castlescreen_building_pos(race, b, &x, &y)) {
+                Printf("castle tour: %s at (%ld,%ld)\n", (ULONG)tour_name[t->step], (LONG)x, (LONG)y);
+                tour_click(t, x, y);
+                t->sub = 1;
+                return 0;
+            }
+        }
+        tour_shot(t, "");
+        castlescreen_exit_pos(&x, &y);
+        tour_click(t, x, y);
+        break;
+    case CS_PHASE_INFO:
+    case CS_PHASE_MESSAGE: {
+        char what[8];
+        fmt(what, sizeof what, "%ld", (LONG)t->sub);
+        tour_shot(t, what);
+        t->sub++;
+        if (castlescreen_dialog_ok_pos(&x, &y))
+            tour_click(t, x, y);
+        else
+            tour_click(t, 320, 200); /* a right-click view: any click closes it */
+        break;
+    }
+    case CS_PHASE_GUILD:
+        if (t->sub < 100) { /* (the spell book offer may have come first) */
+            tour_shot(t, "");
+            castlescreen_guild_pos(1, 0, &x, &y);
+            tour_click(t, x, y);
+            t->sub = 100;
+        } else {
+            castlescreen_guild_exit_pos(&x, &y);
+            tour_click(t, x, y);
+        }
+        break;
+    case CS_PHASE_WELL:
+        tour_shot(t, "");
+        castlescreen_well_exit_pos(&x, &y);
+        tour_click(t, x, y);
+        break;
+    case CS_PHASE_MARKET: {
+        static const BYTE script[] = { CS_MK_FROM + RS_WOOD, CS_MK_TO + RS_ORE, -1, CS_MK_RIGHT, CS_MK_RIGHT, -2,
+                                       CS_MK_TRADE, -3, CS_MK_FROM + RS_GOLD, CS_MK_TO + RS_GEMS, CS_MK_MAX, -4, CS_MK_EXIT };
+        int k = t->sub - 1;
+        if (k < 0 || k >= (int)sizeof script) {
+            castlescreen_market_pos(CS_MK_EXIT, &x, &y);
+            tour_click(t, x, y);
+            break;
+        }
+        t->sub++;
+        if (script[k] < 0) {
+            static const char *const label[4] = { "chosen", "qty", "traded", "max" };
+            tour_shot(t, label[-script[k] - 1]);
+        } else if (castlescreen_market_pos(script[k], &x, &y))
+            tour_click(t, x, y);
+        break;
+    }
+    case CS_PHASE_MENU:
+        if (t->sub == 1) {
+            tour_shot(t, "");
+            castlescreen_hire_pos(0, &x, &y);
+            tour_click(t, x, y);
+            t->sub = 2;
+        } else {
+            castlescreen_exit_pos(&x, &y);
+            tour_click(t, x, y);
+        }
+        break;
+    case CS_PHASE_RECRUIT: /* from the well: cancel */
+        castlescreen_recruit_pos(CS_RB_CANCEL, &x, &y);
+        tour_click(t, x, y);
+        break;
+    default:
+        break;
+    }
+    return 0;
 }

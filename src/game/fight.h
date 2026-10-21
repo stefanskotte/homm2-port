@@ -35,6 +35,11 @@ void fight_setup(World *w, int hero, const ActBattle *ab, BattleSetup *s);
  * its army (AI::OptimizeTroopsOrder), a human's only fill its empty slots with the troops of
  * the same slots. Returns 1 if anything moved. */
 int fight_arrange_castle_defense(Army *army, Army *garrison, int ai);
+/* After a battle between two heroes that the loser did not leave by retreat or surrender
+ * (fheroes2 Battle::Loader's transferArtifacts): the winner takes the loser's artifacts (not
+ * the Magic Book) as far as its bag has room, in bag order; ultimate artifacts are not taken
+ * but lost. Assembles the Battle Garb if it can. */
+void fight_transfer_artifacts(HeroStats *winner, HeroStats *loser);
 /* Castle::GetHero: the hero standing in castle `castle` (index), -1. */
 int fight_castle_guest(const World *w, int castle);
 

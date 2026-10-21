@@ -371,8 +371,8 @@ static void post_load(Castle *c, uint32_t *seed)
     for (i = 0; i < CASTLE_DWELLINGS; i++)
         c->dwelling[i] = monster_info(castle_level_monster(c, i))->growth;
     /* The captain's defaults and spell points (Captain::LoadDefaults) are made for each battle
-     * (battle_captain_stats: fheroes2 restores them after every battle). TODO: mage guild
-     * spells and training the captain in them. */
+     * (battle_captain_stats: fheroes2 restores them after every battle), and trained in the
+     * mage guild there (fight.c). The guild's spells: world.c init_guilds, mageguild.h. */
     /* Neutral towns without set defenders get 4 reinforcements at the start. */
     if (c->color == C_NONE && !(c->flags & CF_CUSTOM_ARMY))
         for (i = 0; i < 4; i++)

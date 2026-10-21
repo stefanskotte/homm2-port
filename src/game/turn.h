@@ -73,8 +73,9 @@ uint32_t castle_recruit(Castle *c, Kingdom *k, unsigned level, uint32_t count, A
 int castle_can_build(const Castle *c, const Kingdom *k, uint32_t building);
 
 /* Castle::BuyBuilding: pays, builds (a castle replaces the tent; a new dwelling 1..6 gets one
- * week's growth at once), and no more building today. 1 on success. TODO: castle sprite and fog
- * update (BUILD_CASTLE), captain defaults (BUILD_CAPTAIN), mage guild spells and training. */
+ * week's growth at once), and no more building today. 1 on success. The map sprite of a new
+ * castle and the guest hero's training are townrules.h world_castle_build's (the captain is
+ * made for each battle). TODO: the fog around a new castle (the same radius as the town's). */
 int castle_build(Castle *c, Kingdom *k, uint32_t building);
 
 #endif

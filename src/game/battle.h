@@ -23,8 +23,8 @@
  * renderer gets.
  *
  * Not supported yet (TODO): Mirror Image, artifact transfer and Eagle Eye after the battle
- * (the result lists the spells used), spell scrolls, mage guild spells for the captain (the
- * game has no guild spell lists yet: a captain only knows its race's initial spell). */
+ * (the result lists the spells used), spell scrolls. (A captain's mage guild spells are given by
+ * the caller: fight.c trains battle_captain_stats' captain in the castle's guild.) */
 #ifndef H2_BATTLE_H
 #define H2_BATTLE_H
 

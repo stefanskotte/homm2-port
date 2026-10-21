@@ -1,17 +1,22 @@
 /* The castle (town) screen: a port of fheroes2's Castle::OpenDialog (castle/castle_dialog.cpp,
  * castle_building.cpp: the town view, its animations, the bottom bar with the garrison and
- * the visiting hero's army, the kingdom's resources), the construction dialog
- * (castle_town.cpp Castle::_openConstructionDialog, buildinginfo.cpp BuildingInfo) and
- * Dialog::RecruitMonster (dialog/dialog_recruit.cpp; all GPL-2.0-or-later), on the
- * 640x480x8 interlaced AGA display, played with the mouse.
+ * the visiting hero's army, the kingdom's resources), the construction dialog with the heroes
+ * for hire (castle_town.cpp Castle::_openConstructionDialog, DialogBuyHero, buildinginfo.cpp
+ * BuildingInfo), Dialog::RecruitMonster (dialog/dialog_recruit.cpp), the mage guild
+ * (castle_mageguild.cpp, gui/ui_mage_guild.cpp), the tavern (castle_tavern.cpp), the
+ * marketplace (dialog/dialog_marketplace.cpp, without the gifts to other kingdoms), the
+ * shipyard (dialog/dialog_buyboat.cpp) and the well (castle_well.cpp; all GPL-2.0-or-later),
+ * on the 640x480x8 interlaced AGA display, played with the mouse.
  *
  * Everything is composed by the CPU in fast RAM: the town background, the buildings in
  * fheroes2's drawing order and their animation frames, the bottom bar (kept in its own
  * buffer), dialogs as overlays. Only rectangles that changed are recomposed and copied to
  * one of two chip RAM bitmaps, which are swapped in the copper list.
  *
- * The rules are src/game's: castle_check_build / castle_build (one building per day,
- * CF_BUILD_TODAY), castle_recruit, the kingdom's funds.
+ * The rules are src/game's: castle_check_build / townrules.h world_castle_build (one building
+ * per day, CF_BUILD_TODAY; a new castle's map sprite), castle_recruit, the kingdom's funds,
+ * mageguild.h (the guild's spells, the spell book) and townrules.h (heroes for hire, rumours,
+ * exchange rates, boats).
  *
  * What the caller must provide:
  *   - display_open() done, load_install(dir) and text_load(dir) done (the message dialogs
@@ -52,7 +57,10 @@ enum {
     CS_PHASE_MENU,    /* the construction dialog */
     CS_PHASE_INFO,    /* a building's info / buy dialog */
     CS_PHASE_RECRUIT, /* the recruit dialog */
-    CS_PHASE_MESSAGE  /* a message */
+    CS_PHASE_MESSAGE, /* a message */
+    CS_PHASE_GUILD,   /* the mage guild */
+    CS_PHASE_MARKET,  /* the marketplace */
+    CS_PHASE_WELL     /* the well */
 };
 
 typedef int (*CsHookFn)(void *user, int phase, CsInput *in);
@@ -72,6 +80,9 @@ typedef struct {
     /* out */
     UBYTE built;          /* something was built */
     ULONG recruited;      /* monsters recruited */
+    int hired;            /* a hero hired here (world->heroes index; he is the visitor now), -1 none */
+    int nchanged;         /* map tiles that changed (a new castle's sprite, a boat): redraw them */
+    int32_t changed[40];
     ULONG frames, late;   /* frames drawn, frames over the 40 ms budget */
     ULONG draw_us, worst_us;
     ULONG open_us;        /* entry: loading and the first full picture */
@@ -93,5 +104,28 @@ void castlescreen_recruit_pos(int button, WORD *x, WORD *y);              /* in 
 void castlescreen_exit_pos(WORD *x, WORD *y);
 /* The OK button of the open info dialog (valid in CS_PHASE_INFO). */
 BOOL castlescreen_dialog_ok_pos(WORD *x, WORD *y);
+/* The build menu's heroes for hire (0, 1). */
+void castlescreen_hire_pos(int i, WORD *x, WORD *y);
+/* The mage guild: a spell scroll (level 1..5, i from 0), its EXIT button. */
+void castlescreen_guild_pos(int level, int i, WORD *x, WORD *y);
+void castlescreen_guild_exit_pos(WORD *x, WORD *y);
+/* The marketplace (valid in CS_PHASE_MARKET): the kingdom's resources (CS_MK_FROM + RS_*),
+ * the ones to buy (CS_MK_TO + RS_*), the buttons. */
+enum { CS_MK_FROM = 0, CS_MK_TO = 7, CS_MK_LEFT = 14, CS_MK_RIGHT, CS_MK_MAX, CS_MK_TRADE, CS_MK_EXIT };
+BOOL castlescreen_market_pos(int what, WORD *x, WORD *y);
+/* The well's EXIT button (valid in CS_PHASE_WELL). */
+void castlescreen_well_exit_pos(WORD *x, WORD *y);
+
+/* A scripted tour of the town's buildings for the test rig (CsHookFn; user: a CsTour, zeroed,
+ * shot set): the mage guild (a spell, the spell book offer if the hero has none), the tavern,
+ * the marketplace (a trade), the well, the shipyard, the thieves' guild, the build menu (a hero
+ * hired if possible), the castle's other buildings, then EXIT. Every screen and dialog is
+ * photographed through shot (label). The buildings must stand; those missing are skipped. */
+typedef struct {
+    void (*shot)(const char *label);
+    int step, wait, frames, nev, iev, sub;
+    CsInput ev[4];
+} CsTour;
+int castlescreen_tour(void *tour, int phase, CsInput *in);
 
 #endif

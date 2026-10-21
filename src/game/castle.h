@@ -88,6 +88,7 @@ typedef struct {
     uint32_t dwelling[CASTLE_DWELLINGS]; /* monsters waiting to be recruited, per level 1..6 */
     Army army;          /* garrison (custom defenders or neutral troops) */
     char name[14];
+    uint8_t guild[16];  /* the mage guild's spells, built or not (mageguild.h layout); fixed at load */
 } Castle;
 
 /* MP2 castle info block size (MP2::MP2_CASTLE_STRUCTURE_SIZE). */

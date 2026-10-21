@@ -1,0 +1,8 @@
+FailAt 1000
+CD HOMM2:
+Stack 65536
+scroll data MAP=maps/BROKENA.MP2 AITEST=HERO >HOMM2:out/bench.txt
+scroll data MAP=maps/BROKENA.MP2 AITEST=HERO AISPEED=0 >>HOMM2:out/bench.txt
+scroll data MAP=maps/BROKENA.MP2 AITEST=CASTLE >>HOMM2:out/bench.txt
+scroll data MAP=maps/BROKENA.MP2 AITEST=TURN >>HOMM2:out/bench.txt
+Echo >HOMM2:out/done "ok"

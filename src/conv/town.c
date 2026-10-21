@@ -12,13 +12,16 @@ static int has_prefix(const char *s, const char *p) { return !strncmp(s, p, strl
 static int wanted(const char *base)
 {
     static const char *const fixed[] = { "STRIP", "CREST", "SMALLBAR", "TOWNNAME", "TREASURY", "CASLWIND", "CASLXTRA",
-                                         "BLDGXTRA", "TOWNWIND", "STONEBAK", "RECRBKG", "RECRUIT" };
+                                         "BLDGXTRA", "TOWNWIND", "STONEBAK", "RECRBKG", "RECRUIT",
+                                         /* the mage guild, well, tavern, marketplace and shipyard dialogs */
+                                         "WELLBKG", "WELLXTRA", "TAVWIN", "TRADPOST", "BOATWIND" };
     unsigned i;
     for (i = 0; i < sizeof fixed / sizeof *fixed; i++)
         if (!strcmp(base, fixed[i]))
             return 1;
     return has_prefix(base, "TOWNBKG") || has_prefix(base, "TWN") || has_prefix(base, "CSTL") ||
-           has_prefix(base, "MONH") || has_prefix(base, "PORT0");
+           has_prefix(base, "MONH") || has_prefix(base, "PORT0") ||
+           has_prefix(base, "MAGEGLD");
 }
 
 void town_write(Agg *const *aggs, int naggs, const Quant *q, const char *(*outpath)(const char *name))

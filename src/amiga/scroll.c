@@ -12,7 +12,7 @@
  * saves drawer; in the game the panel's file button opens File Options (New Game, Load, Save,
  * Quit). Each game builds its per-map state (game_open) and frees all of it (game_close).
  *
- * usage: scroll DIR,X/N,Y/N,MODE/K,BENCH/S,WAIT/N,TRACE/K,BLITSTRIPS/S,SPRITES/S,STILL/S,ANIMTEST/S,MAP/K,LABEL/K,HEROTEST/S,FIGHTTEST/S,CASTLETEST/S,MENUTEST/S,MAPS/K,SAVES/K,STARTTEST/S,LOADINGPIC/S
+ * usage: scroll DIR,X/N,Y/N,MODE/K,BENCH/S,WAIT/N,TRACE/K,BLITSTRIPS/S,SPRITES/S,STILL/S,ANIMTEST/S,MAP/K,LABEL/K,HEROTEST/S,FIGHTTEST/S,CASTLETEST/S,MENUTEST/S,MAPS/K,SAVES/K,STARTTEST/S,LOADINGPIC/S,AITEST/K,AISPEED/N
  *   DIR    the installed data (h2conv output): pal.bin ground.bin *.obj panel.bin mini.bin ...
  *          (default PROGDIR:data)
  *   MAP    the original .MP2 map to play at once, without the front end
@@ -30,11 +30,17 @@
  *   HEROTEST  select the first hero, plan a route, walk it, with screenshots on the way
  *   FIGHTTEST  the same, walking to the nearest monster
  *   CASTLETEST  open the human player's first castle, build and recruit by script, with
- *          screenshots of the town, the build menu, the info and recruit dialogs
+ *          screenshots of the town, the build menu, the info and recruit dialogs; then a tour
+ *          of its other buildings (castlescreen_tour: guild, tavern, marketplace, well,
+ *          shipyard, thieves' guild, a hero hired) and the map with what changed
  *   MENUTEST  the front end and the file menu driven by a script (no mouse): new game, a
  *          turn, save, new game, load, the loaded state checked, memory before and after
  *   STARTTEST  start up to the main menu (startup timings, a screenshot), then quit
  *   LOADINGPIC  only write data/loading.bin (the loading picture; an installer step)
+ *   AITEST  the computer players' turns by script with MAP (HERO: one attacks the human's hero,
+ *          CASTLE: the human's castle, TURN: three turns as they come; see ai_test), screenshots
+ *   AISPEED  how the computer players' heroes walk where the player sees them: 0 not shown,
+ *          1..9 slow..fast, 10 jumping (fheroes2's AI speed; default 5)
  * Started by the launcher (launch.c, the installed Heroes2) it signals the launcher once its
  * display shows the loading picture, so the launcher's screen with the same picture closes.
  * Keys: cursors scroll, Space switches between the full panel and the mini panel (with
@@ -65,8 +71,10 @@
 #include "../game/ai.h"
 #include "../game/fight.h"
 #include "../game/fog.h"
+#include "../game/townrules.h"
 #include "../game/mapinfo.h"
 #include "../game/save.h"
+#include "battlegfx.h"
 #include "battlescreen.h"
 #include "castlescreen.h"
 #include "dialog.h"
@@ -911,12 +919,12 @@ static void battle_message(int i, const BattleResult *br, int won)
     for (k = 0; k < ARMY_SLOTS; k++)
         lost += br->killed[0][k], killed += br->killed[1][k];
     if (won)
-        sprintf(body, "%s is victorious! Enemy creatures killed: %lu, your losses: %lu. Experience: %lu.",
+        snprintf(body, sizeof body, "%s is victorious! Enemy creatures killed: %lu, your losses: %lu. Experience: %lu.",
                 h->name, (unsigned long)killed, (unsigned long)lost, (unsigned long)br->exp[0]);
     else if (br->res[0] & (BR_RETREAT | BR_SURRENDER))
-        sprintf(body, "%s has fled the battle.", h->name);
+        snprintf(body, sizeof body, "%s has fled the battle.", h->name);
     else
-        sprintf(body, "%s is defeated. Your losses: %lu.", h->name, (unsigned long)lost);
+        snprintf(body, sizeof body, "%s is defeated. Your losses: %lu.", h->name, (unsigned long)lost);
     message(won ? "Victory" : "Defeat", body);
 }
 
@@ -962,6 +970,21 @@ static void walk_sound(const Hero *h)
         sfx_play(M82_WSND10 + (k < 9 ? snd[k] : 1), SFX_ANY, SFX_PRI_LOW);
 }
 
+/* Map tiles whose objects changed outside a visit (a castle's sprite, a boat): the scene,
+ * the composites and the ring again. */
+static void map_tiles_changed(const int32_t *tiles, int n)
+{
+    int k;
+    for (k = 0; k < n; k++) {
+        LONG t = tiles[k], x = t % map_w, y = t / map_w;
+        scene_update_tile(&world.map, (ULONG)t);
+        comp_tile_changed(x, y);
+        redraw_tiles(x - 1, y - 1, x + 1, y + 1);
+    }
+    if (n)
+        path_reset(&pf);
+}
+
 /* The castle screen for castle c (Castle::OpenDialog), hero the visiting hero or -1. The
  * panel shows what changed afterwards. */
 static void open_castle(int c, int hero)
@@ -998,6 +1021,15 @@ static void open_castle(int c, int hero)
            cc->fast_used / 1024);
     if (hero >= 0)
         update_hero(hero);
+    {
+        /* what the castle screen changed on the map: a new castle's sprite, a boat */
+        map_tiles_changed(cc->changed, cc->nchanged);
+        if (cc->hired >= 0) { /* a hero hired in the castle: Heroes::Recruit's Scout */
+            const Hero *h = &world.heroes[cc->hired];
+            update_mover((UWORD)cc->hired);
+            reveal(h->x, h->y, fog_hero_scout_radius(&h->st), h->color);
+        }
+    }
     focus_music();
     panelinfo_invalidate();
     update_lists(TRUE);
@@ -1464,51 +1496,372 @@ static void update_panel(void)
     panelinfo_draw(&pi);
 }
 
-/* The computer players' turns (ai.h). The map is brought up to date as they go; their heroes
- * are not animated yet. TODO: a human defender's battle on the battle screen. */
+/* ---------------------------------------------------------------- the computer players' turns */
+
+static void game_focus(LONG *vx, LONG *vy, int mode);
+
+/* fheroes2 Settings::AIMoveSpeed (0..10, default 5): how the computer players' heroes are
+ * shown where the human player can see them. 0: not at all (their turns are instant), 1..9:
+ * walking, slow to fast, 10: no walking animation (a jump per step, the view following).
+ * Hidden moves are always instant. TODO: the Amiga settings menu; for now AISPEED. */
+static int ai_move_speed = 5;
+/* Display frames (50 Hz) per tile walked by speed: fheroes2 SetupHeroMovement's delay x 32
+ * frames per tile / multiplier (speed 5: 10 ms x 32 = 320 ms, as fast as the human's). */
+static const UBYTE ai_tile_frames[11] = { 0, 29, 26, 22, 19, 16, 13, 10, 6, 3, 0 };
+
+static BOOL in_ai_turn;     /* walk() leaves the heroes alone meanwhile */
+static int ai_walker = -1;  /* the computer player's hero being shown walking */
+static UBYTE ai_dir[MAX_HEROES]; /* the direction each hero was last shown facing */
+static int ai_colour;       /* the kingdom whose turn it is */
+static unsigned ai_shown_progress = 99;
+static ULONG ai_t0, ai_shown_grains, ai_steps_shown, ai_frames_shown;
+static const char *ai_walk_shot; /* AITEST: a screenshot of the first visible walk */
+static char ai_shot_prefix[12];  /* AITEST: its kind, before the screenshot labels */
+
+static void ai_shot(const char *label)
+{
+    char l[32];
+    if (!ai_shot_prefix[0])
+        return; /* not AITEST */
+    strcpy(l, ai_shot_prefix);
+    strcat(l, label);
+    shot(l);
+}
+static BOOL ai_moved_view;  /* the view followed a computer player's hero */
+static BattleScreenCtx ai_bsc;
+static int ai_human_battles; /* battles against the human player so far */
+
+/* fheroes2 StatusPanel::_drawAITurns: the hourglass in the panel's status box, its grains
+ * falling (one frame per map animation tick, from when the progress went back to 0). */
+static void ai_status(BOOL force)
+{
+    ULONG grains = us_since(ai_t0) / 240000UL; /* ANIM_FRAMES ticks at 50 Hz */
+    unsigned p = ai_shown_progress == 99 ? 0 : ai_shown_progress;
+    if (!force && grains == ai_shown_grains)
+        return;
+    ai_shown_grains = grains;
+    panelinfo_ai_turn(ai_colour, p, grains);
+}
+
+static void ai_progress(unsigned value, void *user)
+{
+    (void)user;
+    if (value != ai_shown_progress) {
+        if (value == 0)
+            ai_t0 = now(); /* the grains start again */
+        ai_shown_progress = value;
+        ai_status(TRUE);
+    } else
+        ai_status(FALSE);
+}
+
+/* fheroes2 AIIsShowAnimationForHero: the hero's tile or the next one on its way is visible,
+ * or barely visible (at the edge of the fog), to the human player. */
+static BOOL ai_visible(LONG from, LONG to)
+{
+    if (!fog.bits || world.human >= 6 || ai_move_speed <= 0)
+        return FALSE;
+    return fog.dir[from] != DIRECTION_ALL || fog.dir[to] != DIRECTION_ALL;
+}
+
+/* Input during the computer players' turns: the pointer moves, the rest is dropped. */
+static void ai_pump(void)
+{
+    struct Window *w = display_window();
+    struct IntuiMessage *m;
+    while (w && (m = (struct IntuiMessage *)GetMsg(w->UserPort))) {
+        ULONG cls = m->Class;
+        WORD px = m->MouseX, py = m->MouseY;
+        ReplyMsg((struct Message *)m);
+        if (have_pointer && (cls == IDCMP_MOUSEMOVE || cls == IDCMP_MOUSEBUTTONS))
+            pointer_move(px, py);
+    }
+}
+
+/* n displayed frames with the view on map pixel (cx, cy) (fheroes2 GameArea::SetCenter). */
+static void ai_view(LONG cx, LONG cy, int n)
+{
+    LONG vx = cx - SCREEN_W / 2, vy = cy - band_px[view_mode] / 2;
+    clamp(&vx, &vy, view_mode);
+    if (labs(want_c0(vx) - c0) >= RING_PX || labs(want_r0(vy) - r0) >= RING_ROWS) {
+        /* far away: the ring is filled again rather than scrolled there strip by strip */
+        blit_begin(FALSE);
+        fill(vx, vy);
+        blit_end();
+    }
+    ai_moved_view = TRUE;
+    while (n-- > 0) {
+        ai_pump();
+        ai_status(FALSE);
+        frame(vx, vy, view_mode);
+        ai_frames_shown++;
+    }
+}
+
+/* The same centred on hero i where it is drawn now (then ShiftCenter as it walks: 4 pixels
+ * per walking frame). */
+static void ai_frames(int i, int n)
+{
+    const Hero *h = &world.heroes[i];
+    UWORD f = h->sprite % 9;
+    LONG cx = h->x * TILE + TILE / 2, cy = h->y * TILE + TILE / 2;
+    if (h->moving && h->sprite < 45 && f > 1) {
+        cx += tile_step_x(h->dir) * 4 * (f - 1);
+        cy += tile_step_y(h->dir) * 4 * (f - 1);
+    }
+    ai_view(cx, cy, n);
+}
+
+/* A computer player's hero stepped from tile from to tile to (it stands on to already): shown
+ * turning and walking if the human player can see it (fheroes2 AI::HeroesMove), else just put
+ * there. */
 static void ai_step(World *w, int hero, int from, int to, void *user)
 {
-    (void)w, (void)from, (void)to, (void)user;
+    Hero *h = &w->heroes[hero];
+    UBYTE dir = h->dir, frames = ai_tile_frames[ai_move_speed > 10 ? 10 : ai_move_speed];
+    int16_t len = h->path.len, done = h->path.done;
+    int32_t dest = h->path.dest;
+    Step s0 = h->path.steps[0];
+    int k;
+    (void)user;
+    if (!ai_visible(from, to)) {
+        ai_dir[hero] = dir;
+        update_mover((UWORD)hero);
+        ai_status(FALSE);
+        return;
+    }
+    /* as walk() draws a step: on the tile it leaves, moving towards the next */
+    h->x = (int16_t)(from % map_w);
+    h->y = (int16_t)(from / map_w);
+    h->moving = 1;
+    h->path.len = 1;
+    h->path.done = 0;
+    h->path.steps[0].dir = dir;
+    ai_walker = hero;
+    if (frames) {
+        int per = frames / 8 > 0 ? frames / 8 : 1;
+        h->dir = ai_dir[hero];
+        h->sprite = dir_frame0(h->dir);
+        for (k = 0; k < 16 && h->dir != dir; k++) {
+            turn_step(h, dir);
+            update_mover((UWORD)hero);
+            ai_frames(hero, per);
+        }
+        h->dir = dir;
+        for (k = 1; k <= 8; k++) {
+            int n = k * frames / 8 - (k - 1) * frames / 8;
+            if (!n)
+                continue; /* fast: frames are skipped (fheroes2's multiplier) */
+            h->sprite = (UBYTE)(dir_frame0(dir) + k);
+            update_mover((UWORD)hero);
+            ai_frames(hero, n);
+            if (k == 4 && ai_walk_shot) {
+                ai_shot(ai_walk_shot);
+                ai_walk_shot = NULL;
+            }
+        }
+    }
+    h->x = (int16_t)(to % map_w);
+    h->y = (int16_t)(to / map_w);
+    h->moving = 0;
+    h->path.len = len;
+    h->path.done = done;
+    h->path.dest = dest;
+    h->path.steps[0] = s0;
+    h->sprite = dir_frame0(dir);
+    ai_walker = -1;
+    ai_dir[hero] = dir;
     update_mover((UWORD)hero);
+    if (!frames)
+        ai_frames(hero, 1); /* speed 10: a jump, the view on it */
+    ai_steps_shown++;
 }
 
 static void ai_visit(World *w, int hero, int tile, const ActionResult *r, void *user)
 {
     (void)w, (void)hero, (void)tile, (void)user;
     apply_changes((ActionResult *)r);
+    ai_status(FALSE);
+}
+
+static void ai_map_changed(World *w, const int32_t *tiles, int n, void *user)
+{
+    (void)w, (void)user;
+    map_tiles_changed(tiles, n);
 }
 
 static void ai_hero_changed(World *w, int hero, void *user)
 {
-    (void)w, (void)user;
+    (void)user;
+    if (hero == sel && w->heroes[hero].gone) {
+        sel = -1; /* the human player lost the hero */
+        set_marks(-1);
+    }
+    if (hero < MAX_HEROES)
+        ai_dir[hero] = w->heroes[hero].dir;
     update_mover((UWORD)hero);
+}
+
+/* The test rig's battle screen script (AITEST): screenshots of the battle and of its result,
+ * which it closes. */
+static struct {
+    int frames, in_phase, phase;
+} ai_bh;
+
+static int ai_battle_hook(void *user, const Battle *b, int phase, BsInput *in)
+{
+    (void)user, (void)b;
+    if (phase != ai_bh.phase)
+        ai_bh.in_phase = 0, ai_bh.phase = phase;
+    ai_bh.in_phase++;
+    if (++ai_bh.frames == 30) {
+        bgfx_freeze(TRUE);
+        ai_shot("battle");
+        bgfx_freeze(FALSE);
+    }
+    if (phase != BS_PHASE_RESULT && phase != BS_PHASE_DIALOG)
+        return 0;
+    if (ai_bh.in_phase == 8 && phase == BS_PHASE_RESULT) {
+        bgfx_freeze(TRUE);
+        ai_shot("result");
+        bgfx_freeze(FALSE);
+    }
+    if (ai_bh.in_phase != 12)
+        return 0;
+    in->kind = BS_IN_KEY;
+    in->code = 0x44; /* Return: OK */
+    return 1;
+}
+
+/* The defender's side of a battle that was not shown (not enough chip RAM): fheroes2's summary
+ * for the human player, as a message. */
+static void ai_battle_message(const BattleResult *br, const char *name, BOOL hero)
+{
+    static char body[160];
+    ULONG lost = 0, killed = 0;
+    int k;
+    for (k = 0; k < ARMY_SLOTS; k++)
+        lost += br->killed[1][k], killed += br->killed[0][k];
+    if (br->winner == 1)
+        snprintf(body, sizeof body, "%s is victorious! Enemy creatures killed: %lu, your losses: %lu. Experience: %lu.", name,
+                (unsigned long)killed, (unsigned long)lost, (unsigned long)br->exp[1]);
+    else if (br->res[1] & (BR_RETREAT | BR_SURRENDER))
+        snprintf(body, sizeof body, "%s has fled the battle.", name);
+    else if (hero)
+        snprintf(body, sizeof body, "Your forces suffer a bitter defeat, and %s abandons your cause. Your losses: %lu.", name, (unsigned long)lost);
+    else
+        snprintf(body, sizeof body, "Your forces suffer a bitter defeat: %s is lost. Your losses: %lu.", name, (unsigned long)lost);
+    message(br->winner == 1 ? "Victory" : "Defeat", body);
+}
+
+/* AiBattleFn: a battle of a computer player's hero. Against the human player's hero or castle
+ * it is fought on the battle screen with the human player in command of the defence (fheroes2
+ * Battle::Loader with the human's army); between computer players as before, unseen. */
+static void ai_battle(World *w, int hero, const ActBattle *b, AiBattleOutcome *out, void *user)
+{
+    int enemy = b->enemy_hero, i;
+    BOOL vs_hero = enemy >= 0 && w->heroes[enemy].color == w->human;
+    BOOL vs_castle = b->castle >= 0 && w->castles[b->castle].color == w->human;
+    const BattleResult *br;
+    const char *name;
+    LONG t;
+    ULONG chip = AvailMem(MEMF_CHIP);
+    if (w->human >= 6 || (!vs_hero && !vs_castle)) {
+        ai_battle_engine(w, hero, b, out, user);
+        return;
+    }
+    name = enemy >= 0 ? w->heroes[enemy].name : w->castles[b->castle].name;
+    ai_human_battles++;
+    Printf("AI battle: %s attacks %s (%s)\n", (ULONG)w->heroes[hero].name, (ULONG)name,
+           (ULONG)(b->castle >= 0 ? castle_is_castle(&w->castles[b->castle]) ? "siege" : "town" : "hero"));
+    /* the dueling heroes on the map first (AIToHeroes / AIToCastle redraw the game area) */
+    t = b->tile >= 0 ? b->tile : world_index(w, w->heroes[hero].x, w->heroes[hero].y);
+    ai_view((t % map_w) * TILE + TILE / 2, (t / map_w) * TILE + TILE / 2, 10);
+    memset(&ai_bsc, 0, sizeof ai_bsc);
+    ai_bsc.dir = data_dir;
+    ai_bsc.palette = pal;
+    ai_bsc.pointer = have_pointer;
+    ai_bsc.grid = 1;
+    ai_bsc.restore = battle_restore;
+    ai_bsc.castle_race = (BYTE)(b->castle >= 0 ? w->castles[b->castle].race : -1);
+    if (auto_dialogs) { /* the test rig: both sides played by the AI, screenshots */
+        ai_bsc.auto_combat = 1;
+        ai_bsc.hook = ai_battle_hook;
+        memset(&ai_bh, 0, sizeof ai_bh);
+        ai_bh.phase = -1;
+    }
+    if (!battlescreen_chip_ok())
+        music_stop(); /* the computer turn's module may be what is in the way */
+    br = ai_battle_fight(w, hero, b, out, battlescreen_fight, &ai_bsc);
+    Printf("AI battle: %s; screen %s, %ld commands, %ld frames (%ld late); chip free %ld KB before, %ld KB after\n",
+           (ULONG)(out->won ? "the attacker won" : "the defender won"), (ULONG)(ai_bsc.shown ? "shown" : "not shown"),
+           ai_bsc.commands, ai_bsc.frames, ai_bsc.late, chip / 1024, AvailMem(MEMF_CHIP) / 1024);
+    if (br && !ai_bsc.shown)
+        ai_battle_message(br, name, enemy >= 0);
+    /* AIBattleLose: the losing hero fades with the KILLFADE sound (SIMPLIFIED: no fading) */
+    if (!out->won || enemy >= 0)
+        sfx_play(M82_KILLFADE, SFX_ANY, SFX_PRI_NORMAL);
+    music_play(MUS_COMPUTER_TURN);
+    for (i = 0; i < 2; i++)
+        frame(view_x, view_y, view_mode);
+    ai_status(TRUE);
 }
 
 static void ai_turns(void)
 {
     static AiHooks hk;
-    int c;
+    int c, i;
     music_play(MUS_COMPUTER_TURN); /* AI::Planner::KingdomTurn */
     memset(&hk, 0, sizeof hk);
     hk.fog = fog.bits ? &fog : NULL;
-    hk.battle = ai_battle_engine;
+    hk.battle = ai_battle;
     hk.hero_step = ai_step;
     hk.visit = ai_visit;
     hk.hero_removed = ai_hero_changed;
     hk.hero_added = ai_hero_changed;
+    hk.progress = ai_progress;
+    hk.map_changed = ai_map_changed;
+    in_ai_turn = TRUE;
+    ai_moved_view = FALSE;
+    for (i = 0; i < world.nheroes && i < MAX_HEROES; i++)
+        ai_dir[i] = world.heroes[i].dir;
     for (c = 0; c < 6; c++)
         if (c != world.human && world.kingdoms[c].playing) {
             static AiTurnStats st;
             ULONG t0 = now();
             memset(&st, 0, sizeof st);
             hk.stats = &st;
+            ai_colour = c;
+            ai_shown_progress = 99;
+            ai_steps_shown = ai_frames_shown = 0;
             ai_kingdom_turn(&world, (uint8_t)c, &hk);
-            Printf("AI %ld turn: %ld ms, %ld searches, %ld steps, %ld visits, %ld battles, %ld built, %ld recruited\n", (LONG)c,
-                   (LONG)(us_since(t0) / 1000), (LONG)st.searches, (LONG)st.steps, (LONG)st.visits, (LONG)st.battles, (LONG)st.built,
-                   (LONG)st.recruited);
+            Printf("AI %ld turn: %ld ms, %ld searches, %ld steps (%ld shown, %ld frames), %ld visits, %ld battles, %ld built, %ld recruited\n",
+                   (LONG)c, (LONG)(us_since(t0) / 1000), (LONG)st.searches, (LONG)st.steps, ai_steps_shown, ai_frames_shown,
+                   (LONG)st.visits, (LONG)st.battles, (LONG)st.built, (LONG)st.recruited);
         }
+    in_ai_turn = FALSE;
+    panelinfo_ai_turn(-1, 0, 0); /* the date again */
+    ai_pump();
     path_reset(&pf);
     draw_radar(&panel);
+    /* the human player's turn: the focus as it was, or the first hero / castle if it was lost
+     * (Interface::AdventureMap::ResetFocus); if the view went elsewhere, back on it */
+    if (sel_castle >= 0 && world.castles[sel_castle].color != world.human)
+        sel_castle = -1;
+    if (sel < 0 && sel_castle < 0) {
+        LONG vx = view_x, vy = view_y;
+        game_focus(&vx, &vy, view_mode);
+    }
+    if (ai_moved_view) {
+        if (sel >= 0)
+            center_on(world.heroes[sel].x, world.heroes[sel].y);
+        else if (sel_castle >= 0)
+            center_on(world.castles[sel_castle].x, world.castles[sel_castle].y);
+        else
+            want_vx = view_x, want_vy = view_y; /* the adventure loop's own view is stale */
+    }
+    update_lists(TRUE);
+    update_panel();
 }
 
 /* End of the turn: the computer players move, then the next day, the heroes rested
@@ -1524,6 +1877,26 @@ static void end_turn(void)
         music_play_event(date_begin_month(world.day) ? MUS_NEW_MONTH : MUS_NEW_WEEK);
     if (sel >= 0)
         set_marks(sel);
+    if (world.human < 6) {
+        /* Interface::AdventureMap::HumanTurn: ShowWarningLostTownsDialog */
+        static const char *const colour_names[6] = { "Blue", "Green", "Red", "Yellow", "Orange", "Purple" };
+        static char body[128];
+        unsigned days = world.kingdoms[world.human].lost_town_days;
+        int nc, nt;
+        world_count_castles(&world, world.human, &nc, &nt);
+        if (nc + nt == 0 && days == 1)
+            snprintf(body, sizeof body, "%s player, this is your last day to capture a town, or you will be banished from this land.",
+                    colour_names[world.human]);
+        else if (nc + nt == 0 && days > 0 && days <= KINGDOM_LOST_TOWN_DAYS)
+            snprintf(body, sizeof body, "%s player, you only have %u days left to capture a town, or you will be banished from this land.",
+                    colour_names[world.human], days);
+        else
+            body[0] = 0;
+        if (body[0]) {
+            frame(view_x, view_y, view_mode);
+            message("Beware!", body);
+        }
+    }
 }
 
 /* Keep the view on the walking hero. */
@@ -1933,10 +2306,184 @@ static void castle_test(LONG vx, LONG vy, int mode)
             Printf(" %ld:%ld", (LONG)world.heroes[hero].st.army.t[k].monster, (LONG)world.heroes[hero].st.army.t[k].count);
     }
     Printf("\nchip free after %ld KB, fast free after %ld KB\n", AvailMem(MEMF_CHIP) / 1024, AvailMem(MEMF_FAST) / 1024);
+    {
+        /* Then the town's other buildings (castlescreen_tour), which the test puts up first, and
+         * a hero hired in the build menu if nobody is in the castle. */
+        static CsTour tour;
+        memset(&tour, 0, sizeof tour);
+        tour.shot = shot;
+        c->buildings |= BUILD_MAGEGUILD1 | BUILD_MAGEGUILD2 | BUILD_MAGEGUILD3 | BUILD_MARKETPLACE | BUILD_WELL | BUILD_THIEVESGUILD |
+                        (c->race != R_NECROMANCER ? BUILD_TAVERN : 0) | ((c->flags & CF_SEA) ? BUILD_SHIPYARD : 0);
+        world.kingdoms[world.human].res[RS_GOLD] += 20000;
+        world.kingdoms[world.human].res[RS_WOOD] += 20;
+        castle_ctx.hook = castlescreen_tour;
+        castle_ctx.hook_user = &tour;
+        open_castle(ci, castle_guest_hero(&world, ci));
+        castle_ctx.hook = NULL;
+        Printf("castle tour: step %ld, hired %ld, %ld map tiles changed; gold %ld, wood %ld, ore %ld\n", (LONG)tour.step,
+               (LONG)castle_ctx.hired, (LONG)castle_ctx.nchanged, world.kingdoms[world.human].res[RS_GOLD],
+               world.kingdoms[world.human].res[RS_WOOD], world.kingdoms[world.human].res[RS_ORE]);
+    }
     for (f = 0; f < 4; f++)
         frame(vx, vy, mode);
     display_wait_frame();
     shot("map");
+}
+
+/* Scripted test of the computer players' turns (AITEST=HERO, CASTLE or TURN). HERO: a computer
+ * player's hero is put four tiles from the human player's first hero (moved ten tiles from its
+ * castle, which gets a garrison as strong as the attacker) with a much bigger army and the fog
+ * around it cleared for its colour: ending the turn, it walks there in view and
+ * attacks (the battle screen, played by the AI for both sides here). CASTLE: the same at the
+ * human player's first castle, the human's heroes taken off the map first, the first one's
+ * army left as the garrison if there is none (a siege of the garrison). TURN: nothing changed, three turns ended (the timings). Screenshots: before, walk
+ * (the first step shown), battle, result, after. */
+static int count_artifacts(const HeroStats *st)
+{
+    int k, n = 0;
+    for (k = 0; k < HERO_ARTIFACTS; k++)
+        n += artifact_is_valid(st->artifacts[k]);
+    return n;
+}
+
+/* AITEST: a free land tile at distance d (in tiles, in either direction) around centre that
+ * hero `walker` can walk to; -1 if none. */
+static LONG test_free_tile(LONG centre, int d, int walker)
+{
+    LONG x, y, cx = centre % map_w, cy = centre / map_w;
+    path_update(&pf, &world, &world.heroes[walker]);
+    for (y = cy - d; y <= cy + d; y++)
+        for (x = cx - d; x <= cx + d; x++) {
+            LONG t = y * map_w + x;
+            if (x < 0 || y < 0 || x >= map_w || y >= map_h || (labs(x - cx) < d && labs(y - cy) < d))
+                continue;
+            if (world.types[t] == OBJ_NONE && !world.hero_at[t] && !(world.pass[t] & PF_WATER) && path_cost(&pf, (int32_t)t))
+                return t;
+        }
+    return -1;
+}
+
+/* AITEST: hero i put on tile t. */
+static void test_place_hero(int i, LONG t)
+{
+    Hero *h = &world.heroes[i];
+    LONG from = world_index(&world, h->x, h->y);
+    world.types[from] = h->under;
+    world.hero_at[from] = 0;
+    h->under = world.types[t];
+    world.types[t] = OBJ_HERO;
+    world.hero_at[t] = (int16_t)(i + 1);
+    h->x = (int16_t)(t % map_w);
+    h->y = (int16_t)(t / map_w);
+    update_mover((UWORD)i);
+    path_reset(&pf);
+}
+
+static void ai_test(const char *kind, LONG vx, LONG vy, int mode)
+{
+    int k, hh = -1, ai = -1, ci = -1, f, turns = (kind[0] | 0x20) == 't' ? 3 : 1;
+    BOOL castle = (kind[0] | 0x20) == 'c';
+    LONG target = -1, best = -1;
+    ULONG chip0 = AvailMem(MEMF_CHIP), fast0 = AvailMem(MEMF_FAST);
+    auto_dialogs = TRUE;
+    for (k = 0; kind[k] && k < 8; k++)
+        ai_shot_prefix[k] = (char)(kind[k] | 0x20);
+    if (ai_move_speed != 5) /* not the default speed: in the labels */
+        ai_shot_prefix[k++] = (char)(ai_move_speed >= 10 ? 'x' : '0' + ai_move_speed);
+    ai_shot_prefix[k] = '-';
+    ai_shot_prefix[k + 1] = 0;
+    for (k = world.nheroes - 1; k >= 0; k--)
+        if (world.heroes[k].color == world.human && !world.heroes[k].gone)
+            hh = k;
+    for (k = world.ncastles - 1; k >= 0; k--)
+        if (world.castles[k].color == world.human)
+            ci = k;
+    for (k = world.nheroes - 1; k >= 0; k--)
+        if (world.heroes[k].color < 6 && world.heroes[k].color != world.human && !world.heroes[k].gone &&
+            world.kingdoms[world.heroes[k].color].playing)
+            ai = k;
+    if (turns == 1) {
+        Hero *a;
+        if (ai < 0 || hh < 0 || (castle && ci < 0)) {
+            Printf("AI test: no computer player's hero (%ld), human hero (%ld) or castle (%ld)\n", (LONG)ai, (LONG)hh, (LONG)ci);
+            return;
+        }
+        if (!castle) {
+            /* the human hero away from its castle, so that the castle is not the nearer prize */
+            if (ci >= 0)
+                best = test_free_tile(world_index(&world, world.castles[ci].x, world.castles[ci].y), 10, hh);
+            if (best >= 0)
+                test_place_hero(hh, best);
+            best = -1;
+        }
+        target = castle ? world_index(&world, world.castles[ci].x, world.castles[ci].y) : world_index(&world, world.heroes[hh].x, world.heroes[hh].y);
+        best = test_free_tile(target, 4, hh); /* where the computer player's hero starts */
+        if (best < 0) {
+            PutStr("AI test: no free tile near the target\n");
+            return;
+        }
+        if (castle) {
+            Castle *c = &world.castles[ci];
+            if (army_is_empty(&c->army))
+                c->army = world.heroes[hh].st.army; /* the hero leaves its army behind as the garrison */
+            for (k = 0; k < world.nheroes; k++)
+                if (world.heroes[k].color == world.human && !world.heroes[k].gone) {
+                    world_remove_hero(&world, k);
+                    update_mover((UWORD)k);
+                }
+            sel = -1;
+            set_marks(-1);
+        }
+        a = &world.heroes[ai];
+        test_place_hero(ai, best);
+        a->move_points = world_max_move_points(&world, a);
+        for (k = 0; k < ARMY_SLOTS; k++)
+            if (troop_is_valid(&a->st.army.t[k]))
+                a->st.army.t[k].count = (uint16_t)(a->st.army.t[k].count * 20 > 9999 ? 9999 : a->st.army.t[k].count * 20);
+        if (!castle && ci >= 0)
+            world.castles[ci].army = a->st.army; /* as strong: not worth a siege */
+        fog_clear_radius(&fog, a->x, a->y, 8, a->color); /* the computer player sees the target */
+        update_mover((UWORD)ai);
+        update_lists(TRUE);
+        path_reset(&pf);
+        Printf("AI test: %s (colour %ld, army strength %ld) put at (%ld,%ld), the target at (%ld,%ld)\n", (ULONG)a->name, (LONG)a->color,
+               (LONG)army_strength(&a->st.army), best % map_w, best / map_w, target % map_w, target / map_w);
+        ai_walk_shot = "walk";
+    }
+    vx = (target >= 0 ? target % map_w : view_x / TILE) * TILE - SCREEN_W / 2;
+    vy = (target >= 0 ? target / map_w : view_y / TILE) * TILE - band_px[mode] / 2;
+    clamp(&vx, &vy, mode);
+    for (f = 0; f < 4; f++)
+        frame(vx, vy, mode);
+    display_wait_frame();
+    ai_shot("before");
+    Printf("AI test: AI speed %ld; chip free %ld KB, largest %ld KB, fast free %ld KB\n", (LONG)ai_move_speed, AvailMem(MEMF_CHIP) / 1024,
+           AvailMem(MEMF_CHIP | MEMF_LARGEST) / 1024, AvailMem(MEMF_FAST) / 1024);
+    for (k = 0; k < turns || (target >= 0 && !ai_human_battles && k < 3); k++) {
+        ULONG t0 = now();
+        end_turn();
+        Printf("AI test: turn %ld: computer players %ld ms\n", (LONG)k + 1, us_since(t0) / 1000);
+    }
+    if (want_vx >= 0)
+        vx = want_vx, vy = want_vy, want_vx = -1;
+    clamp(&vx, &vy, mode);
+    for (f = 0; f < 6; f++)
+        frame(vx, vy, mode);
+    display_wait_frame();
+    ai_shot("after");
+    if (ai >= 0) {
+        const Hero *a = &world.heroes[ai];
+        Printf("AI test: %s %s at (%ld,%ld), army strength %ld, %ld artifacts\n", (ULONG)a->name, (ULONG)(a->gone ? "gone" : "is"),
+               (LONG)a->x, (LONG)a->y, (LONG)army_strength(&a->st.army), (LONG)count_artifacts(&a->st));
+    }
+    if (hh >= 0)
+        Printf("AI test: the human hero %s %s, %ld artifacts\n", (ULONG)world.heroes[hh].name,
+               (ULONG)(world.heroes[hh].gone || world.heroes[hh].color != world.human ? "is gone" : "is still there"), (LONG)count_artifacts(&world.heroes[hh].st));
+    if (ci >= 0)
+        Printf("AI test: castle %s owned by colour %ld, garrison strength %ld\n", (ULONG)world.castles[ci].name, (LONG)world.castles[ci].color,
+               (LONG)army_strength(&world.castles[ci].army));
+    Printf("AI test: chip free %ld KB (%ld bytes less than before), fast %ld bytes less\n", AvailMem(MEMF_CHIP) / 1024,
+           (LONG)(chip0 - AvailMem(MEMF_CHIP)), (LONG)(fast0 - AvailMem(MEMF_FAST)));
 }
 
 /* ---------------------------------------------------------------- main */
@@ -2051,7 +2598,7 @@ static void frame(LONG vx, LONG vy, int mode)
     blit_end();
     if (++hero_clock % HERO_FRAMES == 0) {
         int i;
-        for (i = 0; i < world.nheroes; i++)
+        for (i = 0; i < world.nheroes && !in_ai_turn; i++)
             walk(i);
         update_panel();
     }
@@ -2077,6 +2624,7 @@ static char map_path[256];   /* the map file of the game being played */
 static int map_expansion;
 static BOOL have_pol;        /* the Price of Loyalty's data are installed (menu.bin) */
 static BOOL menu_test;
+static BOOL fixed_seed;      /* the test rig: the same game every run */
 static BOOL game_is_open;
 static const char *front_msg; /* a message for the front end to show first */
 
@@ -2096,7 +2644,7 @@ static BOOL start_world(const char *path, const WorldSetup *setup)
     UBYTE *data = gf_read(path, &len);
     BOOL ok;
     map_expansion = n > 2 && (path[n - 2] | 0x20) == 'x'; /* .MX2: Price of Loyalty */
-    ok = data && world_load_setup(&world, data, len, map_expansion, 0x2F6B1D3u ^ (ULONG)now(), setup) == 0;
+    ok = data && world_load_setup(&world, data, len, map_expansion, 0x2F6B1D3u ^ (fixed_seed ? 0 : (ULONG)now()), setup) == 0;
     FreeVec(data);
     if (!ok) {
         world_free(&world);
@@ -3074,7 +3622,6 @@ static void mt_adventure(LONG *vx, LONG *vy, int mode)
         file_menu(); /* the hook: Save, the name, OK */
         if (mt.step == MT_SAVED) {
             FreeVec(mt.saved);
-    FreeVec(loading_pic);
             mt.saved = gf_read(mt_saved_path, &mt.saved_len);
             Printf("menu test: saved %s, %ld bytes\n", (ULONG)mt_saved_path, mt.saved_len);
         }
@@ -3119,8 +3666,8 @@ static void mt_adventure(LONG *vx, LONG *vy, int mode)
 int main(void)
 {
     static const char tmpl[] = "DIR,X/N,Y/N,MODE/K,BENCH/S,WAIT/N,TRACE/K,BLITSTRIPS/S,SPRITES/S,STILL/S,ANIMTEST/S,MAP/K,LABEL/K,"
-                               "HEROTEST/S,FIGHTTEST/S,CASTLETEST/S,MENUTEST/S,MAPS/K,SAVES/K,STARTTEST/S,LOADINGPIC/S";
-    LONG args[21] = { 0 };
+                               "HEROTEST/S,FIGHTTEST/S,CASTLETEST/S,MENUTEST/S,MAPS/K,SAVES/K,STARTTEST/S,LOADINGPIC/S,AITEST/K,AISPEED/N";
+    LONG args[23] = { 0 };
     struct RDArgs *rda = ReadArgs(tmpl, args, NULL);
     LONG vx = 0, vy = 0;
     ULONG chip0 = AvailMem(MEMF_CHIP), fast0 = AvailMem(MEMF_FAST);
@@ -3139,6 +3686,9 @@ int main(void)
     still = args[9] != 0;
     menu_test = args[16] != 0;
     start_test = args[19] != 0;
+    fixed_seed = args[21] != 0;
+    if (args[22])
+        ai_move_speed = (int)*(LONG *)args[22];
     if (args[1])
         vx = *(LONG *)args[1] * TILE;
     if (args[2])
@@ -3179,6 +3729,8 @@ int main(void)
     }
     launch_times("loading picture read");
     present_loading_pic();
+    FreeVec(loading_pic); /* in the composite now */
+    loading_pic = NULL;
     launch_times("loading picture composed");
     if (!display_open()) {
         PutStr("scroll: cannot take over the display\n");
@@ -3292,7 +3844,10 @@ int main(void)
             update_panel();
         }
 
-        if (from_args && args[15]) {
+        if (from_args && args[21]) {
+            ai_test((const char *)args[21], vx, vy, mode);
+            next = G_QUIT;
+        } else if (from_args && args[15]) {
             castle_test(vx, vy, mode);
             next = G_QUIT;
         } else if (from_args && (args[13] || args[14])) {

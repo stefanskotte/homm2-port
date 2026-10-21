@@ -130,7 +130,7 @@ typedef struct {
 /* Screens the caller opens (the visit continues without waiting for them). */
 enum {
     AE_NONE,
-    AE_OPEN_CASTLE,    /* event_arg: castle index (castle->trainHeroInMageGuild too, TODO) */
+    AE_OPEN_CASTLE,    /* event_arg: castle index (the hero has learnt the guild's spells) */
     AE_MEET_HERO,      /* event_arg: the other hero's index (Heroes::MeetingDialog) */
     AE_MARKETPLACE,    /* Trading Post: Dialog::Marketplace(kingdom, fromTradingPost = true) */
     AE_THIEVES_GUILD,  /* Oracle: Dialog::ThievesGuild(true) */

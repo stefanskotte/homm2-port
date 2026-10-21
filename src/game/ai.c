@@ -51,6 +51,7 @@
 #include "randtab.h"
 #include "rnd.h"
 #include "tilestate.h"
+#include "townrules.h"
 #include "turn.h"
 
 #define KINGDOM_MAX_HEROES 8      /* GameStatic::GetKingdomMaxHeroes */
@@ -90,6 +91,7 @@ typedef struct {
 typedef struct {
     World *w;
     const AiHooks *hk;
+    unsigned progress;     /* the turn's progress shown (StatusPanel::drawAITurnProgress) */
     uint8_t color;
     Kingdom *k;
     AiPath *pf;
@@ -407,22 +409,7 @@ static unsigned marketplaces(const AiCtx *c)
 
 static int is_common(int r) { return r == RS_WOOD || r == RS_ORE; }
 
-/* fheroes2::getTradeCost */
-static uint32_t trade_cost(unsigned markets, int from, int to)
-{
-    static const uint16_t r2r[9] = { 10, 7, 5, 4, 4, 3, 3, 3, 2 }, c2r[9] = { 20, 14, 10, 8, 7, 6, 5, 5, 4 }, r2c[9] = { 5, 4, 3, 2, 2, 2, 2, 2, 1 },
-                          c2g[9] = { 25, 37, 50, 62, 74, 87, 100, 112, 124 }, rr2g[9] = { 50, 74, 100, 124, 149, 175, 200, 224, 249 },
-                          g2c[9] = { 2500, 1667, 1250, 1000, 834, 715, 625, 556, 500 }, g2r[9] = { 5000, 3334, 2500, 2000, 1667, 1429, 1250, 1112, 1000 };
-    unsigned m;
-    if (!markets || from == to)
-        return 0;
-    m = (markets > 9 ? 9 : markets) - 1;
-    if (from == RS_GOLD)
-        return is_common(to) ? g2c[m] : g2r[m];
-    if (is_common(from))
-        return to == RS_GOLD ? c2g[m] : is_common(to) ? r2r[m] : c2r[m];
-    return to == RS_GOLD ? rr2g[m] : is_common(to) ? r2c[m] : r2r[m];
-}
+/* fheroes2::getTradeCost: townrules.h trade_cost */
 
 /* calculateMarketplaceTransaction: the funds to give away (negative = obtained) so that the
  * kingdom can pay `want`. 0 if impossible. */
@@ -1166,6 +1153,8 @@ static void update_budget(AiCtx *c)
 
 /* ---------------------------------------------------------------- building (ai_planner_castle.cpp) */
 
+static void touched(AiCtx *c, int32_t tile);
+
 /* AI::BuildIfPossible */
 static int build_if_possible(AiCtx *c, int k, uint32_t b)
 {
@@ -1179,8 +1168,17 @@ static int build_if_possible(AiCtx *c, int k, uint32_t b)
     } else if (st != BS_ALLOW_BUILD) {
         return 0;
     }
-    if (!castle_build(cs, c->k, b))
-        return 0;
+    {
+        /* Castle::BuyBuilding: the castle's map sprite, the guest hero's guild spells */
+        int32_t changed[40];
+        int n = 0;
+        if (!world_castle_build(c->w, k, b, changed, 40, &n))
+            return 0;
+        for (st = 0; st < n; st++)
+            touched(c, changed[st]);
+        if (n && c->hk->map_changed)
+            c->hk->map_changed(c->w, changed, n, c->hk->user);
+    }
     c->st.built++;
     logf_(c, "  %s builds %08lx", cs->name, (unsigned long)b);
     return 1;
@@ -2809,6 +2807,13 @@ static int battle(AiCtx *c, int hero, ActionResult *r)
         if (other < 6)
             w->kingdoms[other].res[RS_GOLD] -= o.attacker_gold;
     }
+    /* the winning hero takes the loser's artifacts, unless the loser fled (Battle::Loader) */
+    if (enemy >= 0) {
+        if (o.won && !o.defender_fled)
+            fight_transfer_artifacts(&w->heroes[hero].st, &w->heroes[enemy].st);
+        else if (!o.won && !o.attacker_fled)
+            fight_transfer_artifacts(&w->heroes[enemy].st, &w->heroes[hero].st);
+    }
     /* the object's side of it, while both heroes are still on the map */
     action_battle_done(w, r, o.won, &o.defender);
     if (!o.won || o.attacker_gone) {
@@ -3084,20 +3089,46 @@ static int may_move(const AiCtx *c, int hero)
 }
 
 /* HeroesTurn; returns 1 if every hero used up its movement (moreTasksAvailable). */
+/* StatusPanel::drawAITurnProgress: the value shown never goes back (fheroes2 takes the
+ * maximum where it could); the hook also gets the repeated calls. */
+static void progress(AiCtx *c, unsigned v)
+{
+    if (v > c->progress)
+        c->progress = v > 9 ? 9 : v;
+    if (c->hk->progress)
+        c->hk->progress(c->progress, c->hk->user);
+}
+
+/* HeroesTurn's progress: from start towards end as heroes finish (add: 3 after a choice, 1
+ * after the move, of 4 per hero, as fheroes2 rounds it). */
+static void heroes_progress(AiCtx *c, unsigned start, unsigned end, int total, int left, int add)
+{
+    if (total > 0)
+        progress(c, (unsigned)((4 * (end - start) * (unsigned)(total - left) + (unsigned)(add * total)) / (unsigned)(4 * total)) + start);
+}
+
 static int heroes_turn(AiCtx *c)
 {
     World *w = c->w;
     static const uint8_t common[3] = { AI_ADV_LARGE, AI_ADV_MEDIUM, AI_ADV_SMALL }, emergency[1] = { AI_ADV_DESPERATE };
-    int iter, limit = 40 * KINGDOM_MAX_HEROES;
+    int iter, limit = 40 * KINGDOM_MAX_HEROES, total = 0, i;
+    /* the progress this round may reach (AI::Planner::KingdomTurn) */
+    unsigned start = c->progress, end;
+    for (i = 0; i < w->nheroes; i++)
+        if (may_move(c, i))
+            total++;
+    end = start == 1 ? (unsigned)(total * 2 + 1 < 8 ? total * 2 + 1 : 8) : (start + 2 < 9 ? start + 2 : 9);
+    if (end < start)
+        end = start;
     for (iter = 0; iter < limit; iter++) {
-        int best = -1, i, cfg, ncfg, any = 0;
+        int best = -1, cfg, ncfg, any = 0;
         int32_t best_t = -1, maxp = 0;
         unsigned best_adv = AI_ADV_SMALL;
         const uint8_t *cfgs = is_losing(c) ? emergency : common;
         ncfg = is_losing(c) ? 1 : 3;
         for (i = 0; i < w->nheroes; i++)
             if (may_move(c, i))
-                any = 1;
+                any++;
         if (!any)
             return 1;
         for (cfg = 0; cfg < ncfg && best_t < 0; cfg++) {
@@ -3107,6 +3138,7 @@ static int heroes_turn(AiCtx *c)
                 if (!may_move(c, i))
                     continue;
                 if (c->dirty[i] || c->cadv[i] != cfgs[cfg]) {
+                    progress(c, c->progress); /* the search takes time: the hourglass runs on */
                     c->ctarget[i] = priority_target(c, i, cfgs[cfg], &v, &c->ccap[i]);
                     c->cvalue[i] = v;
                     c->cpath_ok[i] = c->ctarget[i] >= 0 && aipath_build(c->pf, w, c->ctarget[i], 0, &c->cpath[i]) > 0;
@@ -3141,6 +3173,7 @@ static int heroes_turn(AiCtx *c)
             continue;
         }
         logf_(c, " pick %s -> (%d,%d) value %ld", w->heroes[best].name, (int)(best_t % w->map.w), (int)(best_t / w->map.w), (long)c->cvalue[best]);
+        heroes_progress(c, start, end, total, any, 3);
         {
             int h = move_hero(c, best, best_t, best_adv, c->ctarget[best] == best_t ? c->ccap[best] : 0);
             if (h >= 0) {
@@ -3149,6 +3182,10 @@ static int heroes_turn(AiCtx *c)
                     c->done[h] = 1;
             }
         }
+        for (i = 0, any = 0; i < w->nheroes; i++)
+            if (may_move(c, i))
+                any++;
+        heroes_progress(c, start, end, total, any, 1);
     }
     return 1;
 }
@@ -3357,9 +3394,11 @@ void ai_kingdom_turn(World *w, uint8_t color, const AiHooks *hooks)
     c->pf->searches = c->pf->expanded = c->pf->reached = 0;
     castles_before = count_castles(w, color);
     logf_(c, "kingdom %d day %u: %d castles, gold %ld", color, w->day, castles_before, (long)c->k->res[RS_GOLD]);
+    progress(c, 0);
     scan_map(c);
     castle_safety(c);
     update_budget(c);
+    progress(c, 1);
     for (loop = 0; loop < 8; loop++) {
         for (i = 0; i < w->nheroes; i++)
             if (w->heroes[i].color == color)
@@ -3397,6 +3436,7 @@ void ai_kingdom_turn(World *w, uint8_t color, const AiHooks *hooks)
         }
         break;
     }
+    progress(c, 9);
     /* castle development, threatened castles first (re-checked if castles changed hands) */
     castle_safety(c);
     if (count_castles(w, color) != castles_before || c->st.battles)

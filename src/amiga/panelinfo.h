@@ -30,6 +30,13 @@ void panelinfo_free(void);
 void panelinfo_draw(const PanelInfo *pi);
 /* Make the next panelinfo_draw redraw every field. */
 void panelinfo_invalidate(void);
+/* fheroes2 StatusPanel::_drawAITurns in the panel's status box (where the date is): the stone,
+ * the hourglass with the crest of colour (C_*), its sand for progress (0..9) and the falling
+ * grains (grains: map animation ticks since the progress was 0). While it is up the date
+ * fields are not drawn. colour < 0: the box as it was, the date again (at the next
+ * panelinfo_draw). Needs the STONBACK, HOURGLAS and BRCREST banks (else only the stone, or
+ * nothing). */
+void panelinfo_ai_turn(int colour, unsigned progress, ULONG grains);
 /* Sample values: 0 the converter's preview texts, 1 others (longer numbers, day 2...),
  * 2 no hero selected. Draws them. */
 void panelinfo_selftest(int variant);

@@ -4,6 +4,7 @@
 
 #include "castle.h"
 #include "ground.h"
+#include "mageguild.h"
 #include "monster.h"
 
 static Battle battle;      /* 4.6 KB: not on the stack */
@@ -196,9 +197,9 @@ void fight_setup(World *w, int hero, const ActBattle *ab, BattleSetup *s)
         s->side[1].human = cs ? (uint8_t)is_human(w, cs->color) : 0;
         s->side[1].spread = 1;
         s->side[1].in_castle = cs != NULL;
-        if (cs && castle_has_captain(cs)) { /* the castle army's commander. SIMPLIFIED: the captain
-                                             * has no mage guild spells (no guild spell lists yet) */
+        if (cs && castle_has_captain(cs)) { /* the castle army's commander, trained in the guild */
             battle_captain_stats(&captain, cs->race, cs->name);
+            castle_train_hero(cs, &captain);
             s->side[1].hero = &captain;
             s->side[1].captain = 1;
             s->side[1].gold = cs->color < 6 ? (uint32_t)w->kingdoms[cs->color].res[RS_GOLD] : 0;
@@ -221,6 +222,36 @@ void fight_setup(World *w, int hero, const ActBattle *ab, BattleSetup *s)
     s->difficulty = w->difficulty;
     s->obstacle_seed = w->world_seed + (uint32_t)tile;
     /* TODO: the graveyard obstacle set. */
+}
+
+static int is_ultimate(unsigned art) /* Artifact::isUltimate */
+{
+    return art >= ART_ULTIMATE_BOOK && art <= ART_GOLDEN_GOOSE;
+}
+
+void fight_transfer_artifacts(HeroStats *winner, HeroStats *loser)
+{
+    int room = 0, i, n = 0, nu = 0;
+    uint8_t *plan[HERO_ARTIFACTS], *ult[HERO_ARTIFACTS];
+    for (i = 0; i < HERO_ARTIFACTS; i++)
+        room += winner->artifacts[i] == ART_UNKNOWN;
+    /* planArtifactTransfer: as many as there is room for, the ultimate ones last */
+    for (i = 0; i < HERO_ARTIFACTS && n + nu < room; i++) {
+        unsigned art = loser->artifacts[i];
+        if (!artifact_is_valid(art) || art == ART_MAGIC_BOOK)
+            continue;
+        if (is_ultimate(art))
+            ult[nu++] = &loser->artifacts[i];
+        else
+            plan[n++] = &loser->artifacts[i];
+    }
+    for (i = 0; i < nu; i++)
+        plan[n++] = ult[i];
+    for (i = 0; i < n; i++) {
+        if (!is_ultimate(*plan[i]))
+            herostats_add_artifact(winner, *plan[i]);
+        *plan[i] = ART_UNKNOWN;
+    }
 }
 
 /* What a battle did to hero i, on side `side` of r. */
@@ -252,6 +283,13 @@ int fight(World *w, int hero, const ActionResult *r, BattleResult *out, FightFn 
     } else
         battle_auto(&battle, out, NULL, NULL);
 
+    if (ab->enemy_hero >= 0 && out->winner <= 1 && !(out->res[1 - out->winner] & (BR_RETREAT | BR_SURRENDER))) {
+        HeroStats *a = &w->heroes[hero].st, *d = &w->heroes[ab->enemy_hero].st;
+        if (out->winner == 0)
+            fight_transfer_artifacts(a, d);
+        else
+            fight_transfer_artifacts(d, a);
+    }
     apply_to_hero(w, hero, out, 0);
     if (ab->enemy_hero >= 0)
         apply_to_hero(w, ab->enemy_hero, out, 1);

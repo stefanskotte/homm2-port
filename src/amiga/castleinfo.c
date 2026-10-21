@@ -670,6 +670,8 @@ unsigned ci_anim_index(const char *icn, unsigned start, unsigned f)
             return 1 + f % 6;
     if (!strcmp(icn, "TWNKDW_4") || !strcmp(icn, "TWNKUP_4"))
         return 1 + f % 7;
+    if (!strcmp(icn, "TAVWIN")) /* the tavern's window (castle_tavern.cpp) */
+        return 2 + f % 20;
     if (!strcmp(icn, "TWNNMAGE"))
         return start + 1 + f % 5;
     if (!strcmp(icn, "TWNBMAGE"))

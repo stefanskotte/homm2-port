@@ -65,6 +65,8 @@ typedef struct {
     uint8_t difficulty;        /* DIFF_* */
     unsigned day;              /* from 1 */
     WeekType week;
+    uint8_t nrumours;          /* the map's own rumours (townrules.h world_rumour): */
+    uint16_t rumour[16];       /* their info block indices; fixed by the map */
 } World;
 
 /* The game setup's choices (fheroes2 Players / Game::getDifficulty as the scenario info screen
@@ -87,6 +89,9 @@ uint32_t world_max_move_points(const World *w, const Hero *h);
 void world_new_day(World *w);
 /* Hero i is gone (lost a battle): off the map, back in the pool. */
 void world_remove_hero(World *w, int i);
+/* The Ultimate Artifact as the map's load chose it (randobj.h RandObjInfo): its predefined tile
+ * (-1 if the map has none) and the artifact (ART_*, 0 if none). */
+void world_ultimate(const World *w, int *tile, unsigned *artifact);
 /* How many castles and towns colour owns. */
 void world_count_castles(const World *w, uint8_t color, int *castles, int *towns);
 void world_free(World *w);
