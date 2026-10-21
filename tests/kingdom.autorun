@@ -1,0 +1,6 @@
+FailAt 1000
+CD HOMM2:
+Stack 65536
+scroll data MAP=maps/BROKENA.MP2 KINGDOMTEST LABEL=ko- SETTINGS=HOMM2:out/none.txt >HOMM2:out/bench.txt
+scroll data MAP=maps/BROKENA.MP2 KINGDOMTEST LABEL=ko2- SETTINGS=HOMM2:out/none.txt >>HOMM2:out/bench.txt
+Echo >HOMM2:out/done "ok"

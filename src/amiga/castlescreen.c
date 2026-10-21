@@ -34,7 +34,10 @@
 #include "castleinfo.h"
 #include "dialog.h"
 #include "display.h"
+#include "fscreen.h"
+#include "heroscreen.h"
 #include "pointer.h"
+#include "recruitdlg.h"
 #include "text.h"
 
 #define SCR_W 640
@@ -85,11 +88,8 @@ typedef struct {
     WORD x0, y0, x1, y1; /* half open */
 } BRect;
 
-/* An interleaved bitmap in fast RAM: row y of plane p at base + y * 8 * prow + p * prow. */
-typedef struct {
-    UBYTE *mem, *base;
-    UWORD prow, w, h;
-} Surf;
+/* An interleaved bitmap in fast RAM (fscreen.h's): row y of plane p at base + y * 8 * prow + p * prow. */
+typedef FsSurf Surf;
 
 typedef struct {
     char name[10];
@@ -1037,9 +1037,10 @@ static const char *mon_portrait(unsigned m)
     return n;
 }
 
-static const char *hero_portrait(unsigned p)
+static const char *hero_portrait(unsigned id)
 {
     static char n[10];
+    unsigned p = PORTRAIT_INDEX(id);
     fmt(n, sizeof n, "PORT00%s%ld", (ULONG)(p < 10 ? "0" : ""), (LONG)p);
     return n;
 }
@@ -1270,6 +1271,31 @@ static void message(const char *title, const char *body)
     s.title = title;
     s.body = body;
     s.buttons = DLG_OK;
+    run_dialog(&s, CS_PHASE_MESSAGE, NULL, NULL);
+}
+
+/* fheroes2::showKingdomIncome: the kingdom's income per day (Kingdom::GetIncome), with OK or
+ * (right-click) without buttons. */
+static void income_dialog(BOOL ok)
+{
+    static char cap[RS_COUNT][12];
+    int32_t inc[RS_COUNT];
+    DlgSpec s;
+    int k;
+    world_kingdom_income(wd, cs->color, inc);
+    memset(&s, 0, sizeof s);
+    s.title = "Kingdom Income";
+    s.body = "Kingdom Income per day.";
+    s.buttons = ok ? DLG_OK : DLG_NO_BUTTONS;
+    s.icons_wrap = 1;
+    for (k = 0; k < RS_COUNT; k++) /* Resource::BoxSprite: those with an income; RESOURCE.ICN is in RS_* order */
+        if (inc[k] && s.nicons < DLG_MAX_ICONS) {
+            num(cap[k], inc[k]);
+            s.icons[s.nicons].bank = BANK_RESOURCE;
+            s.icons[s.nicons].index = (UWORD)k;
+            strcpy(s.icons[s.nicons].caption, cap[k]);
+            s.nicons++;
+        }
     run_dialog(&s, CS_PHASE_MESSAGE, NULL, NULL);
 }
 
@@ -1792,104 +1818,19 @@ static ULONG construction_dialog(void)
 
 /* ---------------------------------------------------------------- the recruit dialog (dialog_recruit.cpp) */
 
-/* Positions in RECRBKG's own coordinates (its image is drawn 16 pixels into the surface). */
-#define REC_W 352
-#define REC_H 304
-#define REC_X 144                 /* (640 - REC_W) / 2, a multiple of 8 */
-#define REC_Y ((SCR_H - REC_H) / 2 - 65) /* fheroes2 windowOffsetY -65: the bars stay visible */
-#define REC_IX 16
-static const struct {
-    WORD x, y;
-    UBYTE icn; /* RECRUIT.ICN released image; pressed is the next */
-} rec_buttons[5] = { { 208, 156, 0 }, { 208, 169, 2 }, { 229, 156, 4 }, { 34, 249, 8 }, { 187, 249, 6 } };
-
 static Surf rec;
 
 static void rec_button_rect(int b, WORD *x, WORD *y, WORD *w, WORD *h)
 {
-    const SpriteRec *s = spr("RECRUIT", rec_buttons[b].icn);
-    *x = (WORD)(REC_X + REC_IX + rec_buttons[b].x);
-    *y = (WORD)(REC_Y + rec_buttons[b].y);
-    *w = s ? (WORD)s->w : 20;
-    *h = s ? (WORD)s->h : 10;
+    recruit_button_rect(spr, b, x, y, w, h);
+    *x = (WORD)(*x + REC_X);
+    *y = (WORD)(*y + REC_Y);
 }
 
-static int rec_button_at(WORD x, WORD y)
-{
-    int b;
-    for (b = 0; b < 5; b++) {
-        WORD bx, by, bw, bh;
-        rec_button_rect(b, &bx, &by, &bw, &bh);
-        if (in_box(x, y, bx, by, bw, bh))
-            return b;
-    }
-    return -1;
-}
-
-/* A resource icon standing on line iy, centred at cx. */
-static void rec_icon(unsigned icon, WORD cx, WORD iy)
-{
-    const SpriteRec *r = spr("RESOURCE", icon);
-    if (r)
-        draw(&rec, "RESOURCE", icon, (WORD)(REC_IX + cx - (WORD)r->w / 2), (WORD)(iy - (WORD)r->h));
-}
-
-/* RedrawResourceInfo: the icon with an amount under it. */
-static void rec_res(unsigned icon, LONG v, WORD cx, WORD iy, WORD ty)
-{
-    char n[16];
-    rec_icon(icon, cx, iy);
-    num(n, v);
-    text_centre(&rec, (WORD)(REC_IX + cx), ty, n, UI_FONT_SMALL, UI_TEXT_WHITE);
-}
-
-/* RedrawMonsterInfo + RedrawCurrentInfo */
+/* RedrawMonsterInfo + RedrawCurrentInfo (recruitdlg.c) */
 static void rec_render(unsigned mon, ULONG avail, ULONG count, int pressed)
 {
-    const MonsterInfo *mi = monster_info(mon);
-    const SpriteRec *p = spr(mon_portrait(mon), 0);
-    char t[64];
-    int b, extra = mi->res != RES_NONE ? mi->res : 0;
-    static const UBYTE res_icon[7] = { 6, 0, 1, 2, 3, 4, 5 }; /* RES_* -> RESOURCE.ICN */
-    draw(&rec, "RECRBKG", 0, REC_IX, 0);
-    fmt(t, sizeof t, "Recruit %s", (ULONG)mi->plural);
-    text_centre(&rec, REC_IX + 160, 20, t, UI_FONT_NORMAL, UI_TEXT_YELLOW);
-    /* TODO: fheroes2 shows the monster's battle sprite (its static frame) here */
-    if (p) {
-        BRect c = { REC_IX + 32, 36, REC_IX + 128, 144 };
-        put_img(&rec, p, (WORD)(REC_IX + 40 + p->ox), (WORD)(36 + p->oy), &c);
-    }
-    fmt(t, sizeof t, "Available: %ld", (LONG)avail);
-    text_centre(&rec, REC_IX + 80, 146, t, UI_FONT_SMALL, UI_TEXT_WHITE);
-    /* cost per troop, in the box at 138..270 x 54..120 */
-    if (extra) {
-        rec_res(res_icon[0], mi->gold, 172, 100, 103);
-        rec_res(res_icon[extra], mi->res_amount, 238, 100, 103);
-    } else
-        rec_res(res_icon[0], mi->gold, 204, 100, 103);
-    text(&rec, (WORD)(REC_IX + 128 - (WORD)text_width("Number to buy:", UI_FONT_SMALL)), 163, "Number to buy:", UI_FONT_SMALL,
-         UI_TEXT_WHITE);
-    num(t, (LONG)count);
-    text_centre(&rec, REC_IX + 168, 160, t, UI_FONT_NORMAL, UI_TEXT_WHITE);
-    /* the total and what is left of the funds */
-    {
-        char a[40];
-        fmt(a, sizeof a, "%ld (%ld)", (LONG)(mi->gold * count), (LONG)(kg->res[RS_GOLD] - (LONG)(mi->gold * count)));
-        if (extra) {
-            int rs = extra - 1; /* RES_WOOD.. = RS_WOOD + 1.. */
-            rec_icon(res_icon[0], 120, 222);
-            text_centre(&rec, REC_IX + 120, 226, a, UI_FONT_SMALL, UI_TEXT_WHITE);
-            fmt(a, sizeof a, "%ld (%ld)", (LONG)(mi->res_amount * count), (LONG)(kg->res[rs] - (LONG)(mi->res_amount * count)));
-            rec_icon(res_icon[extra], 210, 222);
-            text_centre(&rec, REC_IX + 210, 226, a, UI_FONT_SMALL, UI_TEXT_WHITE);
-        } else {
-            rec_icon(res_icon[0], 160, 222);
-            text_centre(&rec, REC_IX + 160, 226, a, UI_FONT_SMALL, UI_TEXT_WHITE);
-        }
-    }
-    for (b = 0; b < 5; b++)
-        draw(&rec, "RECRUIT", (unsigned)(rec_buttons[b].icn + (b == pressed)), (WORD)(REC_IX + rec_buttons[b].x),
-             rec_buttons[b].y);
+    recruit_render(&rec, spr, mon, avail, count, kg->res, pressed);
 }
 
 /* Dialog::RecruitMonster for dwelling level (0..5); returns how many to buy. */
@@ -1913,30 +1854,11 @@ static ULONG recruit_dialog(unsigned level)
     while (!done && !quit) {
         frame();
         while (!done && pop(&in)) {
-            int b = rec_button_at(in.x, in.y);
             ULONG was_count = count;
-            int was_pressed = pressed;
-            if (in.kind == CS_IN_DOWN && b >= 0)
-                pressed = b;
-            else if (in.kind == CS_IN_UP) {
-                if (b >= 0 && b == pressed) {
-                    switch (b) {
-                    case CS_RB_UP: if (count < max) count++; break;
-                    case CS_RB_DOWN: if (count > 0) count--; break;
-                    case CS_RB_MAX: count = max; break;
-                    case CS_RB_OK: if (count) done = ok = TRUE; break;
-                    default: done = TRUE; break;
-                    }
-                }
-                pressed = -1;
-            } else if (in.kind == CS_IN_KEY) {
-                switch (in.code & 0x7F) {
-                case K_UP: if (count < max) count++; break;
-                case K_DOWN: if (count > 0) count--; break;
-                case K_RETURN: case K_ENTER: if (count) done = ok = TRUE; break;
-                case K_ESC: done = TRUE; break;
-                }
-            }
+            int was_pressed = pressed, r;
+            r = recruit_input(spr, in.kind, in.code, (WORD)(in.x - REC_X), (WORD)(in.y - REC_Y), &count, max, &pressed);
+            done = r != 0;
+            ok = r > 0;
             if (!done && (count != was_count || pressed != was_pressed)) {
                 rec_render(mon, avail, count, pressed);
                 ov_redraw(o);
@@ -3011,8 +2933,8 @@ static void tg_render(void)
         s = &wd->heroes[h].st;
         if ((id = sprite_id(BANK_LOCATORS, 22)) >= 0)
             canvas_sprite(&cv, BANK_LOCATORS, 22, (WORD)(x - (WORD)sprites[id].w / 2), (WORD)(y - 4), FALSE);
-        if ((id = sprite_id(BANK_MINIPORT, wd->heroes[h].portrait)) >= 0)
-            canvas_sprite(&cv, BANK_MINIPORT, wd->heroes[h].portrait, (WORD)(x - (WORD)sprites[id].w / 2), y, FALSE);
+        if ((id = sprite_id(BANK_MINIPORT, PORTRAIT_INDEX(wd->heroes[h].portrait))) >= 0)
+            canvas_sprite(&cv, BANK_MINIPORT, PORTRAIT_INDEX(wd->heroes[h].portrait), (WORD)(x - (WORD)sprites[id].w / 2), y, FALSE);
         if (guilds > 1) { /* drawHeroStats */
             static const char *const st[4] = { "Att.", "Def.", "Power", "Knowl" };
             LONG v[4];
@@ -3227,6 +3149,51 @@ static void army_click(int bar, int slot)
     draw_armies();
 }
 
+/* ---------------------------------------------------------------- the hero screen */
+
+static BOOL chip_take(void);
+static void chip_give(void);
+static void show_first(void);
+static void show_blank(void);
+
+/* The visiting hero's screen (heroscreen.h) on the fscreen.h display: the castle screen hands
+ * its chip buffers over (the hero screen takes two of its own) and shows the town again after.
+ * Its fast RAM (the composite, the bottom bar, the banks) stays. */
+static void hero_screen(void)
+{
+    static HeroScreenCtx hc;
+    memset(&hc, 0, sizeof hc);
+    hc.dir = ctx->dir;
+    hc.palette = ctx->palette;
+    hc.pointer = ctx->pointer;
+    hc.world = wd;
+    hc.hero = guest;
+    hc.hook = ctx->hero_hook;
+    hc.hook_user = ctx->hero_hook_user;
+    if (sel_bar >= 0) {
+        sel_bar = sel_slot = -1;
+        draw_armies();
+    }
+    show_blank();
+    display_wait_frame();
+    display_wait_frame();
+    chip_give();
+    if (heroscreen_run(&hc) < 0)
+        PutStr("castle: no memory for the hero screen\n");
+    else
+        Printf("castle: hero screen open %ld ms, %ld frames; fast %ld KB\n", hc.open_us / 1000, hc.frames, hc.fast_used / 1024);
+    if (!chip_take()) { /* the town cannot come back: the castle screen ends */
+        quit = TRUE;
+        return;
+    }
+    if (hc.changed)
+        ctx->hero_changed = 1;
+    draw_bottom(); /* the hero's army and portrait may have changed */
+    show_first();
+    q_tail = q_head;
+    phase = CS_PHASE_TOWN;
+}
+
 /* ---------------------------------------------------------------- the town loop */
 
 static void town_status(void)
@@ -3289,9 +3256,12 @@ static void town_loop(void)
                 } else if (slot_at(in.x, in.y, &bar, &slot))
                     army_click(bar, slot);
                 else if (in_box(in.x, in.y, RES_X, RES_Y, RES_W, EXIT_Y - RES_Y - 3))
-                    message("Income", "The kingdom's income overview is not in this version yet."); /* TODO */
+                    income_dialog(TRUE);
                 else if (guest >= 0 && in_box(in.x, in.y, SIGN_X, SIGN2_Y, 100, 92))
-                    message(wd->heroes[guest].name, "The hero screen is not in this version yet."); /* TODO */
+                    hero_screen(); /* Game::OpenHeroesDialog(hero, false, false) */
+            } else if (in.kind == CS_IN_RIGHT && in_box(in.x, in.y, RES_X, RES_Y, RES_W, EXIT_Y - RES_Y - 3)) {
+                income_dialog(FALSE);
+                phase = CS_PHASE_TOWN;
             } else if (in.kind == CS_IN_RIGHT && in.y < TOWN_H && (b = building_at(in.x, in.y)) != BUILD_NOTHING) {
                 ULONG d = castle_actual_dwelling(cs, b);
                 if (d != BUILD_NOTHING && castle_dwelling_level(d) >= 0)
@@ -3361,7 +3331,8 @@ static void release(void)
     banks_free();
 }
 
-static BOOL open_screen(void)
+/* The two chip RAM bitmaps and their copper lists. */
+static BOOL chip_take(void)
 {
     int b, k;
     for (b = 0; b < 2; b++) {
@@ -3372,16 +3343,58 @@ static BOOL open_screen(void)
             if (!(lists[b][k] = AllocVec(COP_WORDS * 2, MEMF_CHIP)))
                 return FALSE;
     }
-    if (!(null_sprite = AllocMem(64, MEMF_CHIP | MEMF_CLEAR)))
+    return TRUE;
+}
+
+/* ... handed back while the display shows something else (the hero screen) */
+static void chip_give(void)
+{
+    int b, k;
+    for (b = 0; b < 2; b++) {
+        if (chip_mem[b])
+            FreeMem(chip_mem[b], BUF_BYTES + 16);
+        chip_mem[b] = NULL;
+        for (k = 0; k < 2; k++) {
+            FreeVec(lists[b][k]);
+            lists[b][k] = NULL;
+        }
+    }
+    showing = FALSE;
+}
+
+static BOOL open_screen(void)
+{
+    if (!chip_take() || !(null_sprite = AllocMem(64, MEMF_CHIP | MEMF_CLEAR)))
         return FALSE;
     /* the composite has the display's rows: 88 bytes per plane */
     return surf_alloc_prow(&comp, SCR_W, SCR_H, PROW) && surf_alloc(&bot, SCR_W, BOT_H);
 }
 
+/* The whole screen composed into both buffers and shown. */
+static void show_first(void)
+{
+    int i;
+    ndirty = npend[0] = npend[1] = 0;
+    add_rect(dirty, &ndirty, screen_rect);
+    for (i = 0; i < ndirty; i++)
+        compose(&dirty[i]);
+    ndirty = 0;
+    copy_rect(chip_mem[0], comp.base, &screen_rect);
+    copy_rect(chip_mem[1], comp.base, &screen_rect);
+    back = 0;
+    showing = FALSE;
+    display_palette(palette);
+    build_list(lists[1][0], chip_mem[1], 0);
+    build_list(lists[1][1], chip_mem[1], 1);
+    display_show(lists[1][0], lists[1][1]);
+    shown_at = display_frames();
+    showing = TRUE;
+    anim_vbl = cycle_vbl = display_frames();
+}
+
 int castlescreen_run(CastleScreenCtx *c)
 {
     ULONG t0 = now();
-    int i;
     ctx = c;
     wd = c->world;
     cs = &wd->castles[c->castle];
@@ -3391,6 +3404,7 @@ int castlescreen_run(CastleScreenCtx *c)
     c->built = 0;
     c->recruited = 0;
     c->hired = -1;
+    c->hero_changed = 0;
     c->nchanged = 0;
     c->chip_free_before = AvailMem(MEMF_CHIP);
     fast_low = AvailMem(MEMF_FAST);
@@ -3425,22 +3439,7 @@ int castlescreen_run(CastleScreenCtx *c)
         draw_bottom();
         status_text[0] = 0;
         town_status();
-        add_rect(dirty, &ndirty, screen_rect);
-        /* the first picture straight into both buffers, then show it */
-        for (i = 0; i < ndirty; i++)
-            compose(&dirty[i]);
-        ndirty = 0;
-        copy_rect(chip_mem[0], comp.base, &screen_rect);
-        copy_rect(chip_mem[1], comp.base, &screen_rect);
-        back = 0;
-        showing = FALSE;
-        display_palette(palette);
-        build_list(lists[1][0], chip_mem[1], 0);
-        build_list(lists[1][1], chip_mem[1], 1);
-        display_show(lists[1][0], lists[1][1]);
-        shown_at = display_frames();
-        showing = TRUE;
-        anim_vbl = cycle_vbl = display_frames();
+        show_first(); /* the first picture straight into both buffers, then show it */
         {
             struct Window *w = display_window();
             if (w)

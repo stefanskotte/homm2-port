@@ -1,0 +1,7 @@
+FailAt 1000
+CD HOMM2:
+Stack 65536
+scroll data MAP=maps/BROKENA.MP2 OPTIONSTEST LABEL=opt- SETTINGS=HOMM2:out/settings.txt >HOMM2:out/bench.txt
+Type HOMM2:out/settings.txt >>HOMM2:out/bench.txt
+scroll data MAP=maps/BROKENA.MP2 OPTIONSTEST LABEL=opt2- SETTINGS=HOMM2:out/settings.txt >>HOMM2:out/bench.txt
+Echo >HOMM2:out/done "ok"

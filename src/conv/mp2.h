@@ -75,8 +75,13 @@ enum {
     /* The panel's status box during the computer players' turns: its stone, the hourglass,
      * the crests of the player colours. */
     BANK_STONBACK, BANK_HOURGLAS, BANK_BRCREST,
+    /* The Arena's choice of a primary skill (Dialog::SelectSkillFromArena). */
+    BANK_XPRIMARY,
     BANK_COUNT
 };
+/* A hero's portrait (Hero.portrait, the fheroes2 hero id: 0 is UNKNOWN) as the frame of
+ * MINIPORT and the number of PORTxxxx.ICN (ICN::getHeroPortraitIcnId: id - 1). */
+#define PORTRAIT_INDEX(id) ((unsigned)(id) ? (unsigned)(id) - 1 : 0)
 const char *bank_icn_name(unsigned bank); /* NULL if unused */
 
 /* ObjectIcnType values used by game logic (fheroes2 MP2::ObjectIcnType). */

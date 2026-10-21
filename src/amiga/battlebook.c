@@ -858,7 +858,7 @@ static void hero_draw(HeroDlg *d, int side)
     int b, col;
     cv_under(&d->cv);
     put(&d->cv, bg, (WORD)(x - 15), y, FALSE);
-    put(&d->cv, spr(portrait_bank(f->captain ? 90 + f->hero.race : f->hero.portrait), 0), (WORD)(x + 12), (WORD)(y + 42), FALSE);
+    put(&d->cv, spr(portrait_bank(f->captain ? 90 + f->hero.race : PORTRAIT_INDEX(f->hero.portrait)), 0), (WORD)(x + 12), (WORD)(y + 42), FALSE);
     col = f->color < 6 ? f->color + 1 : 1;
     put(&d->cv, spr("VIEWGEN", (unsigned)col), (WORD)(x + 133), (WORD)(y + 36), FALSE);
     if (f->captain)
@@ -1041,7 +1041,7 @@ BOOL bs_surrender_dialog(int enemy, ULONG cost)
         }
         put(&cv, spr("SURRENDR", (unsigned)(2 + (pressed == 1))), (WORD)(ox + 295), 152, FALSE);
         put(&cv, win, (WORD)(ox + 55), 32, FALSE);
-        put(&cv, spr(portrait_bank(f->captain ? 90 + f->hero.race : f->hero.portrait), 0), (WORD)(ox + 60), 38, FALSE);
+        put(&cv, spr(portrait_bank(f->captain ? 90 + f->hero.race : PORTRAIT_INDEX(f->hero.portrait)), 0), (WORD)(ox + 60), 38, FALSE);
         bs_fmt(s, sizeof s, f->captain ? "Captain of %s states:" : "%s states:", (ULONG)f->hero.name);
         text_draw(cv.plane, cv.bpr, (WORD)(ox + 312 - (WORD)text_width(s, UI_FONT_NORMAL) / 2), 32, s, UI_FONT_NORMAL, UI_TEXT_WHITE);
         bs_fmt(s, sizeof s, "\"I will accept your surrender and grant you and your troops safe passage for the price of %ld gold.\"",

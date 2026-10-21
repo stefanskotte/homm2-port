@@ -199,6 +199,10 @@ void action_capture(World *w, int tile, uint8_t color, ActionResult *r);
  * getObjectMoraleModifiers over the hero's Visit::LOCAL list). */
 int action_luck_bonus(const World *w, int hero);
 int action_morale_bonus(const World *w, int hero);
+/* The same term by term (getObjectMoraleModifiers' list): the distinct object types visited
+ * that change luck / morale, with their effects; returns how many (at most max). */
+int action_luck_terms(const World *w, int hero, unsigned *types, int *effects, int max);
+int action_morale_terms(const World *w, int hero, unsigned *types, int *effects, int max);
 
 /* World::NewDay / NewWeek for map objects: call after the day counter advanced. new_week also
  * clears the Stables bonus of every hero (HeroStats.visited_stables). */

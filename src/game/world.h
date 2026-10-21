@@ -47,6 +47,19 @@ typedef struct {
     Path path;
 } Hero;
 
+/* The map's victory and loss conditions and what the end of the game keeps track of
+ * (gameover.h, fheroes2 Maps::FileInfo and GameOver::Result). */
+typedef struct {
+    uint8_t victory, loss;      /* VIC_*, LOSS_* (mapinfo.h); a LOSS_HERO map with a computer ally
+                                 * plays as VIC_DEFEAT_OTHER_SIDE (readMP2Map) */
+    uint8_t comp_also_wins;     /* the computer players may win by the victory condition too */
+    uint8_t allow_normal;       /* defeating everyone wins as well */
+    uint16_t vparam[2], lparam[2];
+    uint8_t friends[6];         /* per colour: its own bit and its allies' (FillUnions) */
+    uint8_t win_hero, loss_hero; /* HERO_* of the condition's hero (HERO_UNKNOWN: none) */
+    uint8_t colors;             /* GameOver::Result::_colors: kingdoms not announced vanquished */
+} GameCond;
+
 typedef struct {
     Map map;
     uint16_t *pass;   /* per tile: passability directions and static flags (pass.h) */
@@ -67,6 +80,7 @@ typedef struct {
     WeekType week;
     uint8_t nrumours;          /* the map's own rumours (townrules.h world_rumour): */
     uint16_t rumour[16];       /* their info block indices; fixed by the map */
+    GameCond cond;             /* gameover.h; set by world_load, fixed by the map (colors aside) */
 } World;
 
 /* The game setup's choices (fheroes2 Players / Game::getDifficulty as the scenario info screen
@@ -94,6 +108,8 @@ void world_remove_hero(World *w, int i);
 void world_ultimate(const World *w, int *tile, unsigned *artifact);
 /* How many castles and towns colour owns. */
 void world_count_castles(const World *w, uint8_t color, int *castles, int *towns);
+/* Kingdom::GetIncome (kingdom_income with the colour's castles and mines): per day, RS_*. */
+void world_kingdom_income(const World *w, uint8_t color, int32_t out[RS_COUNT]);
 void world_free(World *w);
 
 static inline int world_index(const World *w, int x, int y) { return y * w->map.w + x; }

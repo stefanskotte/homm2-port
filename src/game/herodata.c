@@ -271,6 +271,23 @@ unsigned herostats_skill_value(const HeroStats *s, unsigned skill)
     return skill < SK_COUNT && l != SKL_NONE ? sec_values[skill][l - 1] : 0;
 }
 
+unsigned skill_value_at(unsigned skill, unsigned level)
+{
+    return skill > SK_NONE && skill < SK_COUNT && level >= SKL_BASIC && level <= SKL_EXPERT ? sec_values[skill][level - 1] : 0;
+}
+
+int artifact_primary_bonus(unsigned art, unsigned skill)
+{
+    const ArtBonus *b = &art_bonus[art < ART_COUNT ? art : 0];
+    switch (skill) {
+    case PS_ATTACK: return b->attack;
+    case PS_DEFENSE: return b->defense;
+    case PS_POWER: return b->power;
+    case PS_KNOWLEDGE: return b->knowledge;
+    default: return 0;
+    }
+}
+
 static int sec_count(const HeroStats *s) /* SecSkills::Count */
 {
     int i, n = 0;
@@ -493,9 +510,12 @@ static unsigned pick_secondary(const Faction *f, const uint8_t *black, uint32_t 
     return r < 0 ? SK_NONE : (unsigned)r;
 }
 
-/* Heroes::_levelUpSecondarySkill with autoselect: SecSkills::FindSkillsForLevelUp, then a
- * coin toss between the two offers. */
-static void level_up_secondary(HeroStats *s, uint32_t *seed)
+/* Heroes::_levelUpSecondarySkill: SecSkills::FindSkillsForLevelUp, then the choice between the
+ * two offers. Autoselect (choose NULL: the computer players, and every level-up made while a
+ * hero is created) is a coin toss; otherwise choose picks (Dialog::LevelUpSelectSkill). The
+ * coin is tossed either way, so a choice made by the player does not shift the random
+ * numbers that follow. */
+static void level_up_secondary(HeroStats *s, unsigned primary, uint32_t *seed, HeroSkillChoice choose, void *user)
 {
     const Faction *f = faction(s->race);
     uint8_t black[SK_COUNT];
@@ -521,23 +541,31 @@ static void level_up_secondary(HeroStats *s, uint32_t *seed)
         first = SK_WISDOM;
     else
         first = pick_secondary(f, black, seed);
-    if (first == SK_NONE)
+    if (first == SK_NONE) {
+        if (choose) /* DialogPrimaryOnly */
+            choose(user, s, primary, SK_NONE, SK_NONE);
         return;
+    }
     black[first] = 1;
     second = pick_secondary(f, black, seed);
     chosen = second == SK_NONE ? first : rnd_range(seed, 0, 1) ? first : second;
+    if (choose) {
+        unsigned c = choose(user, s, primary, first, second);
+        if (c == first || (c == second && second != SK_NONE))
+            chosen = c;
+    }
     herostats_add_skill(s, chosen, herostats_skill_level(s, chosen) + 1);
 }
 
-/* Heroes::_levelUp(skipSecondary, autoselect = true) */
-static void level_up(HeroStats *s, int skip_secondary, uint32_t *seed)
+/* Heroes::_levelUp(skipSecondary, autoselect) */
+static void level_up(HeroStats *s, int skip_secondary, uint32_t *seed, HeroSkillChoice choose, void *user)
 {
-    level_up_primary(s, seed);
+    unsigned p = (unsigned)level_up_primary(s, seed);
     if (!skip_secondary)
-        level_up_secondary(s, seed);
+        level_up_secondary(s, p, seed, choose, user);
 }
 
-void herostats_add_experience(HeroStats *s, uint32_t amount, uint32_t *seed)
+void herostats_add_experience_choose(HeroStats *s, uint32_t amount, uint32_t *seed, HeroSkillChoice choose, void *user)
 {
     uint32_t total = s->experience + amount < s->experience ? UINT32_MAX : s->experience + amount;
     unsigned old_level = hero_level_for_exp(s->experience), new_level = hero_level_for_exp(total), l;
@@ -545,12 +573,17 @@ void herostats_add_experience(HeroStats *s, uint32_t amount, uint32_t *seed)
     for (l = old_level; l + 1 < new_level; l++) {
         s->experience = hero_exp_for_level(l);
         s->level = (uint8_t)hero_level_for_exp(s->experience);
-        level_up(s, 0, seed);
+        level_up(s, 0, seed, choose, user);
     }
     s->experience = total;
     s->level = (uint8_t)new_level;
     if (new_level > old_level)
-        level_up(s, 0, seed);
+        level_up(s, 0, seed, choose, user);
+}
+
+void herostats_add_experience(HeroStats *s, uint32_t amount, uint32_t *seed)
+{
+    herostats_add_experience_choose(s, amount, seed, NULL, NULL);
 }
 
 /* --- creating heroes --- */
@@ -684,7 +717,7 @@ void herostats_from_mp2(HeroStats *s, const uint8_t *b, unsigned race, int in_ja
     if (lvl > 1) {
         s->modes |= HM_CUSTOM;
         for (i = 1; i < (int)lvl; i++)
-            level_up(s, custom_skills, seed);
+            level_up(s, custom_skills, seed, NULL, NULL);
     }
     s->spell_points = (uint16_t)herostats_max_spell_points(s);
 }

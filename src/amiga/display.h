@@ -54,6 +54,10 @@ void cop_end(Cop *c);
 
 BOOL display_open(void);
 void display_close(void);
+/* A blank display from a list of display.c's own, sprites off: before the caller frees its
+ * chip RAM and calls display_close() last, so the system's view (rebuilt by display_close)
+ * is allocated in one free area instead of between the caller's buffers. */
+void display_blank(void);
 /* graphics.library's View away again (another program's screen closing brings one back). */
 void display_retake(void);
 /* Make lof/shf the lists for the long and short field, from the next frame on. */

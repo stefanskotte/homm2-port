@@ -35,7 +35,7 @@ typedef struct {
 } FsSurf;
 
 /* Input, as the screen sees it (also what a test hook feeds in). */
-enum { FS_IN_NONE, FS_IN_MOVE, FS_IN_DOWN, FS_IN_UP, FS_IN_RIGHT, FS_IN_KEY };
+enum { FS_IN_NONE, FS_IN_MOVE, FS_IN_DOWN, FS_IN_UP, FS_IN_RIGHT, FS_IN_KEY, FS_IN_RIGHT_UP };
 typedef struct {
     UBYTE kind;
     UWORD code, qual; /* FS_IN_KEY: raw key code (key down) and qualifiers */
@@ -82,6 +82,7 @@ int fs_phase(void);
 WORD fs_mouse_x(void);
 WORD fs_mouse_y(void);
 BOOL fs_lmb(void);
+BOOL fs_rmb(void); /* the right button is held */
 ULONG fs_frames(void); /* display frames since fs_open */
 /* The character of a key (the keymap's), 0 if none. */
 int fs_key_char(UWORD code, UWORD qual);
@@ -96,6 +97,11 @@ void fs_put(const FsSurf *s, const SpriteRec *r, WORD x, WORD y, BOOL offsets);
 void fs_draw(const FsSurf *s, const char *bank, unsigned index, WORD x, WORD y, BOOL offsets);
 /* An opaque sprite's image rows copied straight in (backgrounds; x a multiple of 8). */
 void fs_blit_opaque(const FsSurf *s, const SpriteRec *r, WORD x, WORD y);
+/* A mirrored copy of sprite r (image, mask, shadow; offsets x negated) in *mem (AllocVec, freed
+ * by the caller; TRUE at once if *mem is set already). */
+BOOL fs_mirror(const SpriteRec *r, SpriteRec *out, UBYTE **mem);
+/* Darken (x, y, w, h): the shadow half of the palette (plane 7 set), e.g. a disabled button. */
+void fs_darken(const FsSurf *s, WORD x, WORD y, WORD w, WORD h);
 void fs_text(const FsSurf *s, WORD x, WORD y, const char *t, int font, int colour);
 void fs_text_clip(const FsSurf *s, const FsRect *c, WORD x, WORD y, const char *t, int font, int colour);
 void fs_text_centre(const FsSurf *s, WORD x, WORD w, WORD y, const char *t, int font, int colour);
@@ -104,8 +110,17 @@ void fs_fill(const FsSurf *s, WORD x, WORD y, WORD w, WORD h, UBYTE colour);
 void fs_copy(const FsSurf *dst, const FsSurf *src, WORD x, WORD y, WORD w, WORD h);
 
 /* A dialog.h dialog over the screen until a button is clicked (Return: OK / Yes, Esc: No /
- * Cancel); phase is given to the hook meanwhile. Returns DLG_BUTTON_*. */
+ * Cancel); phase is given to the hook meanwhile. Returns DLG_BUTTON_*. One without buttons (a
+ * right-click's information) goes at the next click or when the right button is let go. */
 int fs_dialog(const DlgSpec *spec, int phase);
+/* The same with the caller's parts: picture (if set) draws into the dialog's canvas after it
+ * is rendered (and whenever it is drawn again); input (if set) sees each input first and
+ * returns FS_DLG_PASS (the dialog handles it), FS_DLG_REDRAW (taken; the dialog is rendered
+ * again, then picture) or a result (>= 0) that closes the dialog. */
+#define FS_DLG_PASS (-1)
+#define FS_DLG_REDRAW (-2)
+int fs_dialog_ex(const DlgSpec *spec, int phase, void (*picture)(Dialog *d, void *user),
+                 int (*input)(Dialog *d, const FsInput *in, void *user), void *user);
 /* The same drawn into the composite and shown, without waiting (a loading message): it stays
  * until the screen draws over it. */
 void fs_message(const DlgSpec *spec);
@@ -119,5 +134,7 @@ void fs_present(void);
 void fs_present_rows(WORD y, WORD h);
 /* The centre of button b (DLG_BUTTON_*) of the dialog open now; FALSE if none. */
 BOOL fs_dialog_button_pos(int b, WORD *x, WORD *y);
+/* The dialog open now (fs_dialog's), NULL if none: its place and layout for test scripts. */
+const Dialog *fs_dialog_open(void);
 
 #endif

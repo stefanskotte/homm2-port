@@ -88,7 +88,7 @@ static void restore(void)
 static void draw_hero(const ListHero *h, WORD x, WORD y)
 {
     UWORD mob = (UWORD)((h->move_points + 50) / 100), mana = h->spell_points ? (UWORD)(h->spell_points / 5 + 1) : 0;
-    LONG port = sprite_id(BANK_MINIPORT, (UWORD)h->portrait);
+    LONG port = sprite_id(BANK_MINIPORT, (UWORD)PORTRAIT_INDEX(h->portrait));
     WORD pw = port >= 0 ? (WORD)sprites[port].w : 30;
     if (mob > 25)
         mob = 25;
@@ -97,7 +97,7 @@ static void draw_hero(const ListHero *h, WORD x, WORD y)
     canvas_sprite(&cv, BANK_PORTXTRA, 0, x, y, FALSE);
     if (mob)
         canvas_sprite(&cv, BANK_MOBILITY, mob, x, (WORD)(y + sprites[sprite_id(BANK_MOBILITY, mob)].oy), FALSE);
-    canvas_sprite(&cv, BANK_MINIPORT, (UWORD)h->portrait, (WORD)(x + 8), y, FALSE);
+    canvas_sprite(&cv, BANK_MINIPORT, (UWORD)PORTRAIT_INDEX(h->portrait), (WORD)(x + 8), y, FALSE);
     if (mana)
         canvas_sprite(&cv, BANK_MANA, mana, (WORD)(x + 8 + pw + 2), (WORD)(y + sprites[sprite_id(BANK_MANA, mana)].oy), FALSE);
 }

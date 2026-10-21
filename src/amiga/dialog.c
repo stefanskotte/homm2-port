@@ -179,12 +179,15 @@ BOOL dialog_layout(Dialog *d, const DlgSpec *s, WORD screen_h)
     d->icons_y = (WORD)(d->body_y + d->nlines * NORMAL_LINE + SPACER);
 
     d->nbuttons = s->buttons == DLG_NO_BUTTONS ? 0 : s->buttons == DLG_OK ? 1 : 2;
-    d->button_w = wid(BANK_SYSTEM, s->buttons == DLG_YES_NO ? 5 : 1);
-    d->button_h = hgt(BANK_SYSTEM, s->buttons == DLG_YES_NO ? 5 : 1);
+    d->button_w = wid(BANK_SYSTEM, s->buttons == DLG_YES_NO ? 5 : s->buttons == DLG_LEARN ? 9 : 1);
+    d->button_h = hgt(BANK_SYSTEM, s->buttons == DLG_YES_NO ? 5 : s->buttons == DLG_LEARN ? 9 : 1);
     d->button_y = (WORD)(d->area_y + d->area_h - d->button_h);
     if (d->nbuttons == 1)
         d->button_x[0] = (WORD)(d->area_x + (BOX_W - d->button_w) / 2);
-    else {
+    else if (s->buttons == DLG_LEARN) { /* DialogSelectSecondary: 20 pixels either side of the middle */
+        d->button_x[0] = (WORD)(d->area_x + BOX_W / 2 - d->button_w - 20);
+        d->button_x[1] = (WORD)(d->area_x + BOX_W / 2 + 20);
+    } else {
         d->button_x[0] = (WORD)(d->area_x + 10);
         d->button_x[1] = (WORD)(d->area_x + BOX_W - 10 - d->button_w);
     }
@@ -201,8 +204,8 @@ static void draw_buttons(Dialog *d)
 {
     int b;
     for (b = 0; b < d->nbuttons; b++) {
-        /* SYSTEM.ICN: 1 OKAY, 3 CANCEL, 5 YES, 7 NO; pressed is the next image */
-        UWORD base = d->spec->buttons == DLG_YES_NO ? (UWORD)(b ? 7 : 5) : (UWORD)(b ? 3 : 1);
+        /* SYSTEM.ICN: 1 OKAY, 3 CANCEL, 5 YES, 7 NO, 9 LEARN; pressed is the next image */
+        UWORD base = d->spec->buttons == DLG_YES_NO ? (UWORD)(b ? 7 : 5) : d->spec->buttons == DLG_LEARN ? 9 : (UWORD)(b ? 3 : 1);
         blit(&d->cv, piece(BANK_SYSTEM, (UWORD)(base + (d->pressed == b))), d->button_x[b], d->button_y);
     }
 }
@@ -245,8 +248,20 @@ void dialog_render(Dialog *d)
         WORD iy = (WORD)(d->icons_y + (row ? d->icon_h + 4 : 0));
         /* icons stand on a common base line, as Resource::BoxSprite draws them */
         WORD by = (WORD)(iy + d->icon_h - SMALL_LINE - 4);
-        if (r)
-            blit(&d->cv, r, (WORD)(cx - (WORD)r->w / 2), (WORD)(by - (WORD)r->h));
+        if (s->choice && s->chosen && *s->chosen == i)
+            r = piece(s->icons[i].bank, s->icons[i].sel_index);
+        if (r) {
+            WORD ix = (WORD)(cx - (WORD)r->w / 2), iy2 = (WORD)(by - (WORD)r->h);
+            blit(&d->cv, r, ix, iy2);
+            d->icon_x[i] = ix, d->icon_y[i] = iy2, d->icon_w[i] = (WORD)r->w, d->icon_hh[i] = (WORD)r->h;
+            /* SecondarySkillsBar::RedrawItem's texts: the name 5 lines down, the level at 53 */
+            if (s->icons[i].top)
+                text_draw_box(d->cv.plane, d->cv.bpr, ix, (WORD)(iy2 + 5), (WORD)r->w, SMALL_LINE, s->icons[i].top, UI_FONT_SMALL,
+                              UI_TEXT_WHITE, UI_ALIGN_CENTRE);
+            if (s->icons[i].bottom)
+                text_draw_box(d->cv.plane, d->cv.bpr, ix, (WORD)(iy2 + (r->h > 60 ? 53 : (WORD)r->h - SMALL_LINE)), (WORD)r->w,
+                              SMALL_LINE, s->icons[i].bottom, UI_FONT_SMALL, UI_TEXT_WHITE, UI_ALIGN_CENTRE);
+        }
         text_draw_box(d->cv.plane, d->cv.bpr, (WORD)(cx - cell / 2), (WORD)(by + 2), cell,
                       SMALL_LINE, s->icons[i].caption, UI_FONT_SMALL, UI_TEXT_WHITE, UI_ALIGN_CENTRE);
     }
@@ -260,11 +275,23 @@ int dialog_hit(const Dialog *d, WORD sx, WORD sy)
     for (b = 0; b < d->nbuttons; b++)
         if (x >= d->button_x[b] && x < d->button_x[b] + d->button_w && y >= d->button_y && y < d->button_y + d->button_h)
             return b;
+    if (d->spec->choice)
+        for (b = 0; b < d->spec->nicons; b++)
+            if (d->icon_w[b] && x >= d->icon_x[b] && x < d->icon_x[b] + d->icon_w[b] && y >= d->icon_y[b] &&
+                y < d->icon_y[b] + d->icon_hh[b])
+                return DLG_ICON(b);
     return DLG_NONE;
 }
 
 void dialog_press(Dialog *d, int b)
 {
+    if (b >= DLG_ICON(0)) {
+        if (d->spec->chosen && b - DLG_ICON(0) < d->spec->nicons) {
+            *d->spec->chosen = (UBYTE)(b - DLG_ICON(0));
+            dialog_render(d); /* over itself: the frame and the icons are opaque */
+        }
+        return;
+    }
     d->pressed = b;
     draw_buttons(d);
 }

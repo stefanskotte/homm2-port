@@ -10,6 +10,7 @@
 #include "../common/mus.h"
 #include "acttext.h"
 #include "ground.h"
+#include "heroinfo.h"
 #include "mageguild.h"
 #include "mapedit.h"
 #include "monster.h"
@@ -260,7 +261,7 @@ static void pay(World *w, ActionResult *r, const int32_t f[RS_COUNT])
 
 static void add_exp(World *w, ActionResult *r, uint32_t exp)
 {
-    herostats_add_experience(&hero_of(w, r)->st, exp, &w->seed);
+    world_hero_add_experience(w, r->hero, exp);
     r->hero_changed = 1;
 }
 
@@ -2321,6 +2322,36 @@ int action_luck_bonus(const World *w, int hero)
 int action_morale_bonus(const World *w, int hero)
 {
     return visited_effect(w, hero, morale_effect);
+}
+
+/* visited_effect's terms one by one: the distinct object types with an effect. */
+static int visited_terms(const World *w, int hero, int (*effect)(unsigned), unsigned *types, int *effects, int max)
+{
+    TileState *s = tilestate_of(w);
+    const VisitList *l;
+    int i, j, n = 0;
+    if (!s || hero < 0 || hero >= w->nheroes || w->heroes[hero].st.id >= HERO_COUNT)
+        return 0;
+    l = &s->hero_visits[w->heroes[hero].st.id];
+    for (i = 0; i < l->n && n < max; i++) {
+        for (j = 0; j < i && l->v[j].type != l->v[i].type; j++)
+            ;
+        if (j == i && effect(l->v[i].type)) {
+            types[n] = l->v[i].type;
+            effects[n++] = effect(l->v[i].type);
+        }
+    }
+    return n;
+}
+
+int action_luck_terms(const World *w, int hero, unsigned *types, int *effects, int max)
+{
+    return visited_terms(w, hero, luck_effect, types, effects, max);
+}
+
+int action_morale_terms(const World *w, int hero, unsigned *types, int *effects, int max)
+{
+    return visited_terms(w, hero, morale_effect, types, effects, max);
 }
 
 void action_new_day(World *w)

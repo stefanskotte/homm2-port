@@ -4,6 +4,7 @@
 
 #include "castle.h"
 #include "ground.h"
+#include "heroinfo.h"
 #include "mageguild.h"
 #include "monster.h"
 
@@ -23,7 +24,7 @@ static void side_from_hero(const World *w, int i, BattleSide *s)
     s->army = h->st.army;
     s->color = h->color;
     s->human = (uint8_t)is_human(w, h->color);
-    s->spread = 1;
+    s->spread = !(h->st.modes & HM_GROUPED); /* the hero screen's formation */
     s->morale_bonus = (int8_t)action_morale_bonus(w, i);
     s->luck_bonus = (int8_t)action_luck_bonus(w, i);
     s->gold = h->color < 6 ? (uint32_t)w->kingdoms[h->color].res[RS_GOLD] : 0;
@@ -265,7 +266,7 @@ static void apply_to_hero(World *w, int i, const BattleResult *r, int side)
         return;
     }
     if (r->exp[side])
-        herostats_add_experience(&h->st, r->exp[side], &w->seed);
+        world_hero_add_experience(w, i, r->exp[side]);
 }
 
 int fight(World *w, int hero, const ActionResult *r, BattleResult *out, FightFn fn, void *ctx)

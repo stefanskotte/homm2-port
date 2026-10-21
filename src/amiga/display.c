@@ -81,6 +81,7 @@ static BYTE vbl_sig = -1;
 static struct View *old_view;
 static struct Screen *scr;
 static struct Window *win;
+static UWORD *blank_list; /* display_blank */
 
 /* Vertical-blank server: alternate long and short frames and run the matching list.
  * With no View loaded graphics.library treats the display as non-interlaced and keeps
@@ -120,6 +121,11 @@ BOOL display_open(void)
         return FALSE;
     if ((vbl_sig = AllocSignal(-1)) < 0)
         return FALSE;
+    if (!(blank_list = AllocMem(16, MEMF_CHIP)))
+        return FALSE;
+    blank_list[0] = 0x0100, blank_list[1] = 0x0200; /* BPLCON0: no planes */
+    blank_list[2] = 0x0180, blank_list[3] = 0x0000; /* COLOR00 */
+    blank_list[4] = 0xFFFF, blank_list[5] = 0xFFFE;
 
     vbl.task = FindTask(NULL);
     vbl.sigmask = 1UL << vbl_sig;
@@ -147,6 +153,16 @@ void display_retake(void)
         LoadView(NULL);
 }
 
+void display_blank(void)
+{
+    if (!vbl_added)
+        return;
+    display_show(blank_list, blank_list);
+    WaitTOF();
+    WaitTOF();
+    CUSTOM->dmacon = DMAF_SPRITE; /* the sprite pointers may point into freed memory */
+}
+
 void display_close(void)
 {
     if (vbl_added) {
@@ -157,7 +173,11 @@ void display_close(void)
         WaitTOF();
         CUSTOM->cop1lc = (ULONG)GfxBase->copinit;
         RethinkDisplay();
+        CUSTOM->dmacon = DMAF_SETCLR | DMAF_SPRITE; /* display_blank's */
     }
+    if (blank_list)
+        FreeMem(blank_list, 16);
+    blank_list = NULL;
     if (vbl_sig >= 0)
         FreeSignal(vbl_sig);
     vbl_sig = -1;

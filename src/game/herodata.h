@@ -99,8 +99,9 @@ static inline int artifact_is_valid(unsigned a)
 #define HERO_SPELL_WORDS 3 /* spell book bitset: fheroes2 Spell ids 0..95 */
 #define HERO_MP2_BLOCK 76  /* MP2::MP2_HEROES_STRUCTURE_SIZE */
 
-/* HeroStats.modes: fheroes2 Heroes modes kept here. */
-enum { HM_CUSTOM = 0x01, HM_PATROL = 0x02, HM_JAIL = 0x04 };
+/* HeroStats.modes: fheroes2 Heroes modes kept here; HM_GROUPED: the army's combat formation
+ * is grouped (Army::isSpreadFormation false). */
+enum { HM_CUSTOM = 0x01, HM_PATROL = 0x02, HM_JAIL = 0x04, HM_GROUPED = 0x08 };
 
 typedef struct {
     uint8_t id;        /* HERO_* */
@@ -195,5 +196,16 @@ int herostats_add_artifact(HeroStats *s, unsigned art);
 
 /* Heroes::IncreaseExperience(amount, autoselect = true): level-ups with random skill choices. */
 void herostats_add_experience(HeroStats *s, uint32_t amount, uint32_t *seed);
+/* The same with autoselect = false: at each level-up, after the primary skill went up, choose
+ * gets the skill raised (PS_*) and the secondary skills offered (SK_*, SK_NONE for none; sec2 is
+ * SK_NONE when only one is offered) and returns the one to learn (Dialog::LevelUpSelectSkill;
+ * anything else: the random pick). The random numbers drawn are the same as without choose. */
+typedef unsigned (*HeroSkillChoice)(void *user, const HeroStats *s, unsigned primary, unsigned sec1, unsigned sec2);
+void herostats_add_experience_choose(HeroStats *s, uint32_t amount, uint32_t *seed, HeroSkillChoice choose, void *user);
+
+/* Skill::Secondary::GetValue of a skill at a level (0 for none). */
+unsigned skill_value_at(unsigned skill, unsigned level);
+/* The bonus one artifact gives to a primary skill (PS_*), as herostats_attack etc. add it. */
+int artifact_primary_bonus(unsigned art, unsigned skill);
 
 #endif

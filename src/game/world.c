@@ -12,6 +12,7 @@
 #include "mageguild.h"
 #include "rnd.h"
 #include "townrules.h"
+#include "gameover.h"
 
 #define OBJ_HERO_TILE (55 + 128) /* MP2 OBJ_HERO */
 #define HERO_BLOCK_SIZE 76
@@ -54,6 +55,7 @@ static void setup_kingdoms(World *w, const WorldSetup *setup)
         Kingdom *k = &w->kingdoms[c];
         int present = w->map.info[8 + c] != 0;
         kingdom_init(k, c, w->race[c], !present ? CONTROL_NONE : c == w->human ? CONTROL_HUMAN : CONTROL_AI);
+        k->playing = (uint8_t)present; /* Players::GetPlayerInGame: the map's players only */
         if (present)
             kingdom_start_resources(k, w->difficulty, c != w->human);
     }
@@ -236,6 +238,7 @@ int world_load_setup(World *w, const uint8_t *mp2, size_t len, int expansion, ui
         if (g >= 0 && w->heroes[g].color == w->castles[i].color)
             castle_train_hero(&w->castles[i], &w->heroes[g].st);
     }
+    gameover_init(w); /* the conditions' heroes, before anyone moves */
     return 0;
 }
 
@@ -260,6 +263,16 @@ void world_count_castles(const World *w, uint8_t color, int *castles, int *towns
             else
                 ++*towns;
         }
+}
+
+void world_kingdom_income(const World *w, uint8_t color, int32_t out[RS_COUNT])
+{
+    uint8_t mines[RS_COUNT];
+    memset(out, 0, RS_COUNT * sizeof *out);
+    if (color >= 6)
+        return;
+    action_mines_owned(w, color, mines);
+    kingdom_income(&w->kingdoms[color], w->castles, w->ncastles, mines, 0, out);
 }
 
 void world_new_day(World *w)
@@ -288,7 +301,9 @@ void world_new_day(World *w)
         kingdom_income(kd, w->castles, w->ncastles, mines, 0, income);
         kingdom_new_day(kd, income, w->day);
         world_count_castles(w, (uint8_t)c, &nc, &nt);
-        kingdom_lost_town_tick(kd, w->day, nc + nt);
+        /* Kingdom::ActionNewDay: seven days without a town (or nothing left) and it is out */
+        if (kingdom_lost_town_tick(kd, w->day, nc + nt) || gameover_kingdom_is_loss(w, c))
+            gameover_kingdom_lost(w, c, gameover_hooks());
     }
     for (i = 0; i < w->nheroes; i++) {
         Hero *h = &w->heroes[i];

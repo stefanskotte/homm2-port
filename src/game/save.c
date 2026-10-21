@@ -34,6 +34,7 @@
 #include <string.h>
 
 #include "ai.h"
+#include "gameover.h"
 #include "rnd.h"
 #include "tilestate.h"
 
@@ -974,6 +975,8 @@ static int read_body(Rd *r, World *w, Fog *fog, const SaveInfo *info, int *fog_i
         if (h->x < 0 || h->y < 0 || h->x >= w->map.w || h->y >= w->map.h || w->hero_at[world_index(w, h->x, h->y)] != i + 1)
             return SAVE_ERR_FORMAT;
     }
+    /* The end-of-game state is the map's (world_load) but for the kingdoms already out. */
+    gameover_after_load(w);
     return SAVE_OK;
 }
 

@@ -6,7 +6,8 @@
  * (castle_mageguild.cpp, gui/ui_mage_guild.cpp), the tavern (castle_tavern.cpp), the
  * marketplace (dialog/dialog_marketplace.cpp, without the gifts to other kingdoms), the
  * shipyard (dialog/dialog_buyboat.cpp) and the well (castle_well.cpp; all GPL-2.0-or-later),
- * on the 640x480x8 interlaced AGA display, played with the mouse.
+ * on the 640x480x8 interlaced AGA display, played with the mouse. The visiting hero's portrait
+ * opens the hero screen (heroscreen.h): the castle screen lends it its chip RAM meanwhile.
  *
  * Everything is composed by the CPU in fast RAM: the town background, the buildings in
  * fheroes2's drawing order and their animation frames, the bottom bar (kept in its own
@@ -35,6 +36,7 @@
 #include <exec/types.h>
 
 #include "../game/world.h"
+#include "fscreen.h"
 
 /* Input, as the screen sees it (also what a test hook feeds in). */
 enum {
@@ -77,10 +79,13 @@ typedef struct {
     void *restore_user;
     CsHookFn hook;        /* NULL normally */
     void *hook_user;
+    FsHookFn hero_hook;   /* the visiting hero's screen's (heroscreen.h), NULL normally */
+    void *hero_hook_user;
     /* out */
     UBYTE built;          /* something was built */
     ULONG recruited;      /* monsters recruited */
     int hired;            /* a hero hired here (world->heroes index; he is the visitor now), -1 none */
+    UBYTE hero_changed;   /* the hero screen changed the visitor's army, artifacts or formation */
     int nchanged;         /* map tiles that changed (a new castle's sprite, a boat): redraw them */
     int32_t changed[40];
     ULONG frames, late;   /* frames drawn, frames over the 40 ms budget */

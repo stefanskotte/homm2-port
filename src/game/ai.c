@@ -44,6 +44,7 @@
 #include "castle.h"
 #include "ground.h"
 #include "herodata.h"
+#include "heroinfo.h"
 #include "kingdom.h"
 #include "monster.h"
 #include "objinfo.h"
@@ -129,6 +130,7 @@ typedef struct {
     uint32_t cap;          /* search cap in days of movement */
     int cur_hero;          /* hero the caches (vcache / valid) are for */
     int moved_stop;        /* a reveal stopped the current move */
+    int stopped;           /* hooks->stop asked to end the turn (the game is over) */
     AiTurnStats st;
     char line[200];
 } AiCtx;
@@ -2787,12 +2789,12 @@ static int battle(AiCtx *c, int hero, ActionResult *r)
     w->heroes[hero].st.army = o.attacker;
     if (o.won) {
         c->st.battles_won++;
-        herostats_add_experience(&w->heroes[hero].st, o.attacker_exp, &w->seed);
+        world_hero_add_experience(w, hero, o.attacker_exp);
         if (b.castle >= 0)
             army_clear(&w->castles[b.castle].army); /* SIMPLIFIED: a guest hero's garrison falls with him */
     } else if (enemy >= 0) {
         w->heroes[enemy].st.army = o.defender;
-        herostats_add_experience(&w->heroes[enemy].st, o.defender_exp, &w->seed);
+        world_hero_add_experience(w, enemy, o.defender_exp); /* the human's: the level-up dialog */
     } else if (b.castle >= 0) {
         w->castles[b.castle].army = o.defender;
     }
@@ -3182,6 +3184,11 @@ static int heroes_turn(AiCtx *c)
                     c->done[h] = 1;
             }
         }
+        /* checkGameOver after the hero's action (ai_hero_action.cpp) */
+        if (c->hk->stop && c->hk->stop(w, c->hk->user)) {
+            c->stopped = 1;
+            return 0;
+        }
         for (i = 0, any = 0; i < w->nheroes; i++)
             if (may_move(c, i))
                 any++;
@@ -3414,6 +3421,8 @@ void ai_kingdom_turn(World *w, uint8_t color, const AiHooks *hooks)
             }
         }
         more = heroes_turn(c);
+        if (c->stopped)
+            break;
         if (purchase_heroes(c, available, more)) {
             available++;
             continue;
@@ -3437,6 +3446,8 @@ void ai_kingdom_turn(World *w, uint8_t color, const AiHooks *hooks)
         break;
     }
     progress(c, 9);
+    if (c->stopped)
+        goto done;
     /* castle development, threatened castles first (re-checked if castles changed hands) */
     castle_safety(c);
     if (count_castles(w, color) != castles_before || c->st.battles)
@@ -3469,6 +3480,7 @@ void ai_kingdom_turn(World *w, uint8_t color, const AiHooks *hooks)
         if (w->heroes[i].color == color && hk >= 0 && w->castles[hk].color == color && army_troop_count(&w->heroes[i].st.army) > 1)
             transfer_slowest(c, i, hk);
     }
+done:
     c->st.searches = (unsigned)c->pf->searches;
     c->st.expanded = c->pf->expanded;
     c->st.reached = c->pf->reached;

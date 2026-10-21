@@ -7,8 +7,11 @@
  * Writes <ICN>.obj (H2OB, banks.h) for HEROES (the 640x480 picture), BTNSHNGL (its shingle
  * buttons, 4 frames each), SHNGANIM (the lantern animation), REDBACK + BTNNEWGM (the new game
  * menu), NGHSBKG + NGEXTRA (the game setup), REQSBKG + REQUESTS (the scenario list), REQBKG +
- * REQUEST + ESCROLL (the save / load lists), CPANBKG + CPANEL (the in-game file options), and
- * menu.bin: "H2MN", u16 version 1, u8 flags (1: the Price of Loyalty archive was there, so its
+ * REQUEST + ESCROLL (the save / load lists), CPANBKG + CPANEL (the in-game file options),
+ * OVERBACK + OVERVIEW + SCROLL + ARTFX + MINISS (the kingdom overview, kingdom/kingdom_overview.cpp),
+ * SPANBKG + SPANEL + SPANBTN and CSPANBKG + CSPANEL + CSPANBTN (System Options and the battle
+ * options, dialog/dialog_system_options.cpp, battle/battle_dialogs.cpp), HSBKG + HISCORE (the
+ * high scores, game/game_highscores.cpp), and menu.bin: "H2MN", u16 version 1, u8 flags (1: the Price of Loyalty archive was there, so its
  * .MX2 maps can be played). */
 #ifndef H2_MENU_H
 #define H2_MENU_H

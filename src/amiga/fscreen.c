@@ -21,7 +21,7 @@
 #define COP_WORDS 160
 #define NEED_CHIP (2 * (BUF_BYTES + 16) + 4 * COP_WORDS * 2 + 64)
 #define MAX_RECTS 48
-#define MAX_BANKS 24
+#define MAX_BANKS 48
 #define QUEUE 32
 
 struct Library *KeymapBase;
@@ -59,7 +59,7 @@ static int npend[2];
 static FsInput queue[QUEUE];
 static int q_head, q_tail;
 static WORD mx = 320, my = 240;
-static BOOL lmb;
+static BOOL lmb, rmb;
 static int phase;
 static FsHookFn hook;
 static void *hook_user;
@@ -356,6 +356,48 @@ void fs_blit_opaque(const FsSurf *s, const SpriteRec *r, WORD x, WORD y)
     }
 }
 
+/* a row of srow bytes holding w pixels, mirrored (battlebook.c's) */
+static void mirror_row(const UBYTE *s, UBYTE *d, UWORD srow, UWORD w)
+{
+    static const UBYTE rev4[16] = { 0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15 };
+    UBYTE tmp[96];
+    UWORD sh = (UWORD)(srow * 8 - w), by = sh >> 3, bi = sh & 7, i;
+    for (i = 0; i < srow && i < sizeof tmp; i++) {
+        UBYTE v = s[srow - 1 - i];
+        tmp[i] = (UBYTE)(rev4[v >> 4] | (rev4[v & 15] << 4));
+    }
+    for (i = 0; i < srow; i++) {
+        UWORD a = (UWORD)(i + by) < srow ? tmp[i + by] : 0, c = (UWORD)(i + by + 1) < srow ? tmp[i + by + 1] : 0;
+        d[i] = (UBYTE)(bi ? (a << bi) | (c >> (8 - bi)) : a);
+    }
+}
+
+BOOL fs_mirror(const SpriteRec *s, SpriteRec *out, UBYTE **mem)
+{
+    ULONG ps, r;
+    if (!s || s->img == NO_DATA || s->srow > 96)
+        return FALSE;
+    if (*mem)
+        return TRUE;
+    ps = (ULONG)s->srow * s->h;
+    if (!(*mem = AllocVec(ps * 10 + 8, MEMF_ANY | MEMF_CLEAR)))
+        return FALSE;
+    for (r = 0; r < (ULONG)s->h * 8; r++)
+        mirror_row(s->fast + s->img + r * s->srow, *mem + r * s->srow, s->srow, s->w);
+    for (r = 0; r < s->h; r++)
+        mirror_row(s->fast + s->mask + r * s->srow, *mem + ps * 8 + r * s->srow, s->srow, s->w);
+    if (s->shadow != NO_DATA)
+        for (r = 0; r < s->h; r++)
+            mirror_row(s->fast + s->shadow + r * s->srow, *mem + ps * 9 + r * s->srow, s->srow, s->w);
+    *out = *s;
+    out->fast = *mem;
+    out->img = 0;
+    out->mask = ps * 8;
+    out->shadow = s->shadow != NO_DATA ? ps * 9 : NO_DATA;
+    out->ox = (WORD)-s->ox;
+    return TRUE;
+}
+
 /* Always clipped to the surface's width: text.c converts whole clip rows, and in an
  * interleaved surface the bytes past a plane row are the next plane's. */
 void fs_text_clip(const FsSurf *s, const FsRect *c, WORD x, WORD y, const char *t, int font, int colour)
@@ -401,6 +443,18 @@ void fs_fill(const FsSurf *s, WORD x, WORD y, WORD w, WORD h, UBYTE colour)
         return;
     surf_planes(s, pl);
     rect_fill(pl, (UWORD)(s->prow * 8), x, y, w, h, colour);
+}
+
+void fs_darken(const FsSurf *s, WORD x, WORD y, WORD w, WORD h)
+{
+    WORD row, b;
+    if (!clip(s, &x, &y, &w, &h))
+        return;
+    for (row = y; row < y + h; row++) {
+        UBYTE *p7 = s->base + (ULONG)row * s->prow * 8 + 7 * s->prow;
+        for (b = x; b < x + w; b++)
+            p7[b >> 3] |= (UBYTE)(0x80 >> (b & 7));
+    }
 }
 
 void fs_copy(const FsSurf *dst, const FsSurf *src, WORD x, WORD y, WORD w, WORD h)
@@ -532,7 +586,9 @@ static void pump(void)
             else if (code == SELECTUP)
                 lmb = FALSE, push(FS_IN_UP, 0, qual, mx, my);
             else if (code == MENUDOWN)
-                push(FS_IN_RIGHT, 0, qual, mx, my);
+                rmb = TRUE, push(FS_IN_RIGHT, 0, qual, mx, my);
+            else if (code == MENUUP)
+                rmb = FALSE, push(FS_IN_RIGHT_UP, 0, qual, mx, my);
         } else if (cls == IDCMP_RAWKEY && !(code & IECODE_UP_PREFIX))
             push(FS_IN_KEY, code, qual, mx, my);
     }
@@ -549,6 +605,7 @@ int fs_phase(void) { return phase; }
 WORD fs_mouse_x(void) { return mx; }
 WORD fs_mouse_y(void) { return my; }
 BOOL fs_lmb(void) { return lmb; }
+BOOL fs_rmb(void) { return rmb; }
 ULONG fs_frames(void) { return display_frames() - frame0; }
 
 int fs_key_char(UWORD code, UWORD qual)
@@ -590,6 +647,10 @@ void fs_frame(void)
                 lmb = TRUE;
             else if (in.kind == FS_IN_UP)
                 lmb = FALSE;
+            else if (in.kind == FS_IN_RIGHT)
+                rmb = TRUE;
+            else if (in.kind == FS_IN_RIGHT_UP)
+                rmb = FALSE;
             if (in.kind != FS_IN_MOVE)
                 push(in.kind, in.code, in.qual, mx, my);
         }
@@ -602,8 +663,15 @@ void fs_frame(void)
  * run_dialog, with the composite as the overlay). */
 int fs_dialog(const DlgSpec *spec, int ph)
 {
+    return fs_dialog_ex(spec, ph, NULL, NULL, NULL);
+}
+
+int fs_dialog_ex(const DlgSpec *spec, int ph, void (*picture)(Dialog *d, void *user),
+                 int (*input)(Dialog *d, const FsInput *in, void *user), void *user)
+{
     FsInput in;
     int result = DLG_NONE, was = phase, p;
+    BOOL held = rmb; /* opened by a right-click that is still held */
     UBYTE *save = NULL;
     UWORD row, bpr, h;
     WORD x, y;
@@ -623,6 +691,8 @@ int fs_dialog(const DlgSpec *spec, int ph)
                 CopyMem(c, save + ((ULONG)p * dlg.cv.h + row) * dlg.cv.bpr, bpr);
         }
     dialog_render(&dlg);
+    if (picture)
+        picture(&dlg, user);
     dlg_open = TRUE;
     phase = ph;
     fs_flush_input();
@@ -634,15 +704,34 @@ int fs_dialog(const DlgSpec *spec, int ph)
         if (result != DLG_NONE)
             break;
         fs_frame();
+        if (spec->buttons == DLG_NO_BUTTONS && held && !rmb)
+            result = DLG_BUTTON_OK; /* the right button let go */
         while (result == DLG_NONE && fs_pop(&in)) {
-            if (in.kind == FS_IN_DOWN && dialog_hit(&dlg, in.x, in.y) != DLG_NONE)
+            int t = input ? input(&dlg, &in, user) : FS_DLG_PASS;
+            if (t >= 0) {
+                result = t;
+                break;
+            }
+            if (t == FS_DLG_REDRAW) {
+                dialog_render(&dlg);
+                if (picture)
+                    picture(&dlg, user);
+                break; /* shown at the top of the loop */
+            }
+            if (in.kind == FS_IN_DOWN && dialog_hit(&dlg, in.x, in.y) != DLG_NONE) {
                 dialog_press(&dlg, dialog_hit(&dlg, in.x, in.y));
-            else if (in.kind == FS_IN_UP && dlg.pressed != DLG_NONE) {
+                if (picture)
+                    picture(&dlg, user);
+                break; /* shown at the top of the loop */
+            } else if (in.kind == FS_IN_UP && dlg.pressed != DLG_NONE) {
                 if (dialog_hit(&dlg, in.x, in.y) == dlg.pressed)
                     result = dlg.pressed;
-                else
+                else {
                     dialog_press(&dlg, DLG_NONE);
-            } else if (in.kind == FS_IN_UP && spec->buttons == DLG_NO_BUTTONS)
+                    if (picture)
+                        picture(&dlg, user);
+                }
+            } else if ((in.kind == FS_IN_UP || in.kind == FS_IN_RIGHT_UP) && spec->buttons == DLG_NO_BUTTONS)
                 result = DLG_BUTTON_OK;
             else if (in.kind == FS_IN_KEY) {
                 UWORD k = in.code & 0x7F;
@@ -769,6 +858,8 @@ void fs_present(void)
     back = 1;
 }
 
+const Dialog *fs_dialog_open(void) { return dlg_open ? &dlg : NULL; }
+
 BOOL fs_dialog_button_pos(int b, WORD *x, WORD *y)
 {
     if (!dlg_open || b < 0 || b >= dlg.nbuttons)
@@ -824,7 +915,7 @@ BOOL fs_open(const char *dir, const UBYTE *pal_rgb, BOOL pointer)
     use_pointer = pointer;
     npend[0] = npend[1] = 0;
     q_head = q_tail = 0;
-    lmb = FALSE;
+    lmb = rmb = FALSE;
     hook = NULL;
     phase = 0;
     if (!fs_chip_ok())

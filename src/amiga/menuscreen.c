@@ -10,6 +10,7 @@
 #include "../common/layout.h"
 #include "../game/castle.h"
 #include "../game/gamedefs.h"
+#include "hiscore.h"
 #include "text.h"
 
 #define ANIM_VBL 12      /* MAIN_MENU_DELAY: 250 ms */
@@ -286,8 +287,20 @@ int menu_main(void)
                     if (key_is(&in, shingle_key[i]))
                         result = i;
             }
-            if (result == 2 || result == 3) {
-                menu_message(result == 2 ? "High Scores" : "Credits", "This is not in this version yet.", DLG_OK);
+            if (result == 2) { /* Game::DisplayHighScores, then the main menu again */
+                hiscore_show(NULL);
+                menu_background_main();
+                fs_set_phase(MS_PHASE_MAIN);
+                restore_all();
+                put("SHNGANIM", 0, 0, 0, TRUE);
+                put("SHNGANIM", (unsigned)(1 + lantern % 39), 0, 0, TRUE);
+                for (i = 0; i < 5; i++)
+                    state[i] = 0;
+                down = -1;
+                fs_flush_input();
+                result = -1;
+            } else if (result == 3) {
+                menu_message("Credits", "This is not in this version yet.", DLG_OK);
                 result = -1;
             } else if (result == 4 && !confirm_quit())
                 result = -1;

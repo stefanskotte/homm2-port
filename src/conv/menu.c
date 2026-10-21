@@ -9,7 +9,13 @@
 void menu_write(Agg *const *aggs, int naggs, const Quant *q, const char *(*outpath)(const char *name))
 {
     static const char *const icns[] = { "HEROES", "BTNSHNGL", "SHNGANIM", "REDBACK", "BTNNEWGM", "NGHSBKG", "NGEXTRA",
-                                        "REQSBKG", "REQUESTS", "REQBKG", "REQUEST", "ESCROLL", "CPANBKG", "CPANEL" };
+                                        "REQSBKG", "REQUESTS", "REQBKG", "REQUEST", "ESCROLL", "CPANBKG", "CPANEL",
+                                        /* the kingdom overview (with the small artifacts and skills of its hero rows) */
+                                        "OVERBACK", "OVERVIEW", "SCROLL", "ARTFX", "MINISS",
+                                        /* System Options and the battle options */
+                                        "SPANBKG", "SPANEL", "SPANBTN", "CSPANBKG", "CSPANEL", "CSPANBTN",
+                                        /* the high scores */
+                                        "HSBKG", "HISCORE" };
     unsigned long bytes = 0;
     unsigned i;
     OutBuf o;

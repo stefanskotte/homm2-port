@@ -100,6 +100,9 @@ typedef struct {
     void (*progress)(unsigned value, void *user);
     /* Optional: a line of English describing what the AI does (for logs / debugging). */
     void (*log)(const char *text, void *user);
+    /* Optional: asked after each move of a hero (its actions and battles done); nonzero ends
+     * the kingdom's turn there (fheroes2 checkGameOver: the game is over). */
+    int (*stop)(World *w, void *user);
     void *user;
     AiTurnStats *stats;       /* optional: filled (added to) by the turn */
     uint8_t search_days;      /* pathfinder cap in days of the hero's movement (0 = 2), see ai.c */

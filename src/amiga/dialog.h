@@ -28,19 +28,30 @@ void canvas_blit(Canvas *cv, const void *sprite_rec, WORD x, WORD y);
 typedef struct {
     UWORD bank, index;   /* sprite (BANK_* or map ICN type, image index) */
     char caption[16];    /* under it, small font */
+    /* Text inside the picture, small font, centred: at its top and bottom (a secondary skill's
+     * name and level, as fheroes2's SecondarySkillDialogElement draws them). NULL: none. */
+    const char *top, *bottom;
+    UWORD sel_index;     /* DlgSpec.choice: the image index when it is the one chosen */
 } DlgIcon;
 
-enum { DLG_OK, DLG_YES_NO, DLG_OK_CANCEL, DLG_NO_BUTTONS };
+/* DLG_LEARN: the level-up dialog's two LEARN buttons (SYSTEM.ICN 9/10), left 0, right 1. */
+enum { DLG_OK, DLG_YES_NO, DLG_OK_CANCEL, DLG_NO_BUTTONS, DLG_LEARN };
 enum { DLG_NONE = -1, DLG_BUTTON_OK = 0, DLG_BUTTON_YES = 0, DLG_BUTTON_NO = 1, DLG_BUTTON_CANCEL = 1 };
+/* What dialog_hit returns for icon i of a choice (DlgSpec.choice). */
+#define DLG_ICON(i) (16 + (i))
 
 typedef struct {
     const char *title; /* NULL for none */
     const char *body;
     int nicons;
     DlgIcon icons[DLG_MAX_ICONS];
-    int buttons;       /* DLG_OK, DLG_YES_NO, DLG_OK_CANCEL, DLG_NO_BUTTONS (right-click info) */
+    int buttons;       /* DLG_OK, DLG_YES_NO, DLG_OK_CANCEL, DLG_NO_BUTTONS (right-click info), DLG_LEARN */
     WORD top_h;        /* room above the title for the caller's picture (Dialog.top_y), 0: none */
     UBYTE icons_wrap;  /* more than 4 icons: two rows (fheroes2 Resource::BoxSprite) */
+    /* The icons are a choice (Dialog::SelectSkillFromArena): a click on one selects it (its
+     * sel_index image), *chosen holds the selection (in: the first one selected). */
+    UBYTE choice;
+    UBYTE *chosen;
 } DlgSpec;
 
 typedef struct {
@@ -54,6 +65,7 @@ typedef struct {
     WORD top_y;          /* canvas line where the top_h picture room starts */
     WORD button_x[2], button_y, button_w, button_h;
     int nbuttons, pressed;
+    WORD icon_x[DLG_MAX_ICONS], icon_y[DLG_MAX_ICONS], icon_w[DLG_MAX_ICONS], icon_hh[DLG_MAX_ICONS]; /* canvas relative */
     const DlgSpec *spec;
 } Dialog;
 
@@ -62,9 +74,10 @@ typedef struct {
 BOOL dialog_layout(Dialog *d, const DlgSpec *s, WORD screen_h);
 /* Draw it over the canvas contents. */
 void dialog_render(Dialog *d);
-/* The button under screen point (sx, sy), or DLG_NONE. */
+/* The button under screen point (sx, sy), DLG_ICON(i) for an icon of a choice, or DLG_NONE. */
 int dialog_hit(const Dialog *d, WORD sx, WORD sy);
-/* Show button b pressed (or none: DLG_NONE) and draw it again. */
+/* Show button b pressed (or none: DLG_NONE) and draw it again. DLG_ICON(i): icon i is chosen
+ * (the dialog is drawn again over itself; nothing is pressed). */
 void dialog_press(Dialog *d, int b);
 void dialog_free(Dialog *d);
 
