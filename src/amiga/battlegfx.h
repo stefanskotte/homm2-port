@@ -39,7 +39,20 @@ typedef struct {
         UBYTE captain; /* a castle captain instead of a hero */
         UBYTE colour;  /* C_BLUE..C_PURPLE, other: neutral flag */
     } hero[2];         /* [0] attacker (left), [1] defender (right) */
+    /* a siege: the castle on the right (battle.h BattleSiege) */
+    UBYTE siege;
+    UBYTE castle_race; /* R_* */
+    UBYTE fortified;   /* Knight Fortifications: the 3-hit wall pictures */
+    UBYTE moat;
 } BgfxScene;
+
+/* The castle's state (battle.h: BattleSiege.cond by BS_*, tower by BT_*, bridge BRIDGE_*). */
+#define BGFX_SIEGE_PARTS 12
+typedef struct {
+    UBYTE cond[BGFX_SIEGE_PARTS];
+    UBYTE tower[3];
+    UBYTE bridge;
+} BgfxSiege;
 
 /* A unit (fheroes2 Battle::Unit, as far as drawing goes). */
 typedef struct {
@@ -83,7 +96,10 @@ typedef struct {
 
 /* dir: the installed data (pal.bin, remap.bin, font.bin and the battle banks).
  * palette: 256 x RGB8, or NULL to read pal.bin; pointer: show the pointer sprite
- * (pointer.c, loaded by the caller). Allocates ~680 KB chip and ~680 KB fast RAM. */
+ * (pointer.c, loaded by the caller). Allocates ~690 KB chip (BGFX_CHIP_BYTES) and ~680 KB
+ * fast RAM. */
+#define BGFX_COP_WORDS 1300 /* per copper list: room for the whole palette (palette effects) */
+#define BGFX_CHIP_BYTES (2 * (704UL * 480 + 16) + 4 * BGFX_COP_WORDS * 2 + 64)
 BOOL bgfx_open(const char *dir, const UBYTE *palette, BOOL pointer);
 void bgfx_close(void);
 
@@ -154,6 +170,92 @@ int bgfx_hero_at(WORD x, WORD y);    /* side of the hero picture under the point
  * arguments to redraw them. The planes must stay valid while shown. */
 void bgfx_grab(UBYTE *const plane[8], UWORD bpr, WORD x, WORD y, UWORD w, UWORD h);
 void bgfx_overlay(UBYTE *const plane[8], UWORD bpr, WORD x, WORD y, UWORD w, UWORD h);
+
+/* ---- spell effects (battle_interface.cpp: the spell, morale and luck animations) ----
+ * The caller (battlescreen) runs the scripts with their fheroes2 timings and sets what is
+ * shown; bgfx_frame() draws it. Effect banks are <ICN>.obj banks loaded into fast RAM on
+ * demand, one per slot, and freed with bgfx_fx_free() (or at the next scene). */
+#define BGFX_FX_SLOTS 6
+#define BGFX_FX_RAINBOW BGFX_FX_SLOTS /* pseudo slot: the rainbow bgfx_rainbow() made */
+#define BGFX_FX_SPRITES 120 /* Elemental Storm covers the battlefield with 108 */
+BOOL bgfx_fx_load(int slot, const char *icn); /* kept if that bank is in the slot already */
+void bgfx_fx_free(int slot);                  /* -1: all */
+int bgfx_fx_count(int slot);                  /* images in the slot's bank (0: none) */
+/* An image's offsets and size; FALSE if there is no such image. */
+BOOL bgfx_fx_info(int slot, int frame, WORD *ox, WORD *oy, UWORD *w, UWORD *h);
+/* Overlay sprite k: image frame of slot with its top left at (x, y) (the caller adds the
+ * offsets, as fheroes2's Blit calls do), mirrored if flip; drawn over the battlefield and the
+ * units. frame < 0 hides it. */
+void bgfx_fx_sprite(int k, int slot, int frame, WORD x, WORD y, BOOL flip);
+void bgfx_fx_clip(int k, WORD x0, WORD y0, WORD x1, WORD y1); /* only that part of it (after bgfx_fx_sprite) */
+/* Everything of the effects off: overlay sprites, bolt, wave, palette, shake, unit effects
+ * (the banks stay). */
+void bgfx_fx_clear(void);
+
+/* CalculateSpellPosition: where image frame of slot goes on unit u (top left). */
+enum { BGFX_SPOS_CENTRE, BGFX_SPOS_SHIELD, BGFX_SPOS_BLIND, BGFX_SPOS_SKIN, BGFX_SPOS_REDDEATH, BGFX_SPOS_MAGIC08 };
+void bgfx_spell_pos(int u, int kind, int slot, int frame, WORD *x, WORD *y);
+void bgfx_unit_rect(int u, WORD *x, WORD *y, WORD *w, WORD *h); /* Unit::GetRectPosition */
+void bgfx_unit_centre(int u, WORD *x, WORD *y);                 /* Unit::GetCenterPoint */
+BOOL bgfx_unit_reflected(int u);
+BOOL bgfx_unit_wide(int u);
+/* OpponentSprite::GetCastPosition; FALSE if that side has no hero picture. */
+BOOL bgfx_cast_pos(int side, WORD *x, WORD *y);
+BOOL bgfx_hero_busy(int side); /* the hero animation has not reached its last frame */
+ULONG bgfx_time(void);         /* the battle clock, ms */
+int bgfx_random(int lo, int hi); /* lo..hi, the renderer's own generator (not the battle's) */
+/* fheroes2 getLinePoints: points from (x0, y0) to (x1, y1) step pixels apart (both ends
+ * included); returns how many (at most max). */
+int bgfx_line_points(WORD x0, WORD y0, WORD x1, WORD y1, UWORD step, WORD (*out)[2], int max);
+/* GetAngle: degrees * 100 of the line, 90 (up) .. -90 (down), leftward lines mirrored. */
+LONG bgfx_angle(WORD x0, WORD y0, WORD x1, WORD y1);
+
+/* Lightning (GenerateLightning / RedrawLightning): a bolt from (x0, y0) to (x1, y1), yellow,
+ * shown inside the rectangle given (the bolt grows by widening it); bgfx_bolt_off. */
+void bgfx_bolt(WORD x0, WORD y0, WORD x1, WORD y1);
+void bgfx_bolt_roi(WORD x0, WORD y0, WORD x1, WORD y1);
+void bgfx_bolt_off(void);
+
+/* The good luck rainbow (DrawRainbow) for unit u, coming from the right if from_right; its
+ * picture goes to BGFX_FX_RAINBOW. Returns its length in pixels (the animation reveals it in
+ * 30 steps: bgfx_rainbow_show), 0 if it could not be made. */
+int bgfx_rainbow(int u, BOOL from_right);
+void bgfx_rainbow_show(int k, int width); /* overlay sprite k shows the first width pixels */
+
+/* The Death Ripple / Death Wave distortion (CreateDeathWaveEffect): the battlefield picture
+ * shifted up by a cosine hill strength pixels high, 38 pixels wide, its right edge at x
+ * (0..678); strength 0 turns it off. */
+void bgfx_wave(int x, int strength);
+
+/* Palette effects, through the colour registers (fheroes2 ApplyPalette on the whole
+ * battlefield): level is the strength. */
+enum { BGFX_PAL_NONE, BGFX_PAL_FLASH, BGFX_PAL_WHITEN, BGFX_PAL_RED, BGFX_PAL_DARKRED };
+void bgfx_palette_fx(int kind, int level); /* FLASH: table 7; WHITEN: level times table 9;
+                                            * RED: PAL::RED; DARKRED: 0..255 towards dark red */
+/* The battle screen moved by (dx, dy) (Armageddon's shaking); (0, 0) stops. */
+void bgfx_shake(WORD dx, WORD dy);
+
+/* Unit effects (the _spriteInsteadCurrentUnit sprites): the unit stands on its current frame
+ * meanwhile. */
+enum { BGFX_TINT_RED, BGFX_TINT_GRAY };
+void bgfx_unit_tint(int u, int tint, int level); /* Bloodlust, Petrify: tinted copy over it at 0..16 */
+void bgfx_unit_fade(int u, int level);           /* the unit seen at 0..16 (summoning) */
+/* createRippleEffect (Teleport, Disrupting Ray): rows shifted by amp * (sin + 1), phase in
+ * 1/256 turns at the top row, a period of 60 rows; cut: the part hidden from the top, in
+ * 1/256 of the picture's height (256: all). */
+void bgfx_unit_ripple(int u, int amp, int phase, int cut);
+void bgfx_unit_fx_off(int u);
+void bgfx_unit_hide_count(int u, BOOL hide);
+void bgfx_unit_stone(int u, BOOL on); /* petrified: drawn grey (RedrawTroopSprite SP_STONE) */
+/* The troop count bar's colour (GetIndexIndicator): 0 none, 1 good magic, 2 bad, 3 both. */
+void bgfx_unit_magic(int u, int kind);
+/* Play sequence bseq backwards, then stand (the resurrection: KILL reversed). */
+void bgfx_unit_anim_back(int u, int bseq);
+
+/* ---- sieges (RedrawCastle, RedrawCastleMainTower, RedrawCover's bridge) ---- */
+void bgfx_siege(const BgfxSiege *st);   /* what the castle looks like now */
+void bgfx_catapult_frame(int frame);    /* CATAPULT image 0..9 */
+void bgfx_bridge_frame(int frame);      /* the bridge moving: castle image 21..23; -1: by the state */
 
 /* ---- geometry (fheroes2 Battle::Cell / Board) ---- */
 int bgfx_cell_at(WORD x, WORD y, UWORD *dir); /* cell under screen point, -1 if none; dir: BGFX_DIR_* */

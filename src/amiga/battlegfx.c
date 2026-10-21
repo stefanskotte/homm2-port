@@ -22,10 +22,10 @@
 #define PL (PROW / 4)         /* longwords per plane row */
 #define BUF_BYTES ((ULONG)LINE * BGFX_H)
 #define PAD 32 /* guard bytes around the fast buffers: edge words are read and written back */
-#define COP_WORDS 160
+#define COP_WORDS BGFX_COP_WORDS
 #define MAX_RECTS 48
 #define MAX_PEND 96
-#define MAX_ITEMS 160
+#define MAX_ITEMS 256
 #define MAX_KEYS 2048
 #define MAX_PATH 64
 #define MAX_POINTS 96
@@ -104,7 +104,22 @@ typedef struct {
     BYTE target;
     UBYTE shoot, dir, ntargets;
     BgfxHit targets[MAX_TARGETS];
+    /* spell effects */
+    UBYTE rev;          /* the sequence plays backwards */
+    UBYTE bar;          /* TEXTBAR image of the count (GetIndexIndicator) */
+    UBYTE nocount;      /* STAND_STILL: no troop count */
+    UBYTE ufx, ufx_level, ufx_flip;
+    WORD ufx_amp, ufx_phase, ufx_cut;
+    Img *ufx_base;      /* the frame the effect works on */
+    Img ufx_img;        /* the tinted / dithered copy */
+    UBYTE *ufx_mem;
+    ULONG ufx_len;
+    UBYTE stone, stone_flip; /* petrified: drawn grey */
+    Img *stone_src, stone_img;
+    UBYTE *stone_mem;
 } BUnit;
+enum { UFX_NONE, UFX_TINT, UFX_FADE, UFX_RIPPLE };
+static Img *stone_view(BUnit *u, Img *im);
 
 typedef struct {
     BOOL on;
@@ -116,7 +131,7 @@ typedef struct {
     ULONG t_next, idle_at;
 } Hero;
 
-enum { K_DEAD, K_UNIT, K_CONTOUR, K_COUNT, K_HERO, K_FLAG, K_OBJ, K_MISSILE, K_SHADE, K_CURSOR, K_KINDS };
+enum { K_DEAD, K_UNIT, K_CONTOUR, K_COUNT, K_HERO, K_FLAG, K_OBJ, K_MISSILE, K_SHADE, K_CURSOR, K_FX, K_BOLT, K_CASTLE, K_KINDS };
 
 typedef struct {
     UBYTE kind, flip;
@@ -128,6 +143,9 @@ typedef struct {
     ULONG sig;
     char text[8];
     WORD lx0, ly0, lx1, ly1; /* the mage's bolt */
+    BYTE ui;                 /* K_UNIT, K_DEAD: the unit */
+    UBYTE clip_on;           /* drawn only inside clip */
+    BRect clip;
 } Item;
 
 typedef struct {
@@ -140,6 +158,10 @@ typedef struct {
 
 static char data_dir[128];
 static UBYTE palette[768];
+static UBYTE fx_pal[768];        /* bgfx_palette_fx: the palette shown meanwhile */
+static const UBYTE *cur_pal = palette;
+static int pal_frames;           /* frames the copper lists still load the whole palette */
+static WORD shake_x, shake_y;
 static UBYTE remap[256];
 static BOOL use_pointer;
 static UBYTE *chip_mem[2], *chip[2];
@@ -159,6 +181,9 @@ static Bank b_bg, b_frng, b_covr, b_cobj[32], b_misc, b_textbar, b_hero[2], b_fl
 static const char *const missile_names[8] = { "ARCH_MSL", "ORC__MSL", "TROLLMSL", "ELF__MSL",
                                                "DRUIDMSL", "HALFLMSL", "TITANMSL", "LICH_MSL" };
 static Hero heroes[2];
+static Bank b_castle, b_castbg, b_moat, b_catapult;
+static BgfxSiege siege_st;
+static int cat_frame, bridge_frame = -1;
 static UBYTE shade[BATTLE_CELLS];
 static int cursor_cell = -1, current_unit = -1;
 static UBYTE contour_idx, flag_frame, bright_land;
@@ -566,6 +591,7 @@ ULONG bgfx_bank_bytes(void)
                     n += mons[i].bank.img[k].len;
         }
     n += b_bg.len + b_frng.len + b_covr.len + b_misc.len + b_textbar.len + b_hero[0].len + b_hero[1].len;
+    n += b_castle.len + b_castbg.len + b_moat.len + b_catapult.len;
     for (i = 0; i < 32; i++)
         n += b_cobj[i].len;
     for (i = 0; i < 8; i++)
@@ -879,6 +905,12 @@ static void build_background(void)
         draw_img(bg, &b_frng.img[0], b_frng.img[0].ox, b_frng.img[0].oy, FALSE, -1, &field);
     if (b_covr.n)
         draw_img(bg, &b_covr.img[0], b_covr.img[0].ox, b_covr.img[0].oy, FALSE, -1, &field);
+    if (bscene.siege && b_castbg.n > 1) {
+        /* the castle's ground, the moat */
+        draw_img(bg, &b_castbg.img[1], b_castbg.img[1].ox, b_castbg.img[1].oy, FALSE, -1, &field);
+        if (bscene.moat && b_moat.n)
+            draw_img(bg, &b_moat.img[0], b_moat.img[0].ox, b_moat.img[0].oy, FALSE, -1, &field);
+    }
     if (bscene.grid && b_misc.n)
         for (i = 0; i < BATTLE_CELLS; i++) {
             WORD x, y;
@@ -894,6 +926,10 @@ static void build_background(void)
         bgfx_cell_pos(i, &x, &y);
         draw_img(bg, &b_cobj[o].img[0], (WORD)(x + BATTLE_CELL_W / 2 + b_cobj[o].img[0].ox),
                  (WORD)(y + BATTLE_CELL_H + b_cobj[o].img[0].oy + BATTLE_CELL_Y_OFFSET), FALSE, -1, &field);
+    }
+    if (bscene.siege && b_castbg.n > 4) { /* the castle's top wall */
+        Img *tw = &b_castbg.img[bscene.fortified ? 4 : 3];
+        draw_img(bg, tw, tw->ox, tw->oy, FALSE, -1, &field);
     }
     draw_status();
 }
@@ -926,7 +962,10 @@ static Img *unit_img(const BUnit *u)
     UWORD idx;
     if (!m || !m->len[u->seq])
         return NULL;
-    idx = m->frames[m->first[u->seq] + (u->fi < m->len[u->seq] ? u->fi : m->len[u->seq] - 1)];
+    idx = (UWORD)(u->fi < m->len[u->seq] ? u->fi : m->len[u->seq] - 1);
+    if (u->rev)
+        idx = (UWORD)(m->len[u->seq] - 1 - idx);
+    idx = m->frames[m->first[u->seq] + idx];
     return idx < m->bank.n ? &m->bank.img[idx] : NULL;
 }
 
@@ -950,6 +989,7 @@ static void stand(BUnit *u, ULONG t)
     u->act = u->head >= 0 ? A_NONE : A_GONE;
     u->seq = BSEQ_STATIC;
     u->fi = 0;
+    u->rev = 0;
     u->idling = FALSE;
     u->moving = u->flying = FALSE;
     u->idle_at = t + idle_wait(u);
@@ -962,6 +1002,7 @@ static BOOL play(BUnit *u, int s, UWORD delay, ULONG t, UBYTE end)
         return FALSE;
     u->seq = (UBYTE)s;
     u->fi = 0;
+    u->rev = 0;
     u->idling = FALSE;
     u->delay = delay ? delay : 1;
     u->t_next = t + u->delay;
@@ -1621,10 +1662,26 @@ static void add_unit(int i)
     Img *im = unit_img(u);
     WORD x, y;
     Item *it;
+    if (u->ufx != UFX_NONE && u->ufx_base)
+        im = u->ufx_base;
     if (!im || !im->w || !unit_draw_pos(u, im, &x, &y))
         return;
-    if ((it = add_item(items, &nitems, u->act == A_DEAD ? K_DEAD : K_UNIT, i)))
-        item_img(it, im, x, y, u->reflect, -1);
+    if ((it = add_item(items, &nitems, u->act == A_DEAD ? K_DEAD : K_UNIT, i))) {
+        if (u->stone && u->ufx == UFX_NONE && u->act != A_DEAD)
+            item_img(it, stone_view(u, im), x, y, u->reflect, -1);
+        else
+            item_img(it, im, x, y, u->ufx != UFX_NONE ? u->ufx_flip : u->reflect, -1);
+        it->ui = (BYTE)i;
+        if (u->ufx == UFX_RIPPLE) {
+            it->r.x0 = (WORD)(it->r.x0 - u->ufx_amp);
+            it->r.x1 = (WORD)(it->r.x1 + u->ufx_amp);
+        }
+        if (u->ufx != UFX_NONE)
+            it->sig ^= ((ULONG)u->ufx << 28) ^ ((ULONG)u->ufx_level << 20) ^ ((ULONG)(u->ufx_phase & 255) << 12) ^
+                       ((ULONG)u->ufx_amp << 9) ^ (ULONG)u->ufx_cut;
+    }
+    if (u->ufx != UFX_NONE)
+        return;
     if (i == current_unit && u->act == A_NONE && (it = add_item(items, &nitems, K_CONTOUR, i))) {
         /* the current unit's contour (CreateContour), in the cycling colour */
         static const UBYTE bright[6] = { 108, 115, 122, 129, 122, 115 }, dark[8] = { 110, 114, 118, 122, 126, 122, 118, 114 };
@@ -1638,7 +1695,7 @@ static void add_unit(int i)
 static void add_count(int i)
 {
     BUnit *u = &units[i];
-    Img *bar = b_textbar.n > 10 ? &b_textbar.img[10] : NULL;
+    Img *bar = b_textbar.n > 14 ? &b_textbar.img[u->bar ? u->bar : 10] : b_textbar.n > 10 ? &b_textbar.img[10] : NULL;
     WORD rx, ry, rw, sx, sy;
     LONG xo;
     int front;
@@ -1703,28 +1760,125 @@ static void add_hero(int side)
     }
 }
 
-/* Interface::RedrawArmies (no castle) */
+static void add_effects(void);
+static void add_castle(int index);
+static BOOL before_wall(int row, int cell);
+static void units_release(void);
+static void draw_effect(const Item *it, const BRect *c);
+static void draw_unit_fx(const Item *it, const BRect *c);
+static void apply_wave(const BRect *r);
+
+/* the castle piece of each row (RedrawArmies' wallCellIds) */
+static const UBYTE wall_cell[BATTLE_ROWS] = { 8, 19, 29, 40, 50, 62, 73, 85, 96 };
+
+static BOOL before_wall(int row, int cell)
+{
+    int w = wall_cell[row];
+    if (row < 5)
+        return cell < w;
+    if ((w == 73 && !siege_st.cond[3]) || (w == 96 && !siege_st.cond[4])) /* WALL3, WALL4 destroyed */
+        return FALSE;
+    return cell > w;
+}
+
+static void castle_item(int index, int k, WORD x, WORD y)
+{
+    Item *it;
+    Img *im;
+    if (k < 0 || k >= b_castle.n || !(im = &b_castle.img[k])->w || !(it = add_item(items, &nitems, K_CASTLE, index)))
+        return;
+    item_img(it, im, (WORD)(x + im->ox), (WORD)(y + im->oy), FALSE, -1);
+}
+
+/* RedrawCastle(cell of row), RedrawCastleMainTower (9), the catapult (10) */
+static void add_castle(int index)
+{
+    int cell, k;
+    if (index == 9) {
+        castle_item(9, siege_st.tower[1] == 2 ? 26 : 20, 0, 0); /* BTS_DESTROYED */
+        return;
+    }
+    if (index == 10) {
+        Item *it;
+        if (b_catapult.n && (it = add_item(items, &nitems, K_CASTLE, 10))) {
+            Img *im = &b_catapult.img[cat_frame < b_catapult.n ? cat_frame : 0];
+            item_img(it, im, (WORD)(22 + im->ox), (WORD)(390 + im->oy), FALSE, -1);
+        }
+        return;
+    }
+    cell = wall_cell[index];
+    switch (cell) {
+    case 50: /* the gate */
+        if (siege_st.bridge != 2)
+            castle_item(index, 4, 0, 0);
+        break;
+    case 8: case 29: case 73: case 96: {
+        int w = cell == 8 ? 1 : cell == 29 ? 2 : cell == 73 ? 3 : 4, c = siege_st.cond[w];
+        k = 4 + w;
+        if (bscene.fortified)
+            k += c == 0 ? 31 : c == 1 ? 35 : c == 2 ? 27 : 23;
+        else
+            k += c == 0 ? 8 : c == 1 ? 4 : 0;
+        castle_item(index, k, 0, 0);
+        break;
+    }
+    case 19: case 85: { /* the archer towers, the turrets on them */
+        int t = cell == 19 ? 0 : 2, part = cell == 19 ? 5 : 6;
+        k = 17;
+        if (siege_st.tower[t])
+            k = siege_st.tower[t] == 1 ? 18 : 19;
+        else if (siege_st.cond[part] == 1)
+            k = 19;
+        castle_item(index, k, 443, (WORD)(cell == 19 ? 153 : 405));
+        break;
+    }
+    case 40: case 62:
+        castle_item(index, siege_st.cond[cell == 40 ? 9 : 10] == 1 ? 19 : 17, 399, (WORD)(cell == 40 ? 237 : 321));
+        break;
+    default:
+        break;
+    }
+}
+
+void bgfx_siege(const BgfxSiege *st) { siege_st = *st; }
+void bgfx_catapult_frame(int f) { cat_frame = f < 0 ? 0 : f; }
+void bgfx_bridge_frame(int f) { bridge_frame = f; }
+
+/* Interface::RedrawArmies */
 static void build_items(void)
 {
     int row, col, i;
     nitems = nunder = 0;
-    /* RedrawCover: reachable cells, the cursor */
+    /* RedrawCover: reachable cells, the bridge, the cursor */
     for (i = 0; i < BATTLE_CELLS; i++)
-        if (shade[i] || i == cursor_cell) {
-            Item *it = add_item(under, &nunder, i == cursor_cell ? K_CURSOR : K_SHADE, i);
+        if (shade[i] && i != cursor_cell) {
+            Item *it = add_item(under, &nunder, K_SHADE, i);
             WORD x, y;
             if (!it)
                 break;
             bgfx_cell_pos(i, &x, &y);
-            item_img(it, i == cursor_cell ? &outline_img : &shade_img, x, y, FALSE, -1);
+            item_img(it, &shade_img, x, y, FALSE, -1);
         }
+    if (bscene.siege && b_castle.n > 24 && (bridge_frame >= 0 || siege_st.bridge != 0)) {
+        int k = bridge_frame >= 0 ? bridge_frame : siege_st.bridge == 2 ? 24 : 21;
+        Item *it = add_item(under, &nunder, K_CASTLE, 11);
+        if (it)
+            item_img(it, &b_castle.img[k], b_castle.img[k].ox, b_castle.img[k].oy, FALSE, -1);
+    }
+    if (cursor_cell >= 0) {
+        Item *it = add_item(under, &nunder, K_CURSOR, cursor_cell);
+        WORD x, y;
+        bgfx_cell_pos(cursor_cell, &x, &y);
+        if (it)
+            item_img(it, &outline_img, x, y, FALSE, -1);
+    }
     /* RedrawKilled */
     for (i = 0; i < nunits; i++)
         if (units[i].act == A_DEAD && units[i].head >= 0)
             add_unit(i);
     for (row = 0; row < BATTLE_ROWS; row++) {
-        UBYTE troop[BGFX_MAX_UNITS], down[BGFX_MAX_UNITS];
-        int nt = 0, nd = 0;
+        UBYTE troop[BGFX_MAX_UNITS], down[BGFX_MAX_UNITS], up[BGFX_MAX_UNITS];
+        int nt = 0, nd = 0, nu = 0;
         for (col = 0; col < BATTLE_COLS; col++) {
             int cell = row * BATTLE_COLS + col, o = battle_cobj_of(bscene.cell_obj[cell]);
             /* _redrawHighObjects */
@@ -1751,18 +1905,47 @@ static void build_items(void)
                 }
                 bgfx_cell_pos(cell, &cx, &cy);
                 if (u->mov_y <= cy)
-                    add_unit(i); /* moving sideways or up: before the row's units */
+                    up[nu++] = (UBYTE)i; /* moving sideways or up: before the row's units */
                 else
                     down[nd++] = (UBYTE)i;
             }
         }
-        for (i = 0; i < nt; i++)
-            add_unit(troop[i]);
-        for (i = 0; i < nt; i++)
-            if (units[troop[i]].act == A_NONE)
-                add_count(troop[i]);
-        for (i = 0; i < nd; i++)
-            add_unit(down[i]);
+        if (bscene.siege) {
+            /* RedrawArmies with a castle: the units before the row's wall piece, the piece,
+             * the units after it */
+            int pass;
+            if (row == 5)
+                add_castle(9);
+            else if (row == 7)
+                add_castle(10);
+            for (pass = 0; pass < 2; pass++) {
+                for (i = 0; i < nu; i++)
+                    if (before_wall(row, units[up[i]].head) == !pass)
+                        add_unit(up[i]);
+                for (i = 0; i < nt; i++)
+                    if (before_wall(row, units[troop[i]].head) == !pass)
+                        add_unit(troop[i]);
+                for (i = 0; i < nt; i++)
+                    if (before_wall(row, units[troop[i]].head) == !pass && units[troop[i]].act == A_NONE &&
+                        !units[troop[i]].nocount && units[troop[i]].ufx == UFX_NONE)
+                        add_count(troop[i]);
+                for (i = 0; i < nd; i++)
+                    if (before_wall(row, units[down[i]].head) == !pass)
+                        add_unit(down[i]);
+                if (!pass)
+                    add_castle(row);
+            }
+        } else {
+            for (i = 0; i < nu; i++)
+                add_unit(up[i]);
+            for (i = 0; i < nt; i++)
+                add_unit(troop[i]);
+            for (i = 0; i < nt; i++)
+                if (units[troop[i]].act == A_NONE && !units[troop[i]].nocount && units[troop[i]].ufx == UFX_NONE)
+                    add_count(troop[i]);
+            for (i = 0; i < nd; i++)
+                add_unit(down[i]);
+        }
         if (row == 2) {
             add_hero(0);
             add_hero(1);
@@ -1785,10 +1968,19 @@ static void build_items(void)
         else if (it)
             nitems--;
     }
+    add_effects();
 }
 
 static void draw_item(const Item *it, const BRect *c)
 {
+    if (it->kind == K_FX || it->kind == K_BOLT) {
+        draw_effect(it, c);
+        return;
+    }
+    if ((it->kind == K_UNIT || it->kind == K_DEAD) && units[it->ui].ufx != UFX_NONE) {
+        draw_unit_fx(it, c);
+        return;
+    }
     if (it->kind == K_MISSILE && missile.bolt) {
         /* Mage: five lines in the bolt's colours (RedrawMissileAnimation) */
         static const BYTE dy[5] = { -2, -1, 0, 1, 2 };
@@ -1869,6 +2061,7 @@ static void compose(const BRect *r)
     for (i = 0; i < nitems; i++)
         if (rect_hit(&items[i].r, r))
             draw_item(&items[i], r);
+    apply_wave(r);
     if (overlay.on && rect_hit(&overlay.r, r)) {
         WORD x0 = r->x0 > overlay.r.x0 ? r->x0 : overlay.r.x0, x1 = r->x1 < overlay.r.x1 ? r->x1 : overlay.r.x1;
         WORD y0 = r->y0 > overlay.r.y0 ? r->y0 : overlay.r.y0, y1 = r->y1 < overlay.r.y1 ? r->y1 : overlay.r.y1, y;
@@ -1915,14 +2108,37 @@ static void diff_items(void)
 
 /* ---------------------------------------------------------------- display */
 
+static LONG floor_div(LONG a, LONG b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
+
+/* scroll.c scroll_bits: BPLCON1 for a delay of d hires pixels */
+static UWORD scroll_bits(UWORD d)
+{
+    UWORD sh = (UWORD)(d * 2);
+    UWORD v = (UWORD)(((sh >> 2) & 15) | ((sh & 3) << 8) | (((sh >> 6) & 3) << 10));
+    return (UWORD)(v | ((v & 15) << 4) | ((sh & 3) << 12) | (((sh >> 6) & 3) << 14));
+}
+
 static void build_list(UWORD *list, UBYTE *buf, int field)
 {
     Cop c;
     int p, n;
+    /* Shaking: the picture moves right by shake_x with the early fetch and a delay (as
+     * scroll.c scrolls), down or up by shake_y lines with the display window and the
+     * pointers (even line counts keep the fields apart). */
+    LONG vx = -shake_x, q = 0, up = 0, down = 0;
+    UWORD d = 0;
+    if (shake_x) {
+        q = floor_div(vx - 1, 64) * 64;
+        d = (UWORD)(q + 64 - vx);
+    }
+    if (shake_y > 0)
+        down = shake_y & ~1;
+    else if (shake_y < 0)
+        up = (-shake_y) & ~1;
     cop_init(&c, list, COP_WORDS);
     cop_move(&c, R_FMODE, 0x000F);
     cop_move(&c, R_BPLCON0, DISP_BPLCON0);
-    cop_move(&c, R_BPLCON1, 0);
+    cop_move(&c, R_BPLCON1, scroll_bits(d));
     cop_move(&c, R_BPLCON2, 0x0224);
     cop_move(&c, R_BPLCON3, 0x0C80);
     cop_move(&c, R_COLOR, color0_hi);
@@ -1932,18 +2148,34 @@ static void build_list(UWORD *list, UBYTE *buf, int field)
     cop_move(&c, R_COLOR, color0_lo);
     for (p = 1; p <= 17; p++)
         cop_move(&c, R_COLOR + 2 * p, cycle_lo[p]);
+    if (pal_frames) {
+        /* a palette effect: every colour register (but the reserved pointer colours) from
+         * the vertical blank on */
+        int bank;
+        for (bank = 0; bank < 8; bank++) {
+            const UBYTE *pc = cur_pal + bank * 32 * 3;
+            int i0 = bank ? 0 : 18, i1 = (bank == 3 || bank == 7) ? 24 : 32;
+            cop_move(&c, R_BPLCON3, (UWORD)(0x0C80 | (bank << 13)));
+            for (p = i0; p < i1; p++)
+                cop_move(&c, R_COLOR + 2 * p, (UWORD)(((pc[p * 3] & 0xF0) << 4) | (pc[p * 3 + 1] & 0xF0) | (pc[p * 3 + 2] >> 4)));
+            cop_move(&c, R_BPLCON3, (UWORD)(0x0E80 | (bank << 13)));
+            for (p = i0; p < i1; p++)
+                cop_move(&c, R_COLOR + 2 * p,
+                         (UWORD)(((pc[p * 3] & 0x0F) << 8) | ((pc[p * 3 + 1] & 0x0F) << 4) | (pc[p * 3 + 2] & 0x0F)));
+        }
+    }
     cop_move(&c, R_BPLCON3, 0x0C80);
     cop_move(&c, R_BPLCON4, 0x00FF);
-    cop_move(&c, R_DIWSTRT, DISP_DIWSTRT);
-    cop_move(&c, R_DIWSTOP, DISP_DIWSTOP);
+    cop_move(&c, R_DIWSTRT, (UWORD)(DISP_DIWSTRT + ((down / 2) << 8)));
+    cop_move(&c, R_DIWSTOP, (UWORD)(DISP_DIWSTOP - ((up / 2) << 8)));
     cop_move(&c, R_DIWHIGH, DISP_DIWHIGH);
-    cop_move(&c, R_DDFSTRT, DISP_DDFSTRT);
-    cop_move(&c, R_DDFSTOP, DISP_DDFSTOP);
+    cop_move(&c, R_DDFSTRT, shake_x ? 0x0028 : DISP_DDFSTRT);
+    cop_move(&c, R_DDFSTOP, shake_x ? 0x00C8 : DISP_DDFSTOP);
     /* The fetch is 704 pixels (88 bytes) per line; interlace skips the other field's line. */
     cop_move(&c, R_BPL1MOD, (UWORD)(2 * LINE - PROW));
     cop_move(&c, R_BPL2MOD, (UWORD)(2 * LINE - PROW));
     for (p = 0; p < 8; p++)
-        cop_ptr(&c, R_BPLPT + 4 * p, buf + field * LINE + p * PROW);
+        cop_ptr(&c, R_BPLPT + 4 * p, buf + (field + up) * LINE + p * PROW + q / 8);
     for (n = 0; n < 8; n++)
         cop_ptr(&c, R_SPRPT + 4 * n, n == UI_POINTER_SPRITE && use_pointer ? pointer_sprite(field) : null_sprite);
     cop_end(&c);
@@ -1958,7 +2190,7 @@ static void cycle_colours(ULONG step)
         UWORD start = sets[s][0], len = sets[s][1], last = (UWORD)(len - 1), id;
         for (id = 0; id < len; id++) {
             UWORD src = sets[s][2] ? (UWORD)((id + step) % len) : (UWORD)(last - ((step + last - id) % len));
-            const UBYTE *c = palette + (start + src) * 3;
+            const UBYTE *c = cur_pal + (start + src) * 3;
             cycle_hi[start + id] = (UWORD)(((c[0] & 0xF0) << 4) | (c[1] & 0xF0) | (c[2] >> 4));
             cycle_lo[start + id] = (UWORD)(((c[0] & 0x0F) << 8) | ((c[1] & 0x0F) << 4) | (c[2] & 0x0F));
         }
@@ -2049,6 +2281,10 @@ static void free_scene(void)
     bank_free(&b_bg);
     bank_free(&b_frng);
     bank_free(&b_covr);
+    bank_free(&b_castle);
+    bank_free(&b_castbg);
+    bank_free(&b_moat);
+    bank_free(&b_catapult);
     for (i = 0; i < 32; i++)
         bank_free(&b_cobj[i]);
     for (i = 0; i < 2; i++) {
@@ -2057,6 +2293,8 @@ static void free_scene(void)
     }
     for (i = 0; i < 8; i++)
         bank_free(&b_missile[i]);
+    units_release();
+    bgfx_fx_free(-1);
     nunits = 0;
 }
 
@@ -2092,6 +2330,16 @@ BOOL bgfx_set_scene(const BgfxScene *s, const BgfxUnitDesc *ud, int n)
         n = BGFX_MAX_UNITS;
     if (!bank_load(&b_bg, battle_bg_icn(s->terrain)) || !bank_load(&b_frng, battle_frng_icn(s->terrain)))
         ok = FALSE;
+    memset(&siege_st, 0, sizeof siege_st);
+    cat_frame = 0;
+    bridge_frame = -1;
+    if (s->siege && s->castle_race < 6) {
+        if (!bank_load(&b_castle, battle_castle_icn(s->castle_race)) || !bank_load(&b_castbg, battle_castle_bg_icn(s->castle_race)))
+            ok = FALSE;
+        if (s->moat)
+            bank_load(&b_moat, "MOATWHOL");
+        bank_load(&b_catapult, "CATAPULT");
+    }
     if (s->covr >= 1 && s->covr <= BATTLE_COVRS) {
         strcpy(name, "COVR00");
         name[6] = (char)('0' + s->covr / 10);
@@ -2273,6 +2521,8 @@ void bgfx_frame(UWORD budget_ms)
     cycle_colours(cycle_step);
     build_list(lists[back][0], chip[back], 0);
     build_list(lists[back][1], chip[back], 1);
+    if (pal_frames && cur_pal == palette)
+        pal_frames--; /* the normal palette is back in the registers after two frames */
     display_show(lists[back][0], lists[back][1]);
     shown_at = display_frames();
     showing = TRUE;
@@ -2418,3 +2668,1043 @@ void bgfx_verify(const char *label)
 
 /* Debugging: the chip buffer on screen (8 x 88 bytes per line). */
 const UBYTE *bgfx_screen(void) { return chip[back ^ 1]; }
+
+/* ---------------------------------------------------------------- spell effects */
+
+static Bank b_fx[BGFX_FX_SLOTS];
+static char fx_name[BGFX_FX_SLOTS][12];
+static struct {
+    BYTE slot;
+    WORD frame, x, y;
+    UBYTE flip, clip_on;
+    BRect clip;
+} fxs[BGFX_FX_SPRITES];
+
+/* the rainbow (DrawRainbow) */
+static Img rain_img;
+static UBYTE *rain_mem;
+static ULONG rain_len;
+static BOOL rain_vertical, rain_right;
+static WORD rain_x, rain_y, rain_length;
+
+/* lightning */
+#define MAX_BOLT 256
+typedef struct {
+    WORD x0, y0, x1, y1;
+    UBYTE t0, t1; /* thickness at either end */
+} BoltLine;
+static BoltLine bolt[MAX_BOLT];
+static int nbolt;
+static BRect bolt_box, bolt_clip;
+static UBYTE bolt_on, light_colour, bolt_gen;
+
+/* the death wave */
+#define WAVE_LEN 38
+static BYTE wave_curve[WAVE_LEN];
+static WORD wave_x, wave_strength;
+
+static BYTE sin_q[256]; /* sin * 127, by 1/256 turns */
+static UBYTE tint_map[2][128];
+static UBYTE tint_ready[2];
+
+static const UBYTE bayer[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
+
+static void sin_init(void)
+{
+    int t;
+    if (sin_q[64])
+        return;
+    /* Bhaskara's approximation, half turn by half turn */
+    for (t = 0; t < 128; t++) {
+        LONG a = (LONG)t * (128 - t);
+        sin_q[t] = (BYTE)(127L * 16 * a / (5L * 16384 - 4 * a));
+        sin_q[t + 128] = (BYTE)-sin_q[t];
+    }
+}
+
+static Img *fx_img_of(int slot, int frame)
+{
+    if (slot == BGFX_FX_RAINBOW)
+        return rain_mem && frame == 0 ? &rain_img : NULL;
+    if (slot < 0 || slot >= BGFX_FX_SLOTS || frame < 0 || frame >= b_fx[slot].n || !b_fx[slot].img[frame].w)
+        return NULL;
+    return &b_fx[slot].img[frame];
+}
+
+BOOL bgfx_fx_load(int slot, const char *icn)
+{
+    if (slot < 0 || slot >= BGFX_FX_SLOTS)
+        return FALSE;
+    if (b_fx[slot].file && !strcmp(fx_name[slot], icn))
+        return TRUE;
+    bank_free(&b_fx[slot]);
+    fx_name[slot][0] = 0;
+    if (!bank_load(&b_fx[slot], icn))
+        return FALSE;
+    strncpy(fx_name[slot], icn, sizeof fx_name[slot] - 1);
+    return TRUE;
+}
+
+void bgfx_fx_free(int slot)
+{
+    int i;
+    for (i = 0; i < BGFX_FX_SLOTS; i++)
+        if (slot < 0 || slot == i) {
+            bank_free(&b_fx[i]);
+            fx_name[i][0] = 0;
+        }
+    if (slot < 0 && rain_mem) {
+        FreeVec(rain_mem);
+        rain_mem = NULL;
+    }
+}
+
+int bgfx_fx_count(int slot) { return slot >= 0 && slot < BGFX_FX_SLOTS ? b_fx[slot].n : 0; }
+
+BOOL bgfx_fx_info(int slot, int frame, WORD *ox, WORD *oy, UWORD *w, UWORD *h)
+{
+    Img *im = fx_img_of(slot, frame);
+    if (!im)
+        return FALSE;
+    if (ox) *ox = im->ox;
+    if (oy) *oy = im->oy;
+    if (w) *w = im->w;
+    if (h) *h = im->h;
+    return TRUE;
+}
+
+void bgfx_fx_sprite(int k, int slot, int frame, WORD x, WORD y, BOOL flip)
+{
+    if (k < 0 || k >= BGFX_FX_SPRITES)
+        return;
+    fxs[k].slot = (BYTE)slot;
+    fxs[k].frame = (WORD)(fx_img_of(slot, frame) ? frame : -1);
+    fxs[k].x = x;
+    fxs[k].y = y;
+    fxs[k].flip = (UBYTE)(flip ? 1 : 0);
+    fxs[k].clip_on = 0;
+}
+
+void bgfx_fx_clip(int k, WORD x0, WORD y0, WORD x1, WORD y1)
+{
+    if (k < 0 || k >= BGFX_FX_SPRITES)
+        return;
+    fxs[k].clip_on = 1;
+    fxs[k].clip.x0 = x0, fxs[k].clip.y0 = y0, fxs[k].clip.x1 = x1, fxs[k].clip.y1 = y1;
+}
+
+static void ufx_release(BUnit *u)
+{
+    if (u->ufx_mem)
+        FreeVec(u->ufx_mem);
+    u->ufx_mem = NULL;
+    u->ufx = UFX_NONE;
+    u->ufx_base = NULL;
+}
+
+void bgfx_fx_clear(void)
+{
+    int i;
+    for (i = 0; i < BGFX_FX_SPRITES; i++)
+        fxs[i].frame = -1;
+    for (i = 0; i < BGFX_MAX_UNITS; i++) {
+        ufx_release(&units[i]);
+        units[i].nocount = 0;
+    }
+    bolt_on = 0;
+    wave_strength = 0;
+    if (cur_pal != palette) {
+        cur_pal = palette;
+        pal_frames = 2;
+    }
+    shake_x = shake_y = 0;
+}
+
+static void units_release(void)
+{
+    int i;
+    bgfx_fx_clear();
+    for (i = 0; i < BGFX_MAX_UNITS; i++)
+        bgfx_unit_stone(i, FALSE);
+}
+
+/* ---- geometry ---- */
+
+void bgfx_unit_rect(int ui, WORD *x, WORD *y, WORD *w, WORD *h)
+{
+    WORD rx = 0, ry = 0, rw = 0;
+    if (ui >= 0 && ui < nunits && units[ui].head >= 0)
+        unit_rect(&units[ui], &rx, &ry, &rw);
+    if (x) *x = rx;
+    if (y) *y = ry;
+    if (w) *w = rw;
+    if (h) *h = BATTLE_CELL_H;
+}
+
+void bgfx_unit_centre(int ui, WORD *x, WORD *y)
+{
+    *x = *y = 0;
+    if (ui >= 0 && ui < nunits && units[ui].head >= 0)
+        unit_center(&units[ui], x, y);
+}
+
+BOOL bgfx_unit_reflected(int ui) { return ui >= 0 && ui < nunits && units[ui].reflect; }
+BOOL bgfx_unit_wide(int ui) { return ui >= 0 && ui < nunits && units[ui].wide; }
+
+/* GetAbsoluteICNHeight */
+static WORD abs_icn_height(int slot)
+{
+    WORD h = 0;
+    int i;
+    for (i = 0; slot >= 0 && slot < BGFX_FX_SLOTS && i < b_fx[slot].n; i++)
+        if (-b_fx[slot].img[i].oy > h)
+            h = (WORD)-b_fx[slot].img[i].oy;
+    return h;
+}
+
+void bgfx_spell_pos(int ui, int kind, int slot, int frame, WORD *ox, WORD *oy)
+{
+    BUnit *u;
+    Img *im = fx_img_of(slot, frame), *first;
+    WORD px, py, pw, ph = BATTLE_CELL_H, sx, sy, sw, fy = 0;
+    LONG x, y;
+    *ox = *oy = 0;
+    if (ui < 0 || ui >= nunits || !im || units[ui].head < 0)
+        return;
+    u = &units[ui];
+    unit_rect(u, &px, &py, &pw);
+    sx = im->ox, sy = im->oy, sw = (WORD)im->w;
+    /* the first frame of the unit's animation, so the centre does not move with it */
+    if (u->mon && u->mon->len[u->seq]) {
+        UWORD idx = u->mon->frames[u->mon->first[u->seq]];
+        first = idx < u->mon->bank.n ? &u->mon->bank.img[idx] : NULL;
+        if (first)
+            fy = first->oy;
+    }
+    x = px + sx;
+    y = py + ph + BATTLE_CELL_Y_OFFSET + sy;
+    switch (kind) {
+    case BGFX_SPOS_SHIELD:
+        x += u->reflect ? -pw / (u->wide ? 2 : 1) : pw;
+        y += fy / 2;
+        break;
+    case BGFX_SPOS_BLIND: {
+        LONG rear = (u->wide && u->reflect) ? pw * 3 / 4 : BATTLE_CELL_W / 2;
+        WORD ex = u->mon ? u->mon->eye_x : 0, ey = u->mon ? u->mon->eye_y : 0;
+        x += rear + (u->reflect ? -ex : ex);
+        y += ey;
+        break;
+    }
+    case BGFX_SPOS_SKIN:
+        x += pw / 2;
+        break;
+    case BGFX_SPOS_REDDEATH:
+        x += pw / 2 + (u->reflect ? (1 - sw - 2 * sx - pw / 8) : pw / 8);
+        y -= ph - 4;
+        break;
+    case BGFX_SPOS_MAGIC08:
+        x += pw / 2 + (u->reflect ? 12 : 0);
+        y += fy / 2 - 1;
+        break;
+    default:
+        x += pw / 2;
+        y += fy / 2;
+        break;
+    }
+    if (y < 0)
+        y = abs_icn_height(slot) + sy;
+    *ox = (WORD)x;
+    *oy = (WORD)y;
+}
+
+BOOL bgfx_cast_pos(int side, WORD *x, WORD *y)
+{
+    /* OpponentSprite::GetCastPosition, from the area of the standing picture */
+    static const BYTE off[6][2][2] = { { { 13, -7 }, { 0, 3 } }, { { 16, -15 }, { 0, 3 } }, { { 11, -8 }, { 0, 3 } },
+                                       { { 9, -11 }, { 2, 5 } }, { { 1, -9 }, { 5, 8 } },  { { 13, -7 }, { 5, 6 } } };
+    Hero *h;
+    Img *im;
+    WORD ax, ay, cx, cy;
+    int race;
+    if (side < 0 || side > 1 || !(h = &heroes[side])->on || !h->bank || h->bank->n < 2)
+        return FALSE;
+    im = &h->bank->img[1];
+    cx = h->captain ? (side ? 6 : -6) : 0;
+    cy = h->captain ? -13 : 0;
+    if (side) {
+        ax = (WORD)(cx + BGFX_W - 29 - (im->ox + im->w));
+        ay = (WORD)(cy + 148 + im->oy);
+    } else {
+        ax = (WORD)(cx + 30 + im->ox);
+        ay = (WORD)(cy + 183 + im->oy);
+    }
+    race = bscene.hero[side].race >= 0 && bscene.hero[side].race < 6 ? bscene.hero[side].race : 0;
+    *x = (WORD)(ax + (side ? off[race][h->captain ? 1 : 0][0] : im->w - off[race][h->captain ? 1 : 0][0]));
+    *y = (WORD)(ay + im->h / 2 + off[race][h->captain ? 1 : 0][1]);
+    return TRUE;
+}
+
+BOOL bgfx_hero_busy(int side)
+{
+    return side >= 0 && side < 2 && heroes[side].on && heroes[side].fi + 1 < heroes[side].len;
+}
+
+ULONG bgfx_time(void) { return now_ms(); }
+
+int bgfx_random(int lo, int hi) { return hi > lo ? lo + (int)rnd((ULONG)(hi - lo + 1)) : lo; }
+
+/* ---- the draw list ---- */
+
+static BOOL rect_and(BRect *a, const BRect *b)
+{
+    if (b->x0 > a->x0) a->x0 = b->x0;
+    if (b->y0 > a->y0) a->y0 = b->y0;
+    if (b->x1 < a->x1) a->x1 = b->x1;
+    if (b->y1 < a->y1) a->y1 = b->y1;
+    return a->x0 < a->x1 && a->y0 < a->y1;
+}
+
+static void add_effects(void)
+{
+    int k;
+    for (k = 0; k < BGFX_FX_SPRITES; k++) {
+        Img *im;
+        Item *it;
+        if (fxs[k].frame < 0 || !(im = fx_img_of(fxs[k].slot, fxs[k].frame)) || !(it = add_item(items, &nitems, K_FX, k)))
+            continue;
+        item_img(it, im, fxs[k].x, fxs[k].y, fxs[k].flip, -1);
+        if (fxs[k].clip_on) {
+            it->clip_on = 1;
+            it->clip = fxs[k].clip;
+            if (!rect_and(&it->r, &it->clip)) {
+                nitems--;
+                continue;
+            }
+            it->sig ^= ((ULONG)it->clip.x0 << 21) ^ ((ULONG)it->clip.x1 << 11) ^ ((ULONG)it->clip.y0 << 5) ^ (ULONG)it->clip.y1;
+        }
+        it->sig ^= (ULONG)fxs[k].slot << 26;
+    }
+    if (bolt_on && nbolt) {
+        Item *it = add_item(items, &nitems, K_BOLT, 0);
+        if (it) {
+            it->r = bolt_box;
+            it->clip_on = 1;
+            it->clip = bolt_clip;
+            if (!rect_and(&it->r, &bolt_clip))
+                nitems--;
+            else
+                it->sig = ((ULONG)bolt_gen << 24) ^ ((ULONG)bolt_clip.x0 << 14) ^ ((ULONG)bolt_clip.x1 << 4) ^
+                          ((ULONG)bolt_clip.y0 << 9) ^ (ULONG)bolt_clip.y1 ^ 0xB017u;
+        }
+    }
+}
+
+static void draw_bolt(const BRect *c)
+{
+    int i, t;
+    for (i = 0; i < nbolt; i++) {
+        const BoltLine *l = &bolt[i];
+        BOOL horiz = (l->x0 > l->x1 ? l->x0 - l->x1 : l->x1 - l->x0) >= (l->y0 > l->y1 ? l->y0 - l->y1 : l->y1 - l->y0);
+        draw_line(comp, l->x0, l->y0, l->x1, l->y1, light_colour, c);
+        for (t = 1; t < l->t1; t++) {
+            WORD o = (WORD)((t & 1) ? (t + 1) / 2 : -(t + 1) / 2);
+            if (horiz)
+                draw_line(comp, l->x0, (WORD)(l->y0 + o), l->x1, (WORD)(l->y1 + o), light_colour, c);
+            else
+                draw_line(comp, (WORD)(l->x0 + o), l->y0, (WORD)(l->x1 + o), l->y1, light_colour, c);
+        }
+        for (t = l->t1; t < l->t0; t++) {
+            WORD o = (WORD)((t & 1) ? (t + 1) / 2 : -(t + 1) / 2);
+            if (horiz)
+                draw_line(comp, l->x0, (WORD)(l->y0 + o), l->x1, l->y1, light_colour, c);
+            else
+                draw_line(comp, (WORD)(l->x0 + o), l->y0, l->x1, l->y1, light_colour, c);
+        }
+    }
+}
+
+static void draw_effect(const Item *it, const BRect *c)
+{
+    BRect cc = *c;
+    if (it->clip_on && !rect_and(&cc, &it->clip))
+        return;
+    if (it->kind == K_BOLT)
+        draw_bolt(&cc);
+    else
+        draw_img(comp, (Img *)it->im, it->x, it->y, it->flip, -1, &cc);
+}
+
+/* ---- unit effects ---- */
+
+/* The unit's current frame becomes the effect's picture; extra bytes for the copies. */
+static BOOL ufx_start(int ui, int kind, ULONG extra)
+{
+    BUnit *u;
+    Img *im;
+    if (ui < 0 || ui >= nunits)
+        return FALSE;
+    u = &units[ui];
+    if (u->ufx == kind && u->ufx_base)
+        return TRUE;
+    ufx_release(u);
+    if (u->head < 0 || !(im = unit_img(u)) || !im->w || !im->img)
+        return FALSE;
+    if (extra && !(u->ufx_mem = AllocVec(extra + 8, MEMF_ANY | MEMF_CLEAR)))
+        return FALSE;
+    u->ufx = (UBYTE)kind;
+    u->ufx_base = im;
+    u->ufx_flip = u->reflect;
+    u->ufx_level = 0xFF;
+    u->ufx_amp = u->ufx_phase = u->ufx_cut = 0;
+    return TRUE;
+}
+
+/* mask & the 4 x 4 ordered dither of level 0..16 */
+static void dither_mask(const UBYTE *mask, UBYTE *out, UWORD srow, UWORD h, int level)
+{
+    UWORD r, b;
+    for (r = 0; r < h; r++) {
+        UBYTE pat = 0;
+        int x;
+        for (x = 0; x < 8; x++)
+            if (bayer[r & 3][x & 3] < level)
+                pat |= (UBYTE)(0x80 >> x);
+        for (b = 0; b < srow; b++)
+            out[(ULONG)r * srow + b] = (UBYTE)(mask[(ULONG)r * srow + b] & pat);
+    }
+}
+
+static void make_tint_map(int tint)
+{
+    int i;
+    if (tint_ready[tint])
+        return;
+    for (i = 0; i < 128; i++) {
+        const UBYTE *c = palette + i * 3;
+        LONG l = (c[0] * 77L + c[1] * 151L + c[2] * 28L) >> 8, r, g, b;
+        if (tint == BGFX_TINT_RED) {
+            /* PAL::RED: by brightness, onto the reds */
+            r = 72 + l * 3 / 4;
+            g = l > 100 ? (l - 100) * 4 / 5 : 0;
+            b = g * 4 / 5;
+        } else
+            r = g = b = l * 9 / 8; /* PAL::GRAY */
+        if (r > 255) r = 255;
+        if (g > 255) g = 255;
+        if (b > 255) b = 255;
+        tint_map[tint][i] = (i == 0) ? 0 : nearest((UBYTE)r, (UBYTE)g, (UBYTE)b);
+    }
+    tint_ready[tint] = 1;
+}
+
+/* A copy of im (orientation flip) with every colour through map, into out (data at *mem:
+ * image and mask; no shadow). */
+static BOOL recolour(Img *im, BOOL flip, const UBYTE *map, UBYTE **mem, Img *out)
+{
+    const UBYTE *img, *mask, *shadow;
+    ULONG ps = (ULONG)im->srow * im->h;
+    UWORD r, bx, p;
+    if (!im->img || !(*mem = AllocVec(ps * 9 + 8, MEMF_ANY)))
+        return FALSE;
+    img_view(im, flip, &img, &mask, &shadow);
+    for (r = 0; r < im->h; r++)
+        for (bx = 0; bx < im->srow; bx++) {
+            const UBYTE *sp = img + ((ULONG)r * 8) * im->srow + bx;
+            UBYTE *d = *mem + ((ULONG)r * 8) * im->srow + bx, out8[8], bit;
+            for (p = 0; p < 8; p++)
+                out8[p] = 0;
+            for (bit = 0; bit < 8; bit++) {
+                UBYTE m = (UBYTE)(0x80 >> bit), c = 0, t;
+                for (p = 0; p < 8; p++)
+                    if (sp[p * im->srow] & m)
+                        c |= (UBYTE)(1 << p);
+                t = c < 128 ? map[c] : c;
+                for (p = 0; p < 8; p++)
+                    if (t & (1 << p))
+                        out8[p] |= m;
+            }
+            for (p = 0; p < 8; p++)
+                d[p * im->srow] = out8[p];
+        }
+    CopyMem((APTR)mask, *mem + ps * 8, ps);
+    *out = *im;
+    out->img = *mem;
+    out->mask = *mem + ps * 8;
+    out->shadow = NULL;
+    out->alt = NULL;
+    out->native_flip = (UBYTE)(flip ? 1 : 0);
+    return TRUE;
+}
+
+void bgfx_unit_tint(int ui, int tint, int level)
+{
+    BUnit *u;
+    const UBYTE *img, *mask, *shadow;
+    if (ui < 0 || ui >= nunits || tint < 0 || tint > 1)
+        return;
+    u = &units[ui];
+    if (u->ufx != UFX_TINT) {
+        if (!ufx_start(ui, UFX_TINT, 0))
+            return;
+        make_tint_map(tint);
+        if (!recolour(u->ufx_base, u->ufx_flip, tint_map[tint], &u->ufx_mem, &u->ufx_img)) {
+            ufx_release(u);
+            return;
+        }
+    }
+    if (level < 0) level = 0;
+    if (level > 16) level = 16;
+    if (level != u->ufx_level) {
+        img_view(u->ufx_base, u->ufx_flip, &img, &mask, &shadow);
+        dither_mask(mask, u->ufx_img.mask, u->ufx_base->srow, u->ufx_base->h, level);
+        u->ufx_level = (UBYTE)level;
+    }
+}
+
+/* Petrified units are drawn grey (RedrawTroopSprite: SP_STONE): a grey copy of the frame
+ * shown, made again when the frame changes. */
+static Img *stone_view(BUnit *u, Img *im)
+{
+    if (u->stone_src != im || u->stone_flip != u->reflect) {
+        if (u->stone_mem)
+            FreeVec(u->stone_mem);
+        u->stone_mem = NULL;
+        u->stone_src = NULL;
+        make_tint_map(BGFX_TINT_GRAY);
+        if (!recolour(im, u->reflect, tint_map[BGFX_TINT_GRAY], &u->stone_mem, &u->stone_img))
+            return im;
+        u->stone_src = im;
+        u->stone_flip = u->reflect;
+        u->stone_img.shadow = NULL;
+    }
+    return &u->stone_img;
+}
+
+void bgfx_unit_stone(int ui, BOOL on)
+{
+    BUnit *u;
+    if (ui < 0 || ui >= BGFX_MAX_UNITS)
+        return;
+    u = &units[ui];
+    u->stone = (UBYTE)(on ? 1 : 0);
+    if (!on && u->stone_mem) {
+        FreeVec(u->stone_mem);
+        u->stone_mem = NULL;
+        u->stone_src = NULL;
+    }
+}
+
+void bgfx_unit_fade(int ui, int level)
+{
+    BUnit *u;
+    const UBYTE *img, *mask, *shadow;
+    if (ui < 0 || ui >= nunits)
+        return;
+    u = &units[ui];
+    if (u->ufx != UFX_FADE) {
+        Img *im = unit_img(u);
+        if (!im || !im->img || !ufx_start(ui, UFX_FADE, (ULONG)im->srow * im->h))
+            return;
+        img_view(u->ufx_base, u->ufx_flip, &img, &mask, &shadow);
+        u->ufx_img = *u->ufx_base;
+        u->ufx_img.img = (UBYTE *)img;
+        u->ufx_img.mask = u->ufx_mem;
+        u->ufx_img.shadow = NULL;
+        u->ufx_img.alt = NULL;
+        u->ufx_img.native_flip = u->ufx_flip;
+    }
+    if (level < 0) level = 0;
+    if (level > 16) level = 16;
+    if (level != u->ufx_level) {
+        img_view(u->ufx_base, u->ufx_flip, &img, &mask, &shadow);
+        dither_mask(mask, u->ufx_mem, u->ufx_base->srow, u->ufx_base->h, level);
+        u->ufx_img.shadow = level >= 16 ? (UBYTE *)shadow : NULL;
+        u->ufx_level = (UBYTE)level;
+    }
+}
+
+void bgfx_unit_ripple(int ui, int amp, int phase, int cut)
+{
+    BUnit *u;
+    if (ui < 0 || ui >= nunits)
+        return;
+    sin_init();
+    u = &units[ui];
+    if (u->ufx != UFX_RIPPLE && !ufx_start(ui, UFX_RIPPLE, 0))
+        return;
+    u->ufx_amp = (WORD)(amp < 0 ? 0 : amp);
+    u->ufx_phase = (WORD)(phase & 255);
+    u->ufx_cut = (WORD)cut;
+    u->ufx_level = 0;
+}
+
+void bgfx_unit_fx_off(int ui)
+{
+    if (ui >= 0 && ui < BGFX_MAX_UNITS)
+        ufx_release(&units[ui]);
+}
+
+void bgfx_unit_hide_count(int ui, BOOL hide)
+{
+    if (ui >= 0 && ui < BGFX_MAX_UNITS)
+        units[ui].nocount = (UBYTE)(hide ? 1 : 0);
+}
+
+void bgfx_unit_magic(int ui, int kind)
+{
+    static const UBYTE bar[4] = { 0, 12, 14, 13 };
+    if (ui >= 0 && ui < BGFX_MAX_UNITS && kind >= 0 && kind < 4)
+        units[ui].bar = bar[kind];
+}
+
+void bgfx_unit_anim_back(int ui, int s)
+{
+    BUnit *u;
+    if (ui < 0 || ui >= nunits || units[ui].head < 0 || s < 0 || s >= BSEQ_COUNT)
+        return;
+    u = &units[ui];
+    u->act = A_SEQ;
+    if (!play(u, s, D_FRAME, now_ms(), END_STATIC))
+        stand(u, now_ms());
+    else
+        u->rev = 1;
+}
+
+static void draw_unit_fx(const Item *it, const BRect *c)
+{
+    BUnit *u = &units[it->ui];
+    Img *im = u->ufx_base;
+    const UBYTE *img, *mask, *shadow;
+    if (!im)
+        return;
+    img_view(im, u->ufx_flip, &img, &mask, &shadow);
+    switch (u->ufx) {
+    case UFX_TINT:
+        put_img(comp, img, mask, shadow, im->w, im->h, im->srow, it->x, it->y, -1, c);
+        if (u->ufx_level)
+            put_img(comp, u->ufx_img.img, u->ufx_img.mask, NULL, im->w, im->h, im->srow, it->x, it->y, -1, c);
+        break;
+    case UFX_FADE:
+        if (u->ufx_level)
+            put_img(comp, u->ufx_img.img, u->ufx_img.mask, u->ufx_img.shadow, im->w, im->h, im->srow, it->x, it->y, -1, c);
+        break;
+    case UFX_RIPPLE: {
+        WORD r;
+        for (r = (WORD)(u->ufx_cut > 0 ? (LONG)im->h * u->ufx_cut / 256 : 0); r < (WORD)im->h; r++) {
+            BRect rc = *c;
+            WORD yy = (WORD)(it->y + r), off;
+            int a = (int)((((LONG)r * 256 / 60) + u->ufx_phase) & 255);
+            if (yy < rc.y0 || yy >= rc.y1)
+                continue;
+            rc.y0 = yy;
+            rc.y1 = (WORD)(yy + 1);
+            off = (WORD)((u->ufx_amp * (sin_q[a] + 127) + 63) / 127 - u->ufx_amp);
+            put_img(comp, img, mask, shadow, im->w, im->h, im->srow, (WORD)(it->x + off), it->y, -1, &rc);
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+/* ---- lightning (GenerateLightning) ---- */
+
+static LONG isqrt(ULONG v)
+{
+    ULONG r = 0, b = 1UL << 30;
+    while (b > v)
+        b >>= 2;
+    while (b) {
+        if (v >= r + b) {
+            v -= r + b;
+            r = (r >> 1) + b;
+        } else
+            r >>= 1;
+        b >>= 2;
+    }
+    return (LONG)r;
+}
+
+static LONG div_round(LONG a, LONG b) { return a >= 0 ? (a + b / 2) / b : -((-a + b / 2) / b); }
+
+void bgfx_bolt(WORD sx, WORD sy, WORD ex, WORD ey)
+{
+    static BoltLine tmp[MAX_BOLT];
+    LONG dx = ex - sx, dy = ey - sy, dist = isqrt((ULONG)(dx * dx + dy * dy)), d = dist;
+    int iter, step, i, n;
+    nbolt = 0;
+    bolt_on = 0;
+    if (!dist)
+        return;
+    iter = (int)((dist + 50) / 100);
+    if (iter < 3) iter = 3;
+    if (iter > 5) iter = 5;
+    /* along the x axis first, rotated into place at the end */
+    bolt[0].x0 = 0, bolt[0].y0 = 0, bolt[0].t0 = 5;
+    bolt[0].x1 = (WORD)dist, bolt[0].y1 = 0, bolt[0].t1 = 3;
+    nbolt = 1;
+    for (step = 0; step < iter; step++) {
+        n = 0;
+        for (i = 0; i < nbolt && n + 3 <= MAX_BOLT; i++) {
+            const BoltLine *l = &bolt[i];
+            WORD mx = (WORD)((l->x0 + l->x1) / 2), my = (WORD)((l->y0 + l->y1) / 2);
+            BOOL pos = rnd(2) == 0;
+            LONG oy = (LONG)(rnd(10) + 1) * d / 100;
+            UBYTE mt = (UBYTE)((l->t0 + l->t1) / 2);
+            if (oy < 1)
+                oy = 1;
+            my = (WORD)(my + (pos ? oy : -oy));
+            tmp[n].x0 = l->x0, tmp[n].y0 = l->y0, tmp[n].t0 = l->t0, tmp[n].x1 = mx, tmp[n].y1 = my, tmp[n].t1 = mt;
+            n++;
+            tmp[n].x0 = mx, tmp[n].y0 = my, tmp[n].t0 = mt, tmp[n].x1 = l->x1, tmp[n].y1 = l->y1, tmp[n].t1 = l->t1;
+            n++;
+            if (rnd(4) == 0) { /* a branch, 25 % */
+                LONG bo = (LONG)(rnd(10) + 1) * d / 100;
+                tmp[n].x0 = mx, tmp[n].y0 = my, tmp[n].t0 = mt;
+                tmp[n].x1 = (WORD)((mx - l->x0) * 7 / 10 + mx);
+                tmp[n].y1 = (WORD)((my - l->y0) * 7 / 10 + my + (pos ? bo : -bo));
+                tmp[n].t1 = 1;
+                n++;
+            }
+        }
+        CopyMem(tmp, bolt, (ULONG)n * sizeof *bolt);
+        nbolt = n;
+        d /= 2;
+    }
+    bolt_box.x0 = bolt_box.y0 = 32767;
+    bolt_box.x1 = bolt_box.y1 = -32767;
+    for (i = 0; i < nbolt; i++) {
+        BoltLine *l = &bolt[i];
+        LONG x0 = l->x0, y0 = l->y0, x1 = l->x1, y1 = l->y1;
+        l->x0 = (WORD)(sx + div_round(x0 * dx - y0 * dy, dist));
+        l->y0 = (WORD)(sy + div_round(x0 * dy + y0 * dx, dist));
+        l->x1 = (WORD)(sx + div_round(x1 * dx - y1 * dy, dist));
+        l->y1 = (WORD)(sy + div_round(x1 * dy + y1 * dx, dist));
+        if (l->x0 - 4 < bolt_box.x0) bolt_box.x0 = (WORD)(l->x0 - 4);
+        if (l->x1 - 4 < bolt_box.x0) bolt_box.x0 = (WORD)(l->x1 - 4);
+        if (l->y0 - 4 < bolt_box.y0) bolt_box.y0 = (WORD)(l->y0 - 4);
+        if (l->y1 - 4 < bolt_box.y0) bolt_box.y0 = (WORD)(l->y1 - 4);
+        if (l->x0 + 5 > bolt_box.x1) bolt_box.x1 = (WORD)(l->x0 + 5);
+        if (l->x1 + 5 > bolt_box.x1) bolt_box.x1 = (WORD)(l->x1 + 5);
+        if (l->y0 + 5 > bolt_box.y1) bolt_box.y1 = (WORD)(l->y0 + 5);
+        if (l->y1 + 5 > bolt_box.y1) bolt_box.y1 = (WORD)(l->y1 + 5);
+    }
+    if (bolt_box.y1 > BGFX_FIELD_H)
+        bolt_box.y1 = BGFX_FIELD_H;
+    light_colour = nearest(0xFF, 0xFF, 0x00);
+    bolt_gen++;
+    bolt_clip.x0 = bolt_clip.y0 = 0;
+    bolt_clip.x1 = bolt_clip.y1 = 0;
+    bolt_on = 1;
+}
+
+void bgfx_bolt_roi(WORD x0, WORD y0, WORD x1, WORD y1)
+{
+    bolt_clip.x0 = x0, bolt_clip.y0 = y0, bolt_clip.x1 = x1, bolt_clip.y1 = y1;
+}
+
+void bgfx_bolt_off(void) { bolt_on = 0; }
+
+/* ---- the rainbow (RedrawActionLuck, GetHalfArc, DrawRainbow) ---- */
+
+static ULONG pow_q15(ULONG q, int n)
+{
+    ULONG r = 32768;
+    while (n-- > 0)
+        r = (r * q) >> 15;
+    return r;
+}
+
+/* y = height * ((1 - ratio) * (t / w)^p1 + ratio * (t / w)^p2), as GetHalfArc's k1, k2 */
+static int half_arc(UWORD *arc, int n, int max, LONG width, LONG height, int p1, int p2, ULONG ratio)
+{
+    LONG x0 = width < 0 ? width : 0, aw = width < 0 ? -width : width, x;
+    for (x = 0; x < aw && n < max; x++) {
+        LONG t = x + x0;
+        ULONG q = (ULONG)((t < 0 ? -t : t) * 32768L / aw);
+        ULONG a = ((32768 - ratio) * pow_q15(q, p1)) >> 15, b = p2 ? (ratio * pow_q15(q, p2)) >> 15 : 0;
+        arc[n++] = (UWORD)((height * (LONG)(a + b)) >> 15);
+    }
+    return n;
+}
+
+static void rain_plot(Img *im, WORD x, WORD y, UBYTE colour)
+{
+    UBYTE *row, bit;
+    int p;
+    if (x < 0 || y < 0 || x >= (WORD)im->w || y >= (WORD)im->h)
+        return;
+    row = im->img + (ULONG)y * im->srow * 8;
+    bit = (UBYTE)(0x80 >> (x & 7));
+    for (p = 0; p < 8; p++)
+        if (colour & (1 << p))
+            row[p * im->srow + (x >> 3)] |= bit;
+        else
+            row[p * im->srow + (x >> 3)] &= (UBYTE)~bit;
+    im->mask[(ULONG)y * im->srow + (x >> 3)] |= bit;
+}
+
+int bgfx_rainbow(int ui, BOOL from_right)
+{
+    static UWORD arc[BGFX_W + 64];
+    Bank src;
+    Img *ex;
+    WORD px, py, pw, dpx, dpy, top, desc, asc, len, draw_off, w, h;
+    LONG border;
+    UBYTE col[15], opq[15];
+    int n = 0, i, j, p2 = 10, p4 = 2;
+    ULONG r2 = 5243, r4 = 25231; /* 0.16, 0.77 */
+    BOOL vert;
+    if (ui < 0 || ui >= nunits || units[ui].head < 0)
+        return 0;
+    memset(&src, 0, sizeof src);
+    if (!bank_load(&src, "EXPMRL") || !src.n || !(ex = &src.img[0])->img) {
+        bank_free(&src);
+        return 0;
+    }
+    /* the rainbow's colours: a column from the middle of the good luck picture */
+    for (j = 0; j < 15; j++) {
+        WORD cx = (WORD)(ex->w / 2);
+        UBYTE c = 0;
+        int p;
+        opq[j] = (UBYTE)(j < (int)ex->h && (ex->mask[(ULONG)j * ex->srow + (cx >> 3)] & (0x80 >> (cx & 7))));
+        for (p = 0; p < 8 && j < (int)ex->h; p++)
+            if (ex->img[((ULONG)j * 8 + p) * ex->srow + (cx >> 3)] & (0x80 >> (cx & 7)))
+                c |= (UBYTE)(1 << p);
+        col[j] = c;
+    }
+    bank_free(&src);
+    unit_rect(&units[ui], &px, &py, &pw);
+    dpx = (WORD)(px + pw / 2);
+    dpy = (WORD)(py - BATTLE_CELL_H / 2);
+    vert = dpy > 140;
+    border = from_right ? BGFX_W - dpx : dpx;
+    len = dpy, asc = 75, desc = 10, top = 50, draw_off = 10;
+    if (vert) {
+        asc = (WORD)((len * 4845L + 1562000L) / 10000);
+        if (border + 7 < asc)
+            from_right = !from_right;
+        desc = (WORD)((len * 342L - 48680L) / 10000);
+        if (desc < 1)
+            desc = 1;
+        top = (WORD)((len * 8524L + 177000L) / 10000);
+        draw_off = (WORD)(from_right ? dpx - desc - 7 : dpx - desc - asc);
+    } else {
+        p2 = 0, p4 = 5, r2 = 0, r4 = 16384;
+        len = (WORD)border;
+        desc = (WORD)((len * 1233L + 7555L) / 10000);
+        if (desc < 1)
+            desc = 1;
+        top = (WORD)((len * 6498L + 111670L) / 10000);
+        draw_off = (WORD)(dpy - desc > 10 ? dpy - desc : 10);
+    }
+    if (len < 2)
+        return 0;
+    n = half_arc(arc, n, BGFX_W + 64, -top, desc + asc, 2, p2, r2);
+    n = half_arc(arc, n, BGFX_W + 64, len - top, desc, 2, p4, r4);
+    {
+        UWORD mx = 0;
+        for (i = 0; i < n; i++)
+            if (arc[i] > mx)
+                mx = arc[i];
+        w = (WORD)(vert ? mx + 15 : n);
+        h = (WORD)(vert ? n : mx + 15);
+    }
+    if (rain_mem)
+        FreeVec(rain_mem);
+    memset(&rain_img, 0, sizeof rain_img);
+    rain_img.w = (UWORD)w;
+    rain_img.h = (UWORD)h;
+    rain_img.srow = (UWORD)(((w + 15) >> 4) * 2);
+    rain_len = (ULONG)rain_img.srow * h * 9;
+    if (!(rain_mem = AllocVec(rain_len + 8, MEMF_ANY | MEMF_CLEAR)))
+        return 0;
+    rain_img.img = rain_mem;
+    rain_img.mask = rain_mem + (ULONG)rain_img.srow * h * 8;
+    rain_img.len = rain_len;
+    for (i = 0; i < n; i++)
+        for (j = 0; j < 15; j++) {
+            if (vert) {
+                int k = from_right ? j : 14 - j;
+                if (opq[k])
+                    rain_plot(&rain_img, (WORD)((from_right ? arc[i] : w - arc[i] - 15) + j), (WORD)i, col[k]);
+            } else if (opq[j])
+                rain_plot(&rain_img, (WORD)(from_right ? w - i : i), (WORD)(arc[i] + j), col[j]);
+        }
+    rain_vertical = vert;
+    rain_right = from_right;
+    rain_length = (WORD)n;
+    if (vert)
+        rain_x = draw_off, rain_y = 0;
+    else
+        rain_x = (WORD)(from_right ? BGFX_W - n : 0), rain_y = draw_off;
+    return n;
+}
+
+void bgfx_rainbow_show(int k, int width)
+{
+    if (!rain_mem || width <= 0) {
+        bgfx_fx_sprite(k, -1, -1, 0, 0, FALSE);
+        return;
+    }
+    if (width > rain_length)
+        width = rain_length;
+    bgfx_fx_sprite(k, BGFX_FX_RAINBOW, 0, rain_x, rain_y, FALSE);
+    if (rain_vertical)
+        bgfx_fx_clip(k, rain_x, 0, (WORD)(rain_x + rain_img.w), (WORD)width);
+    else if (rain_right)
+        bgfx_fx_clip(k, (WORD)(BGFX_W - width), rain_y, BGFX_W, (WORD)(rain_y + rain_img.h));
+    else
+        bgfx_fx_clip(k, 0, rain_y, (WORD)width, (WORD)(rain_y + rain_img.h));
+}
+
+/* ---- the death wave (CreateDeathWaveEffect) ---- */
+
+static BRect wave_rect(void)
+{
+    BRect r;
+    r.x0 = (WORD)(wave_x - WAVE_LEN);
+    r.x1 = wave_x;
+    r.y0 = 0;
+    r.y1 = BGFX_FIELD_H;
+    if (r.x0 < 0)
+        r.x0 = 0;
+    if (r.x1 > BGFX_W)
+        r.x1 = BGFX_W;
+    return r;
+}
+
+void bgfx_wave(int x, int strength)
+{
+    int i;
+    BRect r;
+    sin_init();
+    if (wave_strength) {
+        r = wave_rect();
+        if (r.x0 < r.x1)
+            mark(&r);
+    }
+    if (strength != wave_strength)
+        for (i = 0; i < WAVE_LEN; i++) {
+            /* round(strength * (cos(2 pi x / 38) / 2 - 0.5)) - 1 */
+            LONG cq = sin_q[(i * 256 / WAVE_LEN + 64) & 255], v = (LONG)strength * (127 - cq);
+            wave_curve[i] = (BYTE)(-((v + 127) / 254) - 1);
+        }
+    wave_strength = (WORD)strength;
+    wave_x = (WORD)x;
+    if (strength) {
+        r = wave_rect();
+        if (r.x0 < r.x1)
+            mark(&r);
+    }
+}
+
+/* Columns x0..x1 of the composite moved up by s rows, the bottom s rows mirrored. */
+static void wave_run(WORD x0, WORD x1, int s)
+{
+    WORD l0 = (WORD)(x0 >> 5), l1 = (WORD)((x1 - 1) >> 5), li;
+    const WORD H = BGFX_FIELD_H;
+    for (li = l0; li <= l1; li++) {
+        WORD a = (WORD)(li * 32 > x0 ? li * 32 : x0), b = (WORD)(li * 32 + 32 < x1 ? li * 32 + 32 : x1), y, i;
+        ULONG m = (0xFFFFFFFFUL >> (a - li * 32)) & ~(b - li * 32 >= 32 ? 0 : 0xFFFFFFFFUL >> (b - li * 32)), nm = ~m;
+        int p;
+        for (p = 0; p < 8; p++) {
+            ULONG *col = (ULONG *)(comp + p * PROW) + li;
+            for (y = 0; y < H - s; y++) {
+                ULONG *d = col + (LONG)y * PL * 8;
+                *d = (*d & nm) | (d[(LONG)s * PL * 8] & m);
+            }
+            for (i = 0; i < s / 2; i++) {
+                ULONG *u = col + (LONG)(H - s + i) * PL * 8, *v = col + (LONG)(H - 1 - i) * PL * 8, t = *u;
+                *u = (*u & nm) | (*v & m);
+                *v = (*v & nm) | (t & m);
+            }
+        }
+    }
+}
+
+static void apply_wave(const BRect *r)
+{
+    BRect w;
+    WORD x, start;
+    if (!wave_strength)
+        return;
+    w = wave_rect();
+    if (!rect_and(&w, r))
+        return;
+    /* runs of columns with the same shift */
+    start = w.x0;
+    for (x = (WORD)(w.x0 + 1); x <= w.x1; x++) {
+        int s0 = -wave_curve[start - (wave_x - WAVE_LEN)];
+        if (x == w.x1 || -wave_curve[x - (wave_x - WAVE_LEN)] != s0) {
+            wave_run(start, x, s0);
+            start = x;
+        }
+    }
+}
+
+/* ---- palette effects and shaking ---- */
+
+void bgfx_palette_fx(int kind, int level)
+{
+    int i, k;
+    if (kind == BGFX_PAL_NONE) {
+        if (cur_pal != palette) {
+            cur_pal = palette;
+            pal_frames = 2;
+        }
+        return;
+    }
+    for (i = 0; i < 256; i++) {
+        const UBYTE *c = palette + i * 3;
+        UBYTE *o = fx_pal + i * 3;
+        LONG r = c[0], g = c[1], b = c[2], l = (r * 77 + g * 151 + b * 28) >> 8;
+        switch (kind) {
+        case BGFX_PAL_FLASH: /* table 7: brighter and greyer */
+            r = 255 - (255 - (r + l) / 2) * 3 / 5;
+            g = 255 - (255 - (g + l) / 2) * 3 / 5;
+            b = 255 - (255 - (b + l) / 2) * 3 / 5;
+            break;
+        case BGFX_PAL_WHITEN: /* table 9, level times */
+            for (k = 0; k < level; k++) {
+                r += (255 - r) / 6;
+                g += (255 - g) / 6;
+                b += (255 - b) / 6;
+            }
+            break;
+        case BGFX_PAL_RED:
+            r = 72 + l * 3 / 4;
+            g = l > 100 ? (l - 100) * 4 / 5 : 0;
+            b = g * 4 / 5;
+            break;
+        case BGFX_PAL_DARKRED: { /* CreateHolyShoutEffect's colours, without the blur */
+            LONG dr = r * (1120 - 16) / 1120, dg = g * (320 - 24 * 4) / 320, db = b * (320 - 24 * 4) / 320;
+            r = r + (dr - r) * level / 255;
+            g = g + (dg - g) * level / 255;
+            b = b + (db - b) * level / 255;
+            break;
+        }
+        default:
+            break;
+        }
+        o[0] = (UBYTE)(r > 255 ? 255 : r < 0 ? 0 : r);
+        o[1] = (UBYTE)(g > 255 ? 255 : g < 0 ? 0 : g);
+        o[2] = (UBYTE)(b > 255 ? 255 : b < 0 ? 0 : b);
+    }
+    cur_pal = fx_pal;
+    pal_frames = 2;
+}
+
+void bgfx_shake(WORD dx, WORD dy)
+{
+    shake_x = dx;
+    shake_y = dy;
+}
+
+int bgfx_line_points(WORD x0, WORD y0, WORD x1, WORD y1, UWORD step, WORD (*out)[2], int max)
+{
+    return line_points(x0, y0, x1, y1, step, out, max);
+}
+
+LONG bgfx_angle(WORD x0, WORD y0, WORD x1, WORD y1) { return angle100(x0, y0, x1, y1); }

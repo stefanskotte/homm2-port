@@ -151,6 +151,14 @@ static inline int castle_is_built(const Castle *c, uint32_t b) { return (c->buil
 static inline int castle_has_captain(const Castle *c) { return (c->buildings & BUILD_CAPTAIN) != 0; }
 static inline int castle_may_build_castle(const Castle *c) { return !(c->disabled & BUILD_CASTLE); }
 int castle_mage_guild_level(const Castle *c); /* 0..5 */
+/* Castle::CountBuildings (the strength of the castle's towers in a siege). */
+unsigned castle_count_buildings(const Castle *c);
+/* Castle::GetMoraleModificator / GetLuckModificator / GetPowerModificator: what the castle
+ * gives its defenders (a hero inside, the captain, the garrison): Tavern +1 and Barbarian
+ * Coliseum +2 morale, Sorceress Rainbow +2 luck, Necromancer Storm +2 spell power. */
+int castle_morale_bonus(const Castle *c);
+int castle_luck_bonus(const Castle *c);
+int castle_power_bonus(const Castle *c);
 
 /* Dwelling helpers. level: 0..5. */
 int castle_dwelling_level(uint32_t dwelling); /* DWELLING_MONSTERk / UPGRADEk -> k - 1, -1 if not one */

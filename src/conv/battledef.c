@@ -100,3 +100,32 @@ int battle_cobj_is_ground(unsigned object)
 {
     return object == 0x90 || object == 0x9E || object == 0x9F;
 }
+
+/* The spell effects (battle_interface.cpp redrawActionSpellCastPart1/2, RedrawActionLuck /
+ * Morale, the Lich's cloud in _redrawActionWincesKills), the spell book (spell_book.cpp) and
+ * the hero and surrender dialogs (battle_dialogs.cpp DialogBattleHero, DialogBattleSurrender),
+ * the castle of a siege. */
+static const char *const fx_icn[] = {
+    "FIREBALL", "FIREBAL2", "METEOR",   "COLDRING", "SHIELD",   "MAGIC01",  "HASTE",    "MAGIC02",  "BLESS",
+    "CURSE",    "MAGIC07",  "REDDEATH", "MAGIC08",  "STORM",    "BLIND",    "MAGIC06",  "STONSKIN", "STELSKIN",
+    "PARALYZE", "HYPNOTIZ", "DRAGSLAY", "BERZERK",  "SPARKS",   "COLDRAY",  "ICECLOUD", "DISRRAY",  "YINYANG",
+    "MORALEG",  "MORALEB",  "CLOUDLUK", "EXPMRL",   "LICHCLOD", "BOOK",     "SPELLS",   "VGENBKG",  "VIEWGEN",
+    "SURDRBKG", "SURRENDR",
+    /* sieges (RedrawCastle, RedrawCastleMainTower, _redrawBattleGround, the catapult) */
+    "CASTLEK",  "CASTLEB",  "CASTLES",  "CASTLEW",  "CASTLEZ",  "CASTLEN",  "CASTBKGK", "CASTBKGB", "CASTBKGS",
+    "CASTBKGW", "CASTBKGZ", "CASTBKGN", "MOATWHOL", "CATAPULT", "BOULDER",  "SMALCLOD", NULL
+};
+
+const char *battle_fx_icn(unsigned i) { return i < sizeof fx_icn / sizeof *fx_icn ? fx_icn[i] : NULL; }
+
+const char *battle_castle_icn(unsigned race)
+{
+    static const char *const n[6] = { "CASTLEK", "CASTLEB", "CASTLES", "CASTLEW", "CASTLEZ", "CASTLEN" };
+    return race < 6 ? n[race] : NULL;
+}
+
+const char *battle_castle_bg_icn(unsigned race)
+{
+    static const char *const n[6] = { "CASTBKGK", "CASTBKGB", "CASTBKGS", "CASTBKGW", "CASTBKGZ", "CASTBKGN" };
+    return race < 6 ? n[race] : NULL;
+}

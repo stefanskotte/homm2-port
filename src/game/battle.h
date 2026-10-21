@@ -17,9 +17,14 @@
  * which applies it, runs the turn order on until the next unit has to act and lists what
  * happened in BattleEvents for the renderer to animate.
  *
- * Not supported yet (TODO): castle sieges (walls, towers, catapult, moat, bridge:
- * battle_init refuses a siege), Mirror Image, Earthquake, captains, artifact transfer and
- * Eagle Eye after the battle (the result lists the spells used), spell scrolls. */
+ * Castle sieges (battle_siege.c: walls, towers, catapult, moat, bridge, Earthquake, the
+ * castle's captain) are ported from battle_arena.cpp, battle_tower.cpp, battle_catapult.cpp,
+ * battle_bridge.cpp, battle_board.cpp and castle/captain.cpp; see "sieges" below for what the
+ * renderer gets.
+ *
+ * Not supported yet (TODO): Mirror Image, artifact transfer and Eagle Eye after the battle
+ * (the result lists the spells used), spell scrolls, mage guild spells for the captain (the
+ * game has no guild spell lists yet: a captain only knows its race's initial spell). */
 #ifndef H2_BATTLE_H
 #define H2_BATTLE_H
 
@@ -56,6 +61,7 @@ enum {
 #define BU_LUCK_BAD        0x00000200u
 #define BU_MORALE_GOOD     0x00000400u
 #define BU_MORALE_BAD      0x00000800u
+#define BU_TOWER           0x00000010u /* CAP_TOWER: a castle tower (BattleSiege.tu[], never on the board) */
 #define BU_SUMMONED        0x00002000u /* CAP_SUMMONELEM */
 #define BU_MIRROR_OWNER    0x00004000u /* CAP_MIRROROWNER (TODO) */
 #define BU_MIRROR_IMAGE    0x00008000u /* CAP_MIRRORIMAGE (TODO) */
@@ -130,6 +136,10 @@ typedef struct {
     int8_t morale_bonus;   /* morale from visited objects and the castle (action_morale_bonus) */
     int8_t luck_bonus;     /* luck from visited objects and the castle (action_luck_bonus) */
     uint8_t in_castle;     /* a hero defending a castle cannot retreat */
+    uint8_t captain;       /* hero is the castle's captain (battle_captain_stats): it casts spells
+                            * and lends its skills, but cannot retreat or surrender, gives no
+                            * +500 experience and is never "lost" */
+    int8_t power_bonus;    /* spell power from the castle the hero defends (Necromancer Storm +2) */
     uint8_t necro_shrines; /* the kingdom's Necromancy shrines (Skill::GetNecromancyBonus) */
     uint8_t can_rehire;    /* AI retreat logic: the hero could be hired again (not the last hero
                             * without castles; see AI::BattlePlanner::planUnitTurn) */
@@ -140,8 +150,12 @@ typedef struct {
     BattleSide side[2];    /* [0] attacker (left), [1] defender (right) */
     uint16_t ground;       /* G_* (ground.h) of the battle tile: obstacles and background */
     uint8_t graveyard;     /* the tile holds a graveyard (its own obstacle set) */
-    uint8_t siege;         /* defender in a castle with walls: not supported, battle_init fails */
+    uint8_t siege;         /* the defender is in a castle (BUILD_CASTLE): walls, towers, catapult,
+                            * moat, bridge, no obstacles. Needs castle_buildings and castle_race. */
     uint8_t town;          /* the battle is for a town/castle: +500 attacker experience */
+    uint8_t castle_race;   /* siege: R_* of the castle (Knight: Fortifications make 3-hit walls) */
+    uint8_t castle_count;  /* siege: Castle::CountBuildings (castle_count_buildings): tower strength */
+    uint32_t castle_buildings; /* siege: the castle's BUILD_* bits (turrets, moat, mage guild...) */
     uint8_t difficulty;    /* DIFF_* (castle.h): AI battle logic and retreat ratio */
     uint32_t obstacle_seed;/* fheroes2 seeds obstacles with world seed + tile index: pass that
                             * for stable obstacles per tile; 0 = draw from the battle seed */
@@ -177,7 +191,7 @@ typedef struct {
 } BattleObstacle;
 
 typedef struct {
-    uint8_t has_hero, human, color, spread_unused;
+    uint8_t has_hero, human, color, captain; /* captain: hero is the castle's captain */
     HeroStats hero;    /* copy; spell points are spent from hero.spell_points */
     uint8_t attack, defense, power, knowledge;
     int8_t morale, luck;
@@ -191,10 +205,83 @@ typedef struct {
     int8_t unit, head, tail;
     uint8_t speed, wide, flying;
     uint16_t gen;
-    uint16_t cost[2 * BATTLE_CELLS]; /* 0xFFFF = not reached; node = head * 2 + (head < tail) */
+    uint32_t cost[2 * BATTLE_CELLS]; /* node = head * 2 + (head < tail); the moat costs 65535 */
     uint8_t dist[2 * BATTLE_CELLS];
     int16_t from[2 * BATTLE_CELLS];  /* -1 none, -2 the start */
 } BattlePathCache;
+
+/* --- sieges (battle_siege.c) ---
+ *
+ * In a siege (BattleSetup.siege, Battle.siege.active) the right part of the board is the
+ * castle: fheroes2 Arena constants. Cell numbers (y * 11 + x):
+ *   walls            8 (WALL1, top), 29 (WALL2), 73 (WALL3), 96 (WALL4, bottom): impassable
+ *                    until destroyed (condition 0)
+ *   archer towers    19 (top: TOWER1, turret BT_LEFT if built), 85 (bottom: TOWER2, BT_RIGHT):
+ *                    never passable
+ *   gate towers      40 (top), 62 (bottom): the towers flanking the bridge, never passable
+ *   gate / bridge    50: passable when the bridge is down or destroyed, and for the defender's
+ *                    units (the bridge lowers for them) while nobody stands or lies on 49/50
+ *   bridge (moat)    49: the drawbridge's cell over the moat
+ *   moat             7, 18, 28, 39, 49, 61, 72, 84, 95 (49 only while the bridge is up for that
+ *                    unit, or always for flyers): with BUILD_MOAT a walking unit has to stop
+ *                    in it, can only attack from where it stands, and has defense - 3
+ *   catapult         77 (the attacker's catapult stands there; impassable)
+ *   the central tower (the keep, BT_CENTER) stands behind the board (port at 560,170)
+ * Inside the walls (battle_is_castle_cell) are 8-10, 20-21, 29-32, 41-43, 51-54, 63-65,
+ * 73-76, 86-87, 96-98. A siege has no obstacles (nobst 0, covr 0); the castle cells are
+ * Battle.obj 0x40 (blocked) like the hidden parts of obstacles, so draw them from BattleSiege.
+ *
+ * Every round the catapult shoots (BE_CATAPULT, when the attacker's first unit of the round is
+ * about to act) and the towers (BE_TOWER: keep, left turret, right turret, when the defender's
+ * first unit is about to act); both come before that unit's BE_TURN, or at the end of the
+ * round if no unit of that side can act. Shooters outside the walls do half damage to units
+ * inside (Arena::IsShootingPenalty: not with Archery or the Golden Bow, not through a broken
+ * wall section; battle_shot_penalty for the cursor). */
+
+/* fheroes2 CastleDefenseStructure */
+enum {
+    BS_NONE, BS_WALL1, BS_WALL2, BS_WALL3, BS_WALL4,
+    BS_TOWER1,              /* the top archer tower (cell 19), carries the left turret */
+    BS_TOWER2,              /* the bottom archer tower (cell 85), carries the right turret */
+    BS_BRIDGE,              /* the drawbridge (cells 49/50) */
+    BS_CENTRAL_TOWER,       /* the keep */
+    BS_TOP_BRIDGE_TOWER,    /* cell 40 (Earthquake only) */
+    BS_BOTTOM_BRIDGE_TOWER, /* cell 62 (Earthquake only) */
+    BS_COUNT
+};
+/* fheroes2 TowerType: index into BattleSiege.tower / tu */
+enum { BT_LEFT, BT_CENTER, BT_RIGHT };
+/* BattleSiege.tower[] */
+enum { BTS_NONE, BTS_ACTIVE, BTS_DESTROYED };
+/* BattleSiege.bridge */
+enum { BRIDGE_UP, BRIDGE_DOWN, BRIDGE_DESTROYED };
+
+#define SIEGE_CELL_CATAPULT 77
+#define SIEGE_CELL_GATE 50
+#define SIEGE_CELL_BRIDGE 49
+
+typedef struct {
+    uint8_t active;         /* a siege; everything below is 0 otherwise */
+    uint8_t moat;           /* BUILD_MOAT: the moat cells slow and weaken units */
+    uint8_t wall_max;       /* initial wall condition: 3 with Knight Fortifications, else 2 */
+    /* Condition per structure (BS_*), the sprite stage for the renderer:
+     *  WALL1..4: wall_max (intact) .. 1 (damaged), 0 = destroyed (rubble, passable);
+     *  TOWER1/TOWER2 (the archer tower cells 19/85): 2 intact, 1 upper part destroyed (also
+     *    the turret on it, see tower[]);
+     *  TOP/BOTTOM_BRIDGE_TOWER (40/62): 2 intact, 1 damaged by Earthquake;
+     *  BRIDGE: 1, 0 = destroyed; CENTRAL_TOWER: 1, 0 = destroyed. */
+    uint8_t cond[BS_COUNT];
+    uint8_t tower[3];       /* BT_*: BTS_NONE (not built), BTS_ACTIVE, BTS_DESTROYED. The keep
+                             * always exists in a castle; the turrets need BUILD_LEFT/RIGHTTURRET */
+    uint8_t bridge;         /* BRIDGE_* (down: lowered for a defender unit on 49/50) */
+    uint8_t catapult;       /* the attacker has a catapult (it has a hero): shots per round */
+    uint8_t cat_double;     /* chance (%) of a double-damage shot (Ballistics) */
+    uint8_t cat_miss;       /* the catapult can miss (25%): no Ballistics */
+    uint8_t tower_bonus;    /* attack bonus of the tower archers: mage guild level */
+    uint8_t cat_acted, towers_acted; /* this round */
+    uint16_t tower_count[3];/* archers in each tower (Tower: min(buildings, 20), turrets half, >= 1) */
+    BattleUnit tu[3];       /* the towers as units (BU_TOWER, side 1, not on the board) */
+} BattleSiege;
 
 typedef struct {
     BattleUnit u[BATTLE_MAX_UNITS];
@@ -219,6 +306,7 @@ typedef struct {
     uint32_t surrender_gold;
     uint8_t pc_next;
     BattlePathCache pc[2];     /* pathfinder results (mutable cache, also for const queries) */
+    BattleSiege siege;
 } Battle;
 
 /* --- events --- */
@@ -252,12 +340,31 @@ enum {
     BE_EXPIRE,        /* a spell on unit ran out: value = BU_* mode removed */
     BE_RETREAT,       /* side's hero retreats */
     BE_SURRENDER,     /* side's hero surrenders, paying value gold */
-    BE_OVER           /* the battle is over: side = winner (0xFF none) */
+    BE_OVER,          /* the battle is over: side = winner (0xFF none) */
+    /* sieges: */
+    BE_CATAPULT,      /* one catapult shot (side 0): a = target BS_*, b = 1 hit / 0 miss,
+                       * value = damage if hit (1, 2 = double damage), value2 = cond[a] after
+                       * the shot (BattleSiege.cond: a destroyed turret leaves its archer tower
+                       * at 1); BEF_DESTROYED: this shot destroyed it (a BE_DESTROYED follows). The shots of one volley come one after the other; animate
+                       * each (Catapult::GetTargetPosition: battle_siege_target_point). */
+    BE_TOWER,         /* a tower shoots: a = tower BT_*, unit = the unit hit, value = damage,
+                       * value2 = killed, BEF_DIED if the stack died (a BE_DIED follows) */
+    BE_EARTHQUAKE,    /* after BE_SPELL(Earthquake): one per structure damaged, a = BS_*,
+                       * value = damage, value2 = cond[a] after; BEF_DESTROYED as BE_CATAPULT.
+                       * The archer tower cells and the gate towers (2 -> 1) are only damaged */
+    BE_DESTROYED,     /* structure a (BS_*) destroyed: a wall section becomes passable rubble, a
+                       * turret / the keep stops shooting (tower[] = BTS_DESTROYED, the archer
+                       * tower cell loses its top), the bridge is gone for good (gate passable) */
+    BE_BRIDGE         /* the drawbridge moves for unit: a = BRIDGE_DOWN (lowered before it steps
+                       * onto 49/50) or BRIDGE_UP (raised again once 49/50 are free); value = the
+                       * number of steps of the unit's BE_MOVE path done before it (a BE_BRIDGE
+                       * DOWN comes before that BE_MOVE / BE_FLY, a BE_BRIDGE UP after it) */
 };
 #define BEF_RANGED      0x01
 #define BEF_RETALIATION 0x02
 #define BEF_DOUBLE      0x04
 #define BEF_DIED        0x08
+#define BEF_DESTROYED   0x10 /* BE_CATAPULT / BE_EARTHQUAKE: the structure was destroyed */
 
 typedef struct {
     uint8_t type, flags;
@@ -325,7 +432,8 @@ typedef struct {
     uint16_t raised;         /* Skeletons the winner's Necromancy raises (already in army[w]) */
     uint32_t surrender_gold; /* paid by the surrendering side to the other */
     uint8_t hero_lost[2];    /* the side's hero lost without retreating or surrendering: it is
-                              * gone from the map; its artifacts go to the winning hero (TODO) */
+                              * gone from the map; its artifacts go to the winning hero (TODO).
+                              * Never set for a captain. */
     uint32_t used_spells[3]; /* spells cast (Eagle Eye, TODO) */
 } BattleResult;
 
@@ -334,8 +442,7 @@ typedef struct {
 /* Set up a battle (Arena constructor and Force placement, obstacles; the first unit's turn).
  * The battle draws its random numbers from its own state seeded from *seed (which advances).
  * ev (may be NULL) receives the events before the first unit's turn (morale).
- * Returns BATTLE_OK, BATTLE_ERR_UNSUPPORTED for a siege, BATTLE_ERR_INVALID if an army is
- * empty. */
+ * Returns BATTLE_OK, BATTLE_ERR_INVALID if an army is empty. */
 int battle_init(Battle *b, const BattleSetup *s, uint32_t *seed, BattleEvents *ev);
 
 /* The unit whose turn it is (NULL when the battle is over) and its index. */
@@ -393,6 +500,29 @@ int battle_over(const Battle *b, BattleResult *r);
  * NULL) is called with each command's events. Returns the number of commands applied. */
 typedef void (*BattleLogFn)(const Battle *b, const BattleCommand *cmd, const BattleEvents *ev, void *ctx);
 int battle_auto(Battle *b, BattleResult *r, BattleLogFn log, void *ctx);
+
+/* --- sieges --- */
+
+/* Captain::LoadDefaults for a castle of race R_*: the captain's primary skills (Knight and
+ * Barbarian 1/1/1/1, the others 0/0/2/2), a spell book with the race's initial spell (Sorceress
+ * Bless, Warlock Curse, Wizard Stoneskin, Necromancer Haste), full spell points (Captain::
+ * ActionAfterBattle restores them after every battle). No artifacts, no secondary skills.
+ * name: the castle's name (fheroes2 shows "Captain of <castle>"), may be NULL. */
+void battle_captain_stats(HeroStats *out, unsigned race, const char *name);
+
+/* Catapult::GetTargetPosition: the screen point (640x480 battle screen) a catapult shot at
+ * target (BS_*) lands on when it hits, or the point it lands on when it misses. */
+void battle_siege_target_point(unsigned target, int hit, int *x, int *y);
+/* Tower::GetPortPosition: where tower t (BT_*) shoots from. */
+void battle_tower_port(unsigned t, int *x, int *y);
+/* Board::isMoatIndex for the current unit (and the moat built), Board::isCastleIndex,
+ * Board::isOutOfWallsIndex. */
+int battle_is_moat_cell(const Battle *b, int cell);
+int battle_is_castle_cell(int cell);
+int battle_is_out_of_walls_cell(int cell);
+/* Arena::IsShootingPenalty: the current unit's shot at the unit on cell is halved by the
+ * castle walls (the broken-arrow cursor). */
+int battle_shot_penalty(const Battle *b, int cell);
 
 /* --- board geometry (Battle::Board) --- */
 int battle_cell_valid(int cell);

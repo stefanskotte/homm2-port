@@ -12,6 +12,10 @@
  *   TEXTBAR     status bar pieces, buttons, troop count bars
  *   CMBTHRO*, CMBTCAP*   heroes and captains, HEROFL00..06 their flags
  *   *MSL        the missiles of the shooters
+ *   battle_fx_icn(0..)  the spell effects, MORALEG/B, CLOUDLUK, EXPMRL (the rainbow), LICHCLOD,
+ *               the spell book (BOOK, SPELLS) and the hero / surrender dialogs (VGENBKG, VIEWGEN,
+ *               SURDRBKG, SURRENDR; the hero portraits are the castle step's PORT*), the
+ *               sieges (CASTLE*, CASTBKG*, MOATWHOL, CATAPULT, BOULDER, SMALCLOD)
  *
  * Each monster's battle sprites and animation table go to <ICN>.mon (e.g. PEASANT.mon):
  *   "H2MN", u16 version (1), u16 monster id (fheroes2 Monster::MonsterType)
@@ -84,5 +88,8 @@ const char *battle_flag_icn(unsigned colour); /* C_BLUE .. C_PURPLE, else the ne
 /* fheroes2 cell object (0x80..0x9F): its COBJ ICN number, or -1. */
 int battle_cobj_of(unsigned object);
 int battle_cobj_is_ground(unsigned object); /* drawn under the units, into the background */
+const char *battle_fx_icn(unsigned i); /* the effect, dialog and siege ICNs, i = 0..; NULL past the end */
+const char *battle_castle_icn(unsigned race);    /* CASTLE*: walls, towers, bridge of race R_* */
+const char *battle_castle_bg_icn(unsigned race); /* CASTBKG*: the castle's ground, top wall */
 
 #endif

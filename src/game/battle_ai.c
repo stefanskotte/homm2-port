@@ -6,8 +6,9 @@
  *
  * fheroes2's doubles are fixed point here (bval, 1000 = 1.0; FP: values can differ in the
  * last digits, so near-ties may be broken differently). Its std::sort calls are replaced by
- * stable sorts (fheroes2's order of equal elements is unspecified anyway). Sieges (castle
- * walls, towers, moat) are not handled (TODO). The AI changes the battle only temporarily
+ * stable sorts (fheroes2's order of equal elements is unspecified anyway). Sieges: the towers'
+ * strength and the wall penalty in the shooter ratios, defending inside the castle, rushing
+ * into the moat and towards the walls, Earthquake. The AI changes the battle only temporarily
  * (removing the archer from the board to rate retreat positions, the teleport ability) and
  * restores it. */
 #include "battle_int.h"
@@ -28,7 +29,10 @@ typedef struct {
     bval my_speed, enemy_speed; /* average speeds, milli */
     bval enemy_spell;
     int consider_retreat, defensive, cautious, avoid_stacking;
+    int attacking_castle, defending_castle; /* a siege with a tower standing */
 } Ai;
+
+static const int8_t cells_under_walls[5] = { 7, 28, 49, 72, 95 }; /* cellsUnderWallsIndexes */
 
 typedef struct {
     int cell;
@@ -499,7 +503,8 @@ static int in_defended_area(const Ai *ai, int h, int t)
     const BattleUnit *A = &ai->b->u[ai->cur];
     int reflect = A->side == ai->my ? A->reflect : !A->reflect;
 
-    /* TODO siege: when defending a castle, the castle cells */
+    if (ai->defending_castle) /* the castle cells */
+        return siege_castle_index(h) && (t < 0 || siege_castle_index(t));
     if (bd_edge_distance(h, reflect) > BATTLE_W / 2)
         return 0;
     if (t >= 0 && bd_edge_distance(t, reflect) > BATTLE_W / 2)
@@ -543,13 +548,29 @@ static Target melee_offense(const Ai *ai, int a)
             if (len == 0)
                 continue;
             maxp = p;
-            /* TODO siege: rush into the moat */
-            t.cell = ai->cautious ? optimal_subsequent_position(ai, path, len, a, enemies, ne) : path[len - 1];
+            if (siege_moat(b, path[len - 1], A)) /* rush through the moat: stop in it */
+                t.cell = path[len - 1];
+            else
+                t.cell = ai->cautious ? optimal_subsequent_position(ai, path, len, a, enemies, ne) : path[len - 1];
         }
         if (t.cell != -1)
             return t;
     }
-    /* TODO siege: get closer to the castle walls */
+    if (ai->attacking_castle) { /* 3. get closer to the castle walls */
+        unsigned shortest = 0xFFFFFFFFu;
+        int i;
+        for (i = 0; i < 5; i++) {
+            int h, tl;
+            unsigned d;
+            if (!pos_get(b, a, cells_under_walls[i], &h, &tl) || !bpath_reachable(b, a, h, tl, 0))
+                continue;
+            d = path_dist(b, a, h, tl);
+            if (t.cell == -1 || d < shortest) {
+                shortest = d;
+                t.cell = cells_under_walls[i];
+            }
+        }
+    }
     return t;
 }
 
@@ -989,8 +1010,8 @@ static bval effect_value(const Ai *ai, unsigned spell, int ti, const int8_t *ene
         return 0;
     switch (spell) {
     case SPELL_SLOW: case SPELL_MASSSLOW:
-        if (u_archer(t)) {
-            ratio = 10; /* also when attacking a castle (TODO siege) */
+        if (u_archer(t) || ai->attacking_castle) {
+            ratio = 10; /* useless against archers and castle defenders */
         } else {
             unsigned cs = u_speed2(t, 0, 1), lost = cs - speed_after_slow(cs);
             ratio = 100 * (bval)lost;
@@ -1348,6 +1369,44 @@ static SpellOutcome teleport_value(const Ai *ai, const int8_t *enemies, int ne)
     return o;
 }
 
+/* spellEarthquakeValue */
+static SpellOutcome earthquake_value(const Ai *ai, const int8_t *friendly, int nf)
+{
+    static const uint8_t targets[] = { BS_WALL1, BS_WALL2, BS_WALL3, BS_WALL4, BS_TOWER1, BS_TOWER2, BS_BRIDGE };
+    const Battle *b = ai->b;
+    SpellOutcome o = { -1, 0, -1 };
+    bval melee = 0, v;
+    int i, nm = 0, total = 0, left = 0;
+    unsigned lo, hi;
+
+    if (!ai->attacking_castle || ai->my_str <= 0 || ai->enemy_str <= 0)
+        return o;
+    for (i = 0; i < nf; i++) {
+        const BattleUnit *u = &b->u[(int)friendly[i]];
+        if (!u_flying(u) && !u_archer(u)) {
+            nm++;
+            melee += u_strength(b, u);
+        }
+    }
+    if (nm == 0)
+        return o; /* fliers and archers do not care about the walls */
+    for (i = 0; i < (int)sizeof targets; i++) { /* the bridge towers are only cosmetic */
+        total++;
+        if (siege_condition(b, targets[i], SW_EARTHQUAKE) > 0)
+            left++;
+    }
+    siege_earthquake_range(b->f[ai->my].power, &lo, &hi);
+    /* meleeUnits * meleeStrength * meleeRatio * targetRatio * (max - min) / 2 * enemyShooterRatio * 0.2
+     * (sic: fheroes2's "average" damage) */
+    v = bv_muldiv((bval)nm * melee, melee, ai->my_str);
+    v = v * left / total;
+    v = v * (bval)(hi - lo) / 2;
+    v = bv_muldiv(v, ai->enemy_shooters, ai->enemy_str);
+    o.cell = 0;
+    o.value = v / 5;
+    return o;
+}
+
 static bval spell_strategic_value(const Ai *ai, unsigned spell, bval army, unsigned sp, unsigned power)
 {
     unsigned cost = spell_info(spell)->cost, casts = cost ? sp / cost : 0;
@@ -1462,7 +1521,7 @@ static int select_spell(const Ai *ai, int retreating, BattleCommand *cmd)
         else if (s == SPELL_TELEPORT)
             o = teleport_value(ai, tenemies, nte);
         else if (s == SPELL_EARTHQUAKE)
-            continue; /* sieges only (TODO) */
+            o = earthquake_value(ai, friendly, nf);
         else if (sp_has(s, SPF_FRIENDS))
             o = effect_value_list(ai, s, tfriendly, ntf, enemies, ne);
         else if (sp_has(s, SPF_ENEMIES))
@@ -1544,7 +1603,27 @@ static void analyze(Ai *ai)
     if (sum_m > 0)
         ai->my_speed = bv_muldiv(ai->my_speed, BV_ONE, sum_m);
     ai->consider_retreat |= initial < 4;
-    /* TODO siege: castle defense and tower strength */
+    ai->attacking_castle = ai->defending_castle = 0;
+    if (b->siege.active && siege_any_tower(b)) { /* castle siege modifiers */
+        const HeroStats *ah = b->f[0].has_hero ? &b->f[0].hero : NULL;
+        int ignores_cover = ah && (herostats_has_artifact(ah, ART_GOLDEN_BOW) || herostats_skill_level(ah, SK_ARCHERY) != SKL_NONE);
+        bval towers = 0;
+        int t;
+        for (t = 0; t < 3; t++)
+            if (b->siege.tower[t] == BTS_ACTIVE)
+                towers += u_strength(b, &b->siege.tu[t]);
+        if (ai->my == 1) { /* the castle's colour */
+            ai->defending_castle = 1;
+            ai->my_shooters += towers;
+            if (!ignores_cover) /* / ( 1 + 50 / 100.0 ); FP: truncated milli */
+                ai->enemy_shooters = ai->enemy_shooters * 2 / 3;
+        } else {
+            ai->attacking_castle = 1;
+            ai->enemy_shooters += towers;
+            if (!ignores_cover)
+                ai->my_shooters = ai->my_shooters * 2 / 3;
+        }
+    }
     if (ai->hero && ai->my_shooters > BV_ONE)
         ai->my_shooters += max_spell_damage(ai, ai->my);
     if (b->f[!ai->my].has_hero) {
@@ -1562,6 +1641,8 @@ static void analyze(Ai *ai)
         ai->defensive = 0;
     else if (ai->my_shooters < ai->enemy_shooters)
         ai->defensive = 0;
+    else if (ai->defending_castle) /* shooters and the walls: defend */
+        ai->defensive = 1;
     else if (my_ratio < 150)
         ai->defensive = 0;
     else if (en_ratio > 660)
@@ -1682,7 +1763,7 @@ int ai_command(Battle *b, BattleCommand *out)
         return BATTLE_OK;
     }
     analyze(&ai);
-    if (ai.hero) { /* retreat or surrender */
+    if (ai.hero && !b->f[ai.my].captain) { /* retreat or surrender (a hero, not a captain) */
         int outcome = 0; /* 1 retreat, 2 surrender */
         if (ai.consider_retreat && !b->f[ai.my].human && !retreat_ratio_ok(&ai)) {
             int valuable = valuable_artifacts(ai.hero);

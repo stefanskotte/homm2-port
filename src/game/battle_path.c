@@ -6,11 +6,14 @@
  * A node is a position: head cell and, for wide units, which side the tail is on (node =
  * head * 2 + 1 when the tail is right of the head, i.e. the unit faces left). The results for
  * the last two units asked about are cached in the Battle and rebuilt when the unit, its
- * position, speed or the board (Battle.gen) change. The moat and the castle bridge are not
- * modelled (TODO siege). */
+ * position, speed or the board (Battle.gen) change. In a siege with a moat a step out of a moat
+ * cell costs MOAT_PENALTY (unless the unit started its move in that cell), so a walking unit
+ * stops in the moat; the bridge and the walls are board objects (Battle.obj). */
 #include "battle_int.h"
 
 #include <string.h>
+
+#define MOAT_PENALTY 65535u /* UINT16_MAX */
 
 static int passable(const Battle *b, int c)
 {
@@ -88,8 +91,9 @@ static int passable_from(const Battle *b, const BattleUnit *u, int c, int adj)
 static void evaluate(const Battle *b, int ui, BattlePathCache *c)
 {
     const BattleUnit *u = &b->u[ui];
-    static int16_t q[1024]; /* not on the stack (no recursion) */
-    int qn = 0, qi, start = node_of(u->head, u->tail), wide = u_wide(u);
+    static int16_t q[4096]; /* not on the stack (no recursion); nodes are queued again when improved */
+    int qn = 0, qi, start = node_of(u->head, u->tail), wide = u_wide(u), moat = b->siege.active && b->siege.moat;
+    int start_moat = -1; /* the cell of the start position that is in the moat */
 
     memset(c->cost, 0xFF, sizeof c->cost);
     memset(c->dist, 0, sizeof c->dist);
@@ -114,12 +118,22 @@ static void evaluate(const Battle *b, int ui, BattlePathCache *c)
         }
         return;
     }
+    if (moat) {
+        if (siege_moat(b, u->head, u))
+            start_moat = u->head;
+        else if (wide && siege_moat(b, u->tail, u))
+            start_moat = u->tail;
+    }
     q[qn++] = (int16_t)start;
     for (qi = 0; qi < qn; qi++) {
         int cur = q[qi], ch = cur / 2, i, n;
+        unsigned step = 1;
         int8_t idx[6];
         if (wide) {
             int ct = node_tail(cur), flipped = node_of(ct, ch);
+            /* the moat restrictions do not apply while the unit still covers its start moat cell */
+            if (moat && ch != start_moat && ct != start_moat && (siege_moat(b, ch, u) || siege_moat(b, ct, u)))
+                step = MOAT_PENALTY;
             n = bd_move_wide_indexes(ch, bd_left_side(bd_direction(ct, ch)), idx);
             for (i = 0; i < n; i++) {
                 int nh = idx[i], nt, nn, rev;
@@ -131,27 +145,29 @@ static void evaluate(const Battle *b, int ui, BattlePathCache *c)
                 if (nn == start)
                     continue;
                 rev = nn == flipped; /* turning around is not a movement */
-                ncost = c->cost[cur] + (rev ? 0u : 1u);
+                ncost = c->cost[cur] + (rev ? 0u : step);
                 ndist = c->dist[cur] + (rev ? 0u : 1u);
                 if (c->from[nn] == -1 || c->cost[nn] > ncost) {
                     c->from[nn] = (int16_t)cur;
-                    c->cost[nn] = (uint16_t)ncost;
+                    c->cost[nn] = ncost;
                     c->dist[nn] = (uint8_t)(ndist > 255 ? 255 : ndist);
                     if (qn < (int)(sizeof q / sizeof q[0]))
                         q[qn++] = (int16_t)nn;
                 }
             }
         } else {
+            if (moat && ch != start_moat && siege_moat(b, ch, u))
+                step = MOAT_PENALTY;
             n = bd_around(ch, idx);
             for (i = 0; i < n; i++) {
                 int nn = node_of(idx[i], -1);
                 unsigned ncost;
                 if (!passable(b, idx[i]) || nn == start)
                     continue;
-                ncost = c->cost[cur] + 1u;
+                ncost = c->cost[cur] + step;
                 if (c->from[nn] == -1 || c->cost[nn] > ncost) {
                     c->from[nn] = (int16_t)cur;
-                    c->cost[nn] = (uint16_t)ncost;
+                    c->cost[nn] = ncost;
                     c->dist[nn] = (uint8_t)(c->dist[cur] + 1 > 255 ? 255 : c->dist[cur] + 1);
                     if (qn < (int)(sizeof q / sizeof q[0]))
                         q[qn++] = (int16_t)nn;
@@ -345,10 +361,16 @@ int bpath_all_moves(const Battle *b, int ui, uint8_t mask[BATTLE_CELLS])
 
 int can_attack_from_cell(const Battle *b, int ui, int from)
 {
+    const BattleUnit *u = &b->u[ui];
     int h, t;
 
-    /* TODO siege: units in the moat can only attack from where they stand */
-    return pos_reachable(b, ui, from, -1, &h, &t);
+    if (!pos_reachable(b, ui, from, -1, &h, &t))
+        return 0;
+    /* Board::CanAttackFromCell: from a moat cell only where the unit already stands (flyers are
+     * not stopped by the moat) */
+    if (!siege_moat(b, from, u) || u_flying(u))
+        return 1;
+    return from == u->head || (u_wide(u) && from == u->tail);
 }
 
 int can_attack_target_from(const Battle *b, int ai, int ti, int dst)

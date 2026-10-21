@@ -184,6 +184,38 @@ int castle_mage_guild_level(const Castle *c)
     return 0;
 }
 
+unsigned castle_count_buildings(const Castle *c)
+{
+    /* Castle::CountBuildings: a necromancer's tavern does not count, its shrine does (Price of
+     * Loyalty); the mage guild counts once */
+    uint32_t tavern = c->race == R_NECROMANCER ? ((c->flags & CF_POL) ? BUILD_SHRINE : 0) : BUILD_TAVERN;
+    uint32_t v = c->buildings & (BUILD_THIEVESGUILD | tavern | BUILD_SHIPYARD | BUILD_WELL | BUILD_STATUE | BUILD_LEFTTURRET
+                                 | BUILD_RIGHTTURRET | BUILD_MARKETPLACE | BUILD_WEL2 | BUILD_MOAT | BUILD_SPEC | BUILD_CAPTAIN
+                                 | BUILD_CASTLE | BUILD_MAGEGUILD1 | DWELLING_MONSTERS);
+    unsigned n = 0;
+
+    while (v) {
+        n += v & 1u;
+        v >>= 1;
+    }
+    return n;
+}
+
+int castle_morale_bonus(const Castle *c)
+{
+    return ((c->buildings & BUILD_TAVERN) ? 1 : 0) + ((c->race == R_BARBARIAN && (c->buildings & BUILD_SPEC)) ? 2 : 0);
+}
+
+int castle_luck_bonus(const Castle *c)
+{
+    return (c->race == R_SORCERESS && (c->buildings & BUILD_SPEC)) ? 2 : 0;
+}
+
+int castle_power_bonus(const Castle *c)
+{
+    return (c->race == R_NECROMANCER && (c->buildings & BUILD_SPEC)) ? 2 : 0;
+}
+
 int castle_dwelling_level(uint32_t d)
 {
     switch (d) {
@@ -338,8 +370,9 @@ static void post_load(Castle *c, uint32_t *seed)
     /* Built dwellings start with one week's growth of their (upgraded) monster. */
     for (i = 0; i < CASTLE_DWELLINGS; i++)
         c->dwelling[i] = monster_info(castle_level_monster(c, i))->growth;
-    /* TODO: captain's defaults and spell points (Captain::LoadDefaults), mage guild spells and
-     * training the captain in it, once heroes and spells exist. */
+    /* The captain's defaults and spell points (Captain::LoadDefaults) are made for each battle
+     * (battle_captain_stats: fheroes2 restores them after every battle). TODO: mage guild
+     * spells and training the captain in them. */
     /* Neutral towns without set defenders get 4 reinforcements at the start. */
     if (c->color == C_NONE && !(c->flags & CF_CUSTOM_ARMY))
         for (i = 0; i < 4; i++)

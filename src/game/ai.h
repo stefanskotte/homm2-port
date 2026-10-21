@@ -107,7 +107,8 @@ void ai_release(void);
  * (half of loser/winner), the loser loses everything; experience = hit points killed. */
 void ai_battle_standin(World *w, int hero, const ActBattle *b, AiBattleOutcome *out, void *user);
 /* The battle engine (battle.h: battle_init + battle_auto, both sides played by the battle AI),
- * in aibattle.c; sieges (not supported by the engine yet) fall back to ai_battle_standin. */
+ * in aibattle.c (set up by fight_setup, sieges included); it falls back to ai_battle_standin
+ * only if the battle cannot be set up (an empty army). */
 void ai_battle_engine(World *w, int hero, const ActBattle *b, AiBattleOutcome *out, void *user);
 
 /* --- World helpers the AI needs (candidates for world.c) --- */

@@ -1075,11 +1075,10 @@ static void visit(int i, LONG tile)
             bsc.restore = battle_restore;
             bsc.auto_combat = auto_dialogs; /* the test rig plays both sides */
             bsc.no_result_dialog = auto_dialogs;
+            bsc.castle_race = (BYTE)(r.battle.castle >= 0 ? world.castles[r.battle.castle].race : -1);
             won = fight(&world, i, &r, &br, battlescreen_fight, &bsc);
-            if (won < 0) {
-                message("Battle", "Sieges are not in this version yet.");
+            if (won < 0)
                 break;
-            }
             if (!bsc.shown || bsc.no_result_dialog)
                 battle_message(i, &br, won);
             focus_music(); /* the battle music is left running */

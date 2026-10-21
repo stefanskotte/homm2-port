@@ -274,6 +274,8 @@ unsigned u_attack(const Battle *b, const BattleUnit *u)
 
     if (u->modes & BU_BLOODLUST)
         r += spell_info(SPELL_BLOODLUST)->extra;
+    if (u_tower(u)) /* Tower::GetAttack: + mage guild level */
+        r += b->siege.tower_bonus;
     return r;
 }
 
@@ -289,7 +291,9 @@ unsigned u_defense(const Battle *b, const BattleUnit *u)
         unsigned step = u->disrupt * (unsigned)spell_info(SPELL_DISRUPTINGRAY)->extra;
         r = step >= r ? 1 : r - step;
     }
-    /* TODO siege: the moat reduces defense (GameStatic::GetBattleMoatReduceDefense) */
+    if (siege_moat(b, u->head, u) || siege_moat(b, u->tail, u)) { /* GetBattleMoatReduceDefense */
+        r = 3 >= r ? 1 : r - 3;
+    }
     return r;
 }
 
@@ -313,7 +317,7 @@ int u_luck(const Battle *b, const BattleUnit *u)
 int u_hand_fighting(const Battle *b, const BattleUnit *u)
 {
     int8_t around[8];
-    int i, n = pos_around(u->head, u->tail, around);
+    int i, n = u_tower(u) ? 0 : pos_around(u->head, u->tail, around); /* towers never fight in melee */
     int cs = u_cur_side(u);
 
     for (i = 0; i < n; i++) {
@@ -326,6 +330,8 @@ int u_hand_fighting(const Battle *b, const BattleUnit *u)
 
 int u_hand_fighting2(const BattleUnit *a, const BattleUnit *d)
 {
+    if (u_tower(a) || u_tower(d))
+        return 0;
     return pos_distance(a->head, a->tail, d->head, d->tail) == 1;
 }
 
@@ -388,8 +394,9 @@ uint32_t u_calc_damage(const Battle *b, const BattleUnit *a, const BattleUnit *e
             const HeroStats *h = u_commander(b, a);
             if (h) /* dmg += dmg * archery / 100 */
                 dmg = sd_add(dmg, sd_div_u(sd_mul_u(dmg, herostats_skill_value(h, SK_ARCHERY)), 100));
-            /* TODO siege: Arena::IsShootingPenalty halves the damage through castle walls */
-            if (e->modes & BU_SHIELD)
+            if (siege_shooting_penalty(b, a, e)) /* dmg *= 1 - 50 / 100.0: castle walls */
+                dmg = sd_scale2(dmg, -1);
+            if (!u_tower(a) && (e->modes & BU_SHIELD)) /* Shield does not stop the towers */
                 dmg = sd_div_u(dmg, spell_info(SPELL_SHIELD)->extra);
         } else if (!u_has(a, MF_NO_MELEE_PENALTY)) {
             dmg = sd_scale2(dmg, -1);
@@ -515,7 +522,7 @@ bval u_threat(const Battle *b, const BattleUnit *a, const BattleUnit *d)
     bval t = (bval)dmg * BV_ONE;
     unsigned spell, pct;
 
-    if (!u_flying(a) && !u_archer(a)) {
+    if (!u_tower(d) && !u_flying(a) && !u_archer(a)) {
         unsigned speed = u_speed2(a, 1, 0);
         unsigned dist = pos_distance(a->head, a->tail, d->head, d->tail);
         if (speed > 0 && dist > speed + 1) /* t /= 1.5 * dist / speed */
@@ -523,7 +530,7 @@ bval u_threat(const Battle *b, const BattleUnit *a, const BattleUnit *d)
     }
     if (u_double_attack(b, a)) {
         uint32_t ret = 0;
-        if (!u_has(a, MF_NO_ENEMY_RETALIATION) && !(u_archer(a) && !u_hand_fighting(b, a)))
+        if (!u_tower(d) && !u_has(a, MF_NO_ENEMY_RETALIATION) && !(u_archer(a) && !u_hand_fighting(b, a)))
             ret = u_estimate_retaliation(d, dmg);
         if (ret > 0) {
             if (ret < a->hp) /* t += t * (1 - min(ret / hp, 1)) */

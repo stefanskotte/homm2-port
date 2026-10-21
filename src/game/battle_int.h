@@ -157,6 +157,26 @@ int can_surrender_side(const Battle *b, int side);
 uint32_t surrender_cost_side(const Battle *b, int side);
 void units_remove_dead(Battle *b, BattleEvents *ev);
 
+/* --- sieges (battle_siege.c) --- */
+static inline int u_tower(const BattleUnit *u) { return (u->modes & BU_TOWER) != 0; }
+enum { SW_CATAPULT, SW_EARTHQUAKE }; /* SiegeWeaponType */
+void siege_setup(Battle *b, const BattleSetup *s);
+int siege_castle_index(int c);                        /* Board::isCastleIndex */
+int siege_out_of_walls_index(int c);                  /* Board::isOutOfWallsIndex */
+int siege_unit_out_of_walls(const BattleUnit *u);     /* Unit::isOutOfCastleWalls */
+/* Board::isMoatIndex with the moat built (all of fheroes2's uses check isMoatBuilt) */
+int siege_moat(const Battle *b, int c, const BattleUnit *u);
+int siege_shooting_penalty(const Battle *b, const BattleUnit *a, const BattleUnit *d);
+void siege_set_passability(Battle *b, const BattleUnit *u); /* Bridge::SetPassability */
+int siege_bridge_need_down(const Battle *b, const BattleUnit *u, int dst);
+int siege_bridge_allow_up(const Battle *b);
+void siege_bridge_move(Battle *b, int ui, unsigned state, int step, BattleEvents *ev);
+void siege_turn_actions(Battle *b, int cur, BattleEvents *ev); /* catapult and towers in Turns */
+int siege_condition(const Battle *b, unsigned target, int weapon); /* getCastleDefenseStructureCondition */
+void siege_earthquake(Battle *b, int side, BattleEvents *ev);
+void siege_earthquake_range(unsigned power, unsigned *lo, unsigned *hi); /* getEarthquakeDamageRange */
+int siege_any_tower(const Battle *b);                 /* Arena::isAnyTowerPresent */
+
 /* --- AI (battle_ai.c) --- */
 int ai_command(Battle *b, BattleCommand *out);
 

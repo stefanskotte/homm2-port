@@ -5,7 +5,8 @@
  * (Arena::GetTargetsForSpell, chain lightning, summoning) and battle_arena.cpp
  * (isDisableCastSpell, the graveyard).
  *
- * TODO: Mirror Image (refused), Earthquake (sieges only), spells from spell scrolls. */
+ * Earthquake (sieges only) is in battle_siege.c. TODO: Mirror Image (refused), spells from
+ * spell scrolls. */
 #include "battle_int.h"
 
 #include <string.h>
@@ -470,7 +471,7 @@ int spell_disabled(const Battle *b, int side, unsigned spell)
     if (spell == SPELL_NONE)
         return 0;
     if (spell == SPELL_EARTHQUAKE)
-        return 1; /* only in sieges (TODO) */
+        return !b->siege.active; /* "That spell will have no effect!" outside a siege */
     if (spell == SPELL_MIRRORIMAGE)
         return 1; /* TODO Mirror Image */
     if (sp_has(spell, SPF_SUMMON)) {

@@ -536,7 +536,7 @@ void battle_write(Agg *const *aggs, int naggs, const Quant *q, const char *(*out
 {
     static const char *const misc[] = { "CMBTMISC", "TEXTBAR", "ARCH_MSL", "ORC__MSL", "TROLLMSL", "ELF__MSL",
                                         "DRUIDMSL", "HALFLMSL", "TITANMSL", "LICH_MSL" };
-    unsigned long bg = 0, obj = 0, heroes = 0, mon = 0, biggest = 0;
+    unsigned long bg = 0, obj = 0, heroes = 0, mon = 0, biggest = 0, fx = 0;
     unsigned i, nmon = 0;
     char name[16];
     for (i = 0; i < BTERRAIN_COUNT; i++) {
@@ -560,6 +560,8 @@ void battle_write(Agg *const *aggs, int naggs, const Quant *q, const char *(*out
     }
     for (i = 0; i < 7; i++)
         heroes += icn_write_obj(aggs, naggs, q, battle_flag_icn(i), outpath);
+    for (i = 0; battle_fx_icn(i); i++)
+        fx += icn_write_obj(aggs, naggs, q, battle_fx_icn(i), outpath);
     for (i = 1; i < BATTLE_MONSTERS; i++) {
         int nf = 0;
         unsigned long n = write_monster(aggs, naggs, q, i, outpath, &nf);
@@ -569,7 +571,7 @@ void battle_write(Agg *const *aggs, int naggs, const Quant *q, const char *(*out
         if (n > biggest)
             biggest = n;
     }
-    printf("  battle: %d backgrounds %lu KB, obstacles/bar/missiles %lu KB, heroes %lu KB, %u monsters %lu KB "
-           "(largest %lu KB)\n",
-           BTERRAIN_COUNT, bg / 1024, obj / 1024, heroes / 1024, nmon, mon / 1024, biggest / 1024);
+    printf("  battle: %d backgrounds %lu KB, obstacles/bar/missiles %lu KB, heroes %lu KB, spells/dialogs %lu KB, "
+           "%u monsters %lu KB (largest %lu KB)\n",
+           BTERRAIN_COUNT, bg / 1024, obj / 1024, heroes / 1024, fx / 1024, nmon, mon / 1024, biggest / 1024);
 }

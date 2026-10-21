@@ -14,9 +14,28 @@
 /* Fight b to the end and fill r; return 0 on success. NULL: battle_auto. */
 typedef int (*FightFn)(Battle *b, BattleResult *r, void *ctx);
 
-/* The battle for hero `hero` in r->battle. Applies the outcome to the world and fills out.
- * Returns 1 if the attacking hero won, 0 if it lost (or fled), -1 if the battle could not be
- * set up (a siege: not supported yet). Then call action_battle_done(w, r, won, &out->army[1]). */
+/* The battle for hero `hero` in r->battle. Applies the outcome to the world and fills out:
+ * the heroes' armies, experience and spell points, a lost hero leaves the map, surrender gold,
+ * and for a castle (Castle::ActionAfterBattle) the garrison: emptied when the attacker wins,
+ * else (no guest hero) the surviving defenders. Returns 1 if the attacking hero won, 0 if it
+ * lost (or fled), -1 if the battle could not be set up (an empty army) or fn failed. Then call
+ * action_battle_done(w, r, won, &out->army[1]) (a won siege captures the castle there). */
 int fight(World *w, int hero, const ActionResult *r, BattleResult *out, FightFn fn, void *ctx);
+
+/* Battle::Loader's setup of the battle in ab (fheroes2 Heroes::Action -> Battle::Loader):
+ * the attacking hero, the defending hero / monsters / garrison, and for a castle or town the
+ * castle's morale, luck and spell power bonuses for its defenders; a castle with BUILD_CASTLE
+ * is a siege (walls, towers, moat, catapult), its captain (BUILD_CAPTAIN) commands a garrison
+ * without a guest hero. A guest hero first takes the garrison into its army
+ * (Castle::ActionPreBattle): this changes the world (the hero's army and the garrison). The
+ * captain's HeroStats are static: s is valid until the next fight_setup. */
+void fight_setup(World *w, int hero, const ActBattle *ab, BattleSetup *s);
+/* Army::ArrangeForCastleDefense: a guest hero's army takes the garrison's troops; an AI hero
+ * squeezes in as many as it can (strongest first, merging its own stacks) and then reorders
+ * its army (AI::OptimizeTroopsOrder), a human's only fill its empty slots with the troops of
+ * the same slots. Returns 1 if anything moved. */
+int fight_arrange_castle_defense(Army *army, Army *garrison, int ai);
+/* Castle::GetHero: the hero standing in castle `castle` (index), -1. */
+int fight_castle_guest(const World *w, int castle);
 
 #endif

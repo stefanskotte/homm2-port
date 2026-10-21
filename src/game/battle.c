@@ -6,8 +6,11 @@
  * (NewTurn, PostKilledAction, PostAttackAction) and battle_main.cpp (Loader: the result,
  * necromancy).
  *
- * Differences from fheroes2: no sieges (TODO: towers, catapult, walls, moat, bridge), no
- * Mirror Image, no captains; the AI's limit of 50 rounds without deaths is counted per round
+ * The siege rules (catapult, towers, bridge, Earthquake) are in battle_siege.c; this file
+ * calls them from the turn order (Arena::Turns), the movement (moveUnit) and the spell cast.
+ *
+ * Differences from fheroes2: no Mirror Image; the AI's limit of 50 rounds without deaths is
+ * counted per round
  * here (fheroes2 counts on the attacker's turns, which is the same unless the attacker has no
  * unit able to act in a round). */
 #include "battle_int.h"
@@ -177,13 +180,13 @@ static int battle_valid(const Battle *b)
 
 int can_retreat_side(const Battle *b, int side)
 {
-    return b->f[side].has_hero && (side == 0 || !b->f[side].in_castle);
+    return b->f[side].has_hero && !b->f[side].captain && (side == 0 || !b->f[side].in_castle);
 }
 
 int can_surrender_side(const Battle *b, int side)
 {
-    /* TODO captains: a castle captain also accepts a surrender */
-    return b->f[side].has_hero && b->f[!side].has_hero;
+    /* CanSurrenderOpponent: a hero (not a captain) to a hero or a captain */
+    return b->f[side].has_hero && !b->f[side].captain && b->f[!side].has_hero;
 }
 
 uint32_t surrender_cost_side(const Battle *b, int side)
@@ -292,6 +295,7 @@ static void setup_force(Battle *b, int side, const BattleSide *s)
     int i;
 
     f->has_hero = s->hero != NULL;
+    f->captain = s->hero != NULL && s->captain;
     f->human = s->human;
     f->color = s->color;
     f->in_castle = s->in_castle;
@@ -304,7 +308,8 @@ static void setup_force(Battle *b, int side, const BattleSide *s)
         f->hero = *h;
         f->attack = (uint8_t)herostats_attack(h);
         f->defense = (uint8_t)herostats_defense(h);
-        f->power = (uint8_t)herostats_power(h);
+        m = herostats_power(h) + s->power_bonus; /* GetPowerModificator: the castle (Storm) */
+        f->power = (uint8_t)(m < 1 ? 1 : m > 255 ? 255 : m);
         f->knowledge = (uint8_t)herostats_knowledge(h);
         /* Heroes::getMoraleWithModifiers / getLuckWithModifiers */
         m = (int)herostats_skill_value(h, SK_LEADERSHIP) + s->morale_bonus + army_morale_mod(&s->army, h)
@@ -387,6 +392,7 @@ static void new_round(Battle *b, BattleEvents *ev)
     if (e)
         e->a = (int16_t)b->round;
     b->f[0].cast_this_round = b->f[1].cast_this_round = 0;
+    b->siege.cat_acted = b->siege.towers_acted = 0;
     for (i = 0; i < b->nunits; i++) { /* Unit::NewTurn */
         BattleUnit *u = &b->u[i];
         if (u_has(u, MF_HP_REGENERATION))
@@ -454,11 +460,18 @@ static void advance(Battle *b, BattleEvents *ev)
                     continue;
                 }
                 b->last_side = u->side;
+                siege_set_passability(b, u); /* Bridge::SetPassability for the acting unit */
                 return; /* waiting for its command */
             }
             b->cur = -1;
         }
         b->cur = (int8_t)next_unit(b);
+        if (b->siege.active) {
+            /* the catapult and the towers act before the unit's turn (Arena::Turns) */
+            siege_turn_actions(b, b->cur, ev);
+            if (!battle_valid(b))
+                continue;
+        }
         if (b->cur < 0) { /* nobody left to act: the next round */
             new_round(b, ev);
             continue;
@@ -494,14 +507,16 @@ int battle_init(Battle *b, const BattleSetup *s, uint32_t *seed, BattleEvents *e
     b->town = s->town;
     b->difficulty = s->difficulty;
     b->turns_left = 50;
-    if (s->siege) /* TODO sieges: walls, towers, catapult, moat, bridge */
-        return BATTLE_ERR_UNSUPPORTED;
     for (i = 0; i < 2; i++)
         setup_force(b, i, &s->side[i]);
     if (!force_valid(b, 0) || !force_valid(b, 1))
         return BATTLE_ERR_INVALID;
-    oseed = s->obstacle_seed ? s->obstacle_seed : rnd_next(&b->rng);
-    board_obstacles(b, s->ground, s->graveyard, &oseed);
+    if (s->siege) { /* the castle instead of obstacles */
+        siege_setup(b, s);
+    } else {
+        oseed = s->obstacle_seed ? s->obstacle_seed : rnd_next(&b->rng);
+        board_obstacles(b, s->ground, s->graveyard, &oseed);
+    }
     new_round(b, ev);
     advance(b, ev);
     return BATTLE_OK;
@@ -615,10 +630,52 @@ static int attack_ok(const Battle *b, int ai, int di, int dst, int tgt, int dir)
     return can_attack_from_cell(b, ai, idx);
 }
 
+/* The drawbridge during a walk (moveUnit without an interface): step by step it is lowered
+ * when the unit needs it (Bridge::NeedDown) and raised once 49/50 are free again (AllowUp).
+ * Records the changes (step numbers, states) and leaves the unit where it was. */
+static int bridge_walk(Battle *b, int ui, const int8_t *path, int n, int8_t *steps, uint8_t *states)
+{
+    BattleUnit *u = &b->u[ui];
+    int h0 = u->head, t0 = u->tail, k, m = 0;
+
+    for (k = 0; k < n && m < 8; k++) {
+        int idx = path[k];
+        if (siege_bridge_need_down(b, u, idx)) {
+            b->siege.bridge = BRIDGE_DOWN;
+            steps[m] = (int8_t)k, states[m++] = BRIDGE_DOWN;
+        }
+        if (u_wide(u) && u->tail == idx) { /* SetReflection( !isReflect ): turn around */
+            unit_set_pos(b, ui, u->tail, u->head);
+        } else {
+            int tl = -1;
+            if (u_wide(u))
+                tl = bd_neighbour(idx, u->reflect ? BD_RIGHT : BD_LEFT);
+            unit_set_pos(b, ui, idx, tl);
+        }
+        if (m < 8 && siege_bridge_allow_up(b)) {
+            b->siege.bridge = BRIDGE_UP;
+            steps[m] = (int8_t)(k + 1), states[m++] = BRIDGE_UP;
+        }
+    }
+    unit_set_pos(b, ui, h0, t0);
+    return m;
+}
+
+static void bridge_events(Battle *b, int ui, const int8_t *steps, const uint8_t *states, int m, int down, BattleEvents *ev)
+{
+    int k;
+
+    for (k = 0; k < m; k++)
+        if ((states[k] == BRIDGE_DOWN) == down)
+            siege_bridge_move(b, ui, states[k], steps[k], ev);
+}
+
 static void move_unit(Battle *b, int ui, int dst, BattleEvents *ev)
 {
     BattleUnit *u = &b->u[ui];
-    int h, t, fh, ft, was;
+    int h, t, fh, ft, was, nb = 0;
+    int8_t bsteps[8];
+    uint8_t bstates[8], bridge0 = b->siege.bridge, bridge1 = bridge0;
     BattleEvent *e;
 
     if (dst < 0 || !pos_reachable(b, ui, dst, -1, &h, &t))
@@ -635,11 +692,16 @@ static void move_unit(Battle *b, int ui, int dst, BattleEvents *ev)
         }
         fh = h;
         ft = t;
+        if (b->siege.active && (siege_bridge_need_down(b, u, fh) || (u_wide(u) && siege_bridge_need_down(b, u, ft))))
+            siege_bridge_move(b, ui, BRIDGE_DOWN, 0, ev); /* lowered for the landing */
         e = ev_add(ev, BE_FLY, ui);
         if (e) {
             e->a = (int16_t)fh;
             e->b = (int16_t)ft;
         }
+        unit_set_pos(b, ui, fh, ft);
+        if (siege_bridge_allow_up(b))
+            siege_bridge_move(b, ui, BRIDGE_UP, 1, ev);
     } else {
         int8_t path[BATTLE_MAX_PATH];
         int n = bpath_build(b, ui, h, t, path), initial = u->head;
@@ -654,12 +716,23 @@ static void move_unit(Battle *b, int ui, int dst, BattleEvents *ev)
             fh = path[n - 1];
             ft = -1;
         }
+        if (b->siege.active && b->siege.bridge != BRIDGE_DESTROYED) {
+            nb = bridge_walk(b, ui, path, n, bsteps, bstates);
+            bridge1 = b->siege.bridge;
+            b->siege.bridge = bridge0; /* the events set it again */
+            bridge_events(b, ui, bsteps, bstates, nb, 1, ev);
+        }
         e = ev_add(ev, BE_MOVE, ui);
         if (e) {
             e->npath = (uint8_t)n;
             memcpy(e->path, path, (size_t)n);
             e->a = (int16_t)fh;
             e->b = (int16_t)ft;
+        }
+        if (nb) {
+            unit_set_pos(b, ui, fh, ft);
+            bridge_events(b, ui, bsteps, bstates, nb, 0, ev);
+            b->siege.bridge = bridge1;
         }
     }
     unit_set_pos(b, ui, fh, ft);
@@ -933,7 +1006,7 @@ static int do_cast(Battle *b, const BattleCommand *c, BattleEvents *ev)
     BattleForce *f = &b->f[side];
     BattleEvent *e;
 
-    if (spell == SPELL_EARTHQUAKE || spell == SPELL_MIRRORIMAGE)
+    if (spell == SPELL_MIRRORIMAGE)
         return BATTLE_ERR_UNSUPPORTED;
     if (!battle_can_cast(b, spell, sp_has(spell, SPF_NOFOCUS) ? -1 : c->cell))
         return BATTLE_ERR_INVALID;
@@ -962,7 +1035,9 @@ static int do_cast(Battle *b, const BattleCommand *c, BattleEvents *ev)
             e->b = sp_has(spell, SPF_NOFOCUS) ? -1 : c->cell;
             e->side = (uint8_t)side;
         }
-        if (sp_has(spell, SPF_SUMMON)) {
+        if (spell == SPELL_EARTHQUAKE) {
+            siege_earthquake(b, side, ev); /* _applyActionSpellEarthquake */
+        } else if (sp_has(spell, SPF_SUMMON)) {
             if (spell_summon(b, side, spell, ev) != BATTLE_OK)
                 return BATTLE_ERR_INVALID;
         } else {
@@ -1260,13 +1335,13 @@ int battle_over(const Battle *b, BattleResult *r)
                 continue;
             exp += u_monster_hp(u) * (uint32_t)(u->initial < u->dead ? u->initial : u->dead);
         }
-        if (b->f[!s].has_hero && !(b->f[!s].result & (BR_RETREAT | BR_SURRENDER)))
-            exp += 500;
+        if (b->f[!s].has_hero && !b->f[!s].captain && !(b->f[!s].result & (BR_RETREAT | BR_SURRENDER)))
+            exp += 500; /* a defeated hero (isHeroes: not a captain) */
         if (s == 0 && b->town)
             exp += 500;
         r->exp[s] = exp;
         r->spell_points[s] = b->f[s].has_hero ? b->f[s].hero.spell_points : 0;
-        r->hero_lost[s] = b->f[s].has_hero && (b->f[s].result & BR_LOSS)
+        r->hero_lost[s] = b->f[s].has_hero && !b->f[s].captain && (b->f[s].result & BR_LOSS)
                           && !(b->f[s].result & (BR_RETREAT | BR_SURRENDER));
     }
     /* Force::syncOriginalArmy */

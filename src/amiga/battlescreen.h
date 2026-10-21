@@ -45,7 +45,8 @@ enum {
     BS_IN_DOWN,  /* left button pressed at x, y */
     BS_IN_UP,    /* left button released at x, y: a click (fheroes2 MouseClickLeft) */
     BS_IN_RIGHT, /* right button pressed at x, y */
-    BS_IN_KEY    /* raw key code (key down) */
+    BS_IN_KEY,   /* raw key code (key down) */
+    BS_IN_RIGHT_UP /* right button released (ends a right-click information) */
 };
 typedef struct {
     UBYTE kind;
@@ -58,7 +59,10 @@ enum {
     BS_PHASE_ANIM,   /* animating a command's events */
     BS_PHASE_TURN,   /* a human unit's turn: waiting for input */
     BS_PHASE_DIALOG, /* a question or message is open */
-    BS_PHASE_RESULT  /* the battle result dialog is open */
+    BS_PHASE_RESULT, /* the battle result dialog is open */
+    BS_PHASE_BOOK,   /* the spell book is open */
+    BS_PHASE_HERO,   /* the hero dialog (or the surrender offer) is open */
+    BS_PHASE_SPELL   /* a human turn, choosing the target of a spell */
 };
 
 /* Test hook: called every frame; may fill *in with one input event and return 1 (it is
@@ -75,6 +79,7 @@ typedef struct {
     UBYTE grid;             /* draw the hex grid (fheroes2 option, on by default) */
     UBYTE auto_combat;      /* human sides are played by the AI from the start */
     UBYTE no_result_dialog; /* do not show the result dialog (the caller shows its own) */
+    BYTE castle_race;       /* a siege: R_* of the castle (its pictures); -1: the defender's race */
     void (*restore)(void *user); /* see above; NULL: blank display on return */
     void *restore_user;
     BsHookFn hook;          /* NULL normally */
@@ -100,5 +105,12 @@ BOOL battlescreen_chip_ok(void);
 
 /* Free the blank copper list (at program exit). */
 void battlescreen_free(void);
+
+/* For tests: the animation running now ("Fireball", "morale+", "luck-", "lichcloud"...) and
+ * the battle clock's ms since it began; NULL when none. */
+const char *battlescreen_anim(ULONG *ms);
+/* For tests, while the spell book is open: where to click for spell. 1: its picture on the
+ * pages shown, 2: the page button towards it, 0: it is not in the book. */
+int battlescreen_book_point(int spell, WORD *x, WORD *y);
 
 #endif

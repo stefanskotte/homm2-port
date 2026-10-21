@@ -28,12 +28,12 @@ PTPLAYER_O := build/obj/ptplayer_os.o
 GAME_SRC := src/game/action.c src/game/acttext.c src/game/ai.c src/game/aibattle.c src/game/aipath.c src/game/army.c src/game/castle.c src/game/fight.c src/game/fog.c src/game/fogtile.c \
             src/game/ground.c src/game/herodata.c src/game/kingdom.c src/game/mapedit.c src/game/mapinfo.c src/game/monster.c src/game/objinfo.c \
             src/game/objtab.c src/game/pass.c src/game/path.c src/game/randobj.c src/game/randtab.c src/game/rnd.c src/game/save.c \
-            src/game/battle.c src/game/battle_ai.c src/game/battle_board.c src/game/battle_path.c src/game/battle_spell.c \
+            src/game/battle.c src/game/battle_ai.c src/game/battle_board.c src/game/battle_path.c src/game/battle_siege.c src/game/battle_spell.c \
             src/game/battle_unit.c src/game/route.c src/game/tilestate.c src/game/turn.c src/game/world.c
 SCROLL_SRC := src/amiga/scroll.c src/amiga/assets.c src/conv/mp2.c src/conv/io.c src/amiga/blit.c src/amiga/display.c src/amiga/mapcomp.c \
               src/amiga/pointer.c src/amiga/ring.c src/amiga/sprpanel.c src/amiga/heroview.c \
               src/amiga/text.c src/amiga/panelinfo.c src/amiga/dialog.c src/amiga/fogdraw.c src/amiga/panellist.c \
-              src/amiga/battlegfx.c src/amiga/battlescreen.c src/amiga/castlescreen.c src/amiga/castleinfo.c src/conv/battledef.c \
+              src/amiga/battlegfx.c src/amiga/battlescreen.c src/amiga/battlespell.c src/amiga/battlebook.c src/amiga/castlescreen.c src/amiga/castleinfo.c src/conv/battledef.c \
               src/amiga/audio.c src/amiga/fscreen.c src/amiga/gamefiles.c src/amiga/menuscreen.c $(PTPLAYER_O) $(GAME_SRC)
 AMIGA_H  := $(wildcard src/amiga/*.h) $(wildcard src/game/*.h) src/common/layout.h
 
@@ -79,7 +79,8 @@ battletest: build/hd/battleview
 	emu/run.sh tests/battleview.autorun 600 battle
 
 # Battle screen (src/amiga/battlescreen.c): whole battles, AI and scripted human, with screenshots.
-BATTLEPLAY_SRC := src/probe/battleplay.c src/amiga/battlescreen.c src/amiga/battlegfx.c src/amiga/assets.c src/amiga/display.c \
+BATTLEPLAY_SRC := src/probe/battleplay.c src/amiga/battlescreen.c src/amiga/battlespell.c src/amiga/battlebook.c \
+                  src/amiga/battlegfx.c src/amiga/assets.c src/amiga/display.c \
                   src/amiga/text.c src/amiga/pointer.c src/amiga/blit.c src/amiga/dialog.c src/conv/battledef.c src/conv/mp2.c \
                   src/conv/io.c src/amiga/audio.c $(PTPLAYER_O) $(GAME_SRC)
 build/hd/battleplay: $(BATTLEPLAY_SRC) $(AMIGA_H) src/conv/battledef.h
@@ -88,6 +89,12 @@ build/hd/battleplay: $(BATTLEPLAY_SRC) $(AMIGA_H) src/conv/battledef.h
 
 battleplay: build/hd/battleplay
 	emu/run.sh tests/battleplay.autorun 900 bplay
+
+# The spells (book, hero dialog, the animations) and the sieges on the battle screen.
+battlespells: build/hd/battleplay
+	emu/run.sh tests/battlespells.autorun 1500 bspell
+battlesiege: build/hd/battleplay
+	emu/run.sh tests/battlesiege.autorun 900 bsiege
 
 # Test rig helper: mouse clicks for unattended runs of the Installer and requesters.
 build/hd/inclick: src/probe/inclick.c
@@ -171,4 +178,4 @@ clean:
 	rm -rf build/host build/hd/scroll build/hd/Heroes2 build/hd/Heroes2.game build/hd/h2conv build/hd/copdump build/hd/disptest build/hd/battleview build/hd/battleplay build/hd/data build/hd/data-spr \
 	       build/hd/maps build/conv-out build/host/h2sound build/hd/h2sound build/hd/soundtest build/obj
 
-.PHONY: battletest battleplay soundtest all convert scrolltest herotest castletest menutest launchtest package installtest clean
+.PHONY: battletest battleplay battlespells battlesiege soundtest all convert scrolltest herotest castletest menutest launchtest package installtest clean

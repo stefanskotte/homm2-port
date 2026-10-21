@@ -4,6 +4,16 @@
  *                 test hook (mouse moves, presses, releases on the cells / the SKIP button),
  *                 so the cursor, status texts and click handling are exercised;
  *   3. "retreat": the human retreats with R and answers the question with Return.
+ *   4. "spells":  (ONLY 4) a Wizard with a full spell book against a Warlock that casts too: the
+ *                 hero dialog (and Cast from it), the spell book (its pages, a right-click
+ *                 spell description), a spell per round from a list (damage, area, buffs,
+ *                 Teleport, mass spells, summoning) with screenshots of the animations, the
+ *                 morale and luck animations (+3 / -3 bonuses), the surrender offer (declined).
+ *   7.    "spells2": (ONLY 7) the same, from the 10th spell of the list on (one spell a round: a
+ *                 battle is too short for the whole list).
+ *   5, 6. "siege": (ONLY 5 / 6) both sides by the AI at a Knight castle (Fortifications, moat,
+ *                 turrets, captain) and at a Warlock castle: the castle, the catapult, the towers,
+ *                 the bridge, Earthquake, with screenshots; battle_auto's time for the same battle.
  * Screenshots through the test rig (HOMM2:out/shot.<label>), frame times, chip RAM.
  *
  * usage: battleplay DIR/A [NOSHOTS/S] [MAPCHIP/N KB: leave only that much chip RAM free,
@@ -23,6 +33,9 @@
 #include "../game/battle.h"
 #include "../game/herodata.h"
 #include "../game/monster.h"
+#include "../game/army.h"
+#include "../game/castle.h"
+#include "../game/gamedefs.h"
 
 unsigned long __stack = 65536;
 
@@ -65,7 +78,7 @@ static void shot(const char *label)
 /* ---------------------------------------------------------------- the script */
 
 typedef struct {
-    int mode;            /* 1 ai, 2 human, 3 retreat */
+    int mode;            /* 1 ai, 2 human, 3 retreat, 4 spells */
     ULONG frame;         /* hook calls */
     int turn_frames;     /* frames into the current phase */
     int last_phase;
@@ -74,6 +87,13 @@ typedef struct {
     WORD tx, ty;
     int dialogs, results;
     BOOL shot_attack, shot_shoot, shot_move;
+    /* spells */
+    int plan, casting, cstep, casts, popup_done, page_done, hero_done, surrender_done, target_done;
+    int tele_src, last_cur, last_round;
+    const char *tag;
+    int tag_shots, anim_shots;
+    char seen[16][16];
+    int nseen;
 } Script;
 
 static void cell_point(int cell, unsigned ba, WORD *x, WORD *y)
@@ -159,18 +179,27 @@ static int plan_click(const Battle *b, WORD *x, WORD *y, UWORD *key, int *what)
     }
 }
 
+static int hook_spells(Script *s, const Battle *b, int phase, BsInput *in);
+
 static int hook(void *user, const Battle *b, int phase, BsInput *in)
 {
     Script *s = (Script *)user;
     s->frame++;
-    if (phase != s->last_phase) {
+    if (phase != s->last_phase || (phase == BS_PHASE_TURN && (b->cur != s->last_cur || b->round != s->last_round))) {
         s->last_phase = phase;
+        s->last_cur = b->cur;
+        s->last_round = b->round;
         s->turn_frames = 0;
         s->step = 0;
         if (phase == BS_PHASE_TURN)
             s->turns++;
     }
     s->turn_frames++;
+    if (s->mode >= 4) {
+        int r = hook_spells(s, b, phase, in);
+        if (r >= 0)
+            return r;
+    }
     switch (phase) {
     case BS_PHASE_ANIM:
         if (s->frame == 20)
@@ -259,6 +288,288 @@ static int hook(void *user, const Battle *b, int phase, BsInput *in)
     return 0;
 }
 
+/* ---------------------------------------------------------------- the spells */
+
+static const int spell_plan[] = {
+    SPELL_LIGHTNINGBOLT, SPELL_BLESS, SPELL_FIREBALL, SPELL_CHAINLIGHTNING, SPELL_COLDRAY, SPELL_HASTE,
+    SPELL_DISRUPTINGRAY, SPELL_TELEPORT, SPELL_DEATHRIPPLE, SPELL_COLDRING, SPELL_METEORSHOWER, SPELL_HOLYWORD,
+    SPELL_BLOODLUST, SPELL_ELEMENTALSTORM, SPELL_ARROW, SPELL_SHIELD, SPELL_SUMMONEELEMENT, SPELL_MASSHASTE,
+    SPELL_ARMAGEDDON, SPELL_STONESKIN, SPELL_CURSE, SPELL_SLOW, SPELL_RESURRECT, SPELL_FIREBLAST,
+};
+#define NPLAN ((int)(sizeof spell_plan / sizeof *spell_plan))
+
+/* a cell for spell: an enemy (damage, curses), an own unit (blessings), a free cell beside an
+ * enemy (Cold Ring), a grave (Resurrect); -1 none */
+static int spell_cell(const Battle *b, int sp)
+{
+    const SpellInfo *si = spell_info((unsigned)sp);
+    int c, i, best = -1;
+    BOOL friends = (si->flags & SPF_FRIENDS) != 0 || sp == SPELL_TELEPORT;
+    if (sp == SPELL_COLDRING) {
+        for (i = 0; i < b->nunits; i++) {
+            const BattleUnit *u = &b->u[i];
+            if (u->side != 1 || !u->count)
+                continue;
+            for (c = 0; c < BATTLE_CELLS; c++)
+                if (b->at[c] < 0 && !b->obj[c] && battle_cell_distance(c, u->head) == 1 && battle_can_cast(b, (unsigned)sp, c))
+                    return c;
+        }
+        return -1;
+    }
+    for (c = 0; c < BATTLE_CELLS; c++) {
+        int o = b->at[c];
+        if (!battle_can_cast(b, (unsigned)sp, c))
+            continue;
+        if (sp == SPELL_RESURRECT) {
+            if (o < 0)
+                return c;
+            continue;
+        }
+        if (o < 0 || b->u[o].head != c || (b->u[o].side == 0) != friends || (b->u[o].modes & BU_SUMMONED))
+            continue;
+        if (best < 0 || b->u[o].count > b->u[b->at[best]].count)
+            best = c; /* the biggest stack */
+    }
+    return best;
+}
+
+static BOOL seen_tag(Script *s, const char *t)
+{
+    int i;
+    for (i = 0; i < s->nseen; i++)
+        if (!strcmp(s->seen[i], t))
+            return TRUE;
+    if (s->nseen < 16) {
+        strncpy(s->seen[s->nseen], t, 15);
+        s->seen[s->nseen++][15] = 0;
+    }
+    return FALSE;
+}
+
+static void click(Script *s, BsInput *in, int kind, WORD x, WORD y)
+{
+    (void)s;
+    in->kind = (UBYTE)kind;
+    in->x = x;
+    in->y = y;
+}
+
+static void hero_point(int side, WORD *x, WORD *y)
+{
+    WORD px, py;
+    for (py = 100; py < 300; py += 4)
+        for (px = side ? 639 : 0; side ? px > 500 : px < 140; px += side ? -4 : 4)
+            if (bgfx_hero_at(px, py) == side) {
+                *x = (WORD)(px + (side ? -10 : 10));
+                *y = (WORD)(py + 20);
+                return;
+            }
+    *x = side ? 600 : 40, *y = 200;
+}
+
+/* The spell scenario's moves; returns -1 to fall back on the normal script. */
+static int hook_spells(Script *s, const Battle *b, int phase, BsInput *in)
+{
+    ULONG ms;
+    const char *tag = battlescreen_anim(&ms);
+    char label[48];
+    /* screenshots of the animations: two per kind of animation */
+    if (tag && tag != s->tag) {
+        s->tag = tag;
+        s->tag_shots = seen_tag(s, tag) ? 2 : 0;
+    }
+    if (tag && s->tag_shots < 2 && s->anim_shots < 60) {
+        static const ULONG at[2] = { 350, 1100 };
+        if (ms >= at[s->tag_shots]) {
+            int i;
+            strcpy(label, "anim-");
+            strcat(label, tag);
+            for (i = 0; label[i]; i++)
+                if (label[i] == ' ' || label[i] == '+' || label[i] == '-')
+                    label[i] = label[i] == '+' ? 'P' : label[i] == '-' && i > 4 ? 'M' : label[i] == ' ' ? '_' : label[i];
+            strcat(label, s->tag_shots ? "-2" : "-1");
+            shot(label);
+            s->tag_shots++;
+            s->anim_shots++;
+        }
+    }
+    if (!tag)
+        s->tag = NULL;
+    if (s->mode != 4 && s->mode != 7)
+        return -1;
+    switch (phase) {
+    case BS_PHASE_TURN:
+        if (b->u[b->cur].side != 0)
+            return -1;
+        if (!s->surrender_done && b->round >= 4) {
+            if (s->turn_frames == 4) {
+                in->kind = BS_IN_KEY;
+                in->code = 0x21; /* S */
+                s->surrender_done = 1;
+                return 1;
+            }
+            return 0;
+        }
+        if (b->f[0].cast_this_round || s->plan >= NPLAN) {
+            /* a long battle: only the archers fight, the others wait */
+            if (b->u[b->cur].monster == MON_ARCHER && s->mode == 4)
+                return -1;
+            if (s->turn_frames == 3) {
+                in->kind = BS_IN_KEY;
+                in->code = 0x40; /* Space: skip */
+                return 1;
+            }
+            return 0;
+        }
+        while (s->plan < NPLAN && !battle_can_cast(b, (unsigned)spell_plan[s->plan], -1))
+            s->plan++;
+        if (s->plan >= NPLAN)
+            return -1;
+        if (!(spell_info((unsigned)spell_plan[s->plan])->flags & SPF_NOFOCUS) && spell_cell(b, spell_plan[s->plan]) < 0) {
+            s->plan++;
+            return 0;
+        }
+        if (!s->hero_done) {
+            /* the first time through the hero dialog: click the hero, Cast Spell there */
+            if (s->turn_frames == 4) {
+                hero_point(0, &s->tx, &s->ty);
+                click(s, in, BS_IN_MOVE, s->tx, s->ty);
+                return 1;
+            }
+            if (s->turn_frames == 7 || s->turn_frames == 9) {
+                click(s, in, s->turn_frames == 7 ? BS_IN_DOWN : BS_IN_UP, s->tx, s->ty);
+                return 1;
+            }
+            if (s->turn_frames == 40) /* no dialog came: on with the key */
+                s->hero_done = 1;
+            return 0;
+        }
+        if (s->turn_frames == 4) {
+            in->kind = BS_IN_KEY;
+            in->code = 0x33; /* C */
+            s->casting = 1;
+            return 1;
+        }
+        return 0;
+    case BS_PHASE_HERO:
+        if (s->turn_frames == 6 && !s->hero_done) {
+            shot("hero-dialog");
+            return 0;
+        }
+        if (s->turn_frames == 6 && s->surrender_done == 1) {
+            shot("surrender");
+            s->surrender_done = 2;
+            return 0;
+        }
+        if (s->turn_frames == 9) {
+            in->kind = BS_IN_KEY;
+            if (!s->hero_done) {
+                in->code = 0x33; /* C: Cast Spell */
+                s->hero_done = 1;
+                s->casting = 1;
+            } else
+                in->code = 0x45; /* Esc */
+            return 1;
+        }
+        return 0;
+    case BS_PHASE_BOOK: {
+        WORD x, y;
+        int r, sp = s->plan < NPLAN ? spell_plan[s->plan] : SPELL_NONE;
+        if (s->turn_frames < 6)
+            return 0;
+        if (!s->popup_done) {
+            if (s->turn_frames == 6)
+                shot("book");
+            if (s->turn_frames == 8 && battlescreen_book_point(sp, &x, &y) == 1) {
+                click(s, in, BS_IN_RIGHT, x, y);
+                s->popup_done = 1;
+                return 1;
+            }
+            return 0;
+        }
+        if (s->popup_done == 1) {
+            s->popup_done = 2;
+            s->turn_frames = 0;
+            return 0;
+        }
+        if (!s->page_done && s->turn_frames == 8) {
+            /* the next page and back */
+            WORD bx, by;
+            if (battlescreen_book_point(SPELL_SUMMONEELEMENT, &bx, &by) == 2) {
+                click(s, in, BS_IN_UP, bx, by);
+                s->page_done = 1;
+                return 1;
+            }
+            s->page_done = 3;
+        }
+        if (s->page_done == 1 && s->turn_frames == 14) {
+            shot("book-page2");
+            s->page_done = 2;
+        }
+        if (s->turn_frames % 6 == 0 && (r = battlescreen_book_point(sp, &x, &y)) != 0) {
+            click(s, in, s->cstep == 2 ? BS_IN_UP : BS_IN_DOWN, x, y);
+            s->cstep = s->cstep == 2 ? 0 : 2;
+            if (in->kind == BS_IN_UP && r == 1)
+                s->casts++, s->plan++, s->tele_src = -1;
+            return 1;
+        }
+        if (s->turn_frames > 60) { /* not there: close it */
+            in->kind = BS_IN_KEY;
+            in->code = 0x45;
+            s->plan++;
+            return 1;
+        }
+        return 0;
+    }
+    case BS_PHASE_SPELL: {
+        int sp = spell_plan[s->plan - 1], c = -1;
+        WORD x, y;
+        if (sp == SPELL_TELEPORT && s->tele_src >= 0) {
+            /* a free cell in the middle */
+            int k;
+            for (k = 49; k < 99 && c < 0; k++)
+                if (b->at[k] < 0 && !b->obj[k] && b->at[k + 1 < 99 ? k + 1 : k] < 0)
+                    c = k;
+        } else
+            c = spell_cell(b, sp);
+        if (c < 0) {
+            in->kind = BS_IN_KEY;
+            in->code = 0x45; /* Esc: no target after all */
+            return 1;
+        }
+        cell_point(c, BA_CENTER, &x, &y);
+        if (s->turn_frames == 3) {
+            click(s, in, BS_IN_MOVE, x, y);
+            return 1;
+        }
+        if (s->turn_frames == 6 && !s->target_done) {
+            shot("spell-target");
+            s->target_done = 1;
+        }
+        if (s->turn_frames == 8) {
+            click(s, in, BS_IN_DOWN, x, y);
+            return 1;
+        }
+        if (s->turn_frames == 10) {
+            click(s, in, BS_IN_UP, x, y);
+            if (sp == SPELL_TELEPORT && s->tele_src < 0)
+                s->tele_src = c, s->turn_frames = 0;
+            return 1;
+        }
+        return 0;
+    }
+    case BS_PHASE_DIALOG:
+        if (s->popup_done == 1 && s->turn_frames == 6) {
+            shot("book-popup");
+            click(s, in, BS_IN_RIGHT_UP, 0, 0);
+            return 1;
+        }
+        return -1;
+    default:
+        return -1;
+    }
+}
+
 /* ---------------------------------------------------------------- the battles */
 
 static void add(Army *a, unsigned mon, unsigned n)
@@ -291,8 +602,26 @@ static int run(int mode, const char *dir)
     int rc;
 
     memset(&setup, 0, sizeof setup);
-    herostats_new(&hero[0], HERO_LORDKILBURN, &seed);
-    herostats_new(&hero[1], HERO_THUNDAX, &seed);
+    herostats_new(&hero[0], mode == 4 || mode == 7 ? HERO_MYRA : HERO_LORDKILBURN, &seed);
+    herostats_new(&hero[1], mode == 4 || mode == 7 ? HERO_ARIE : HERO_THUNDAX, &seed);
+    if (mode == 4 || mode == 7) {
+        /* a full spell book for the human Wizard, some spells for the Warlock */
+        static const int enemy_spells[] = { SPELL_LIGHTNINGBOLT, SPELL_SLOW, SPELL_CURSE, SPELL_BLIND, SPELL_FIREBALL,
+                                            SPELL_HASTE, SPELL_BLOODLUST };
+        int k;
+        herostats_add_artifact(&hero[0], ART_MAGIC_BOOK);
+        herostats_add_artifact(&hero[1], ART_MAGIC_BOOK);
+        for (k = 0; k < NPLAN; k++)
+            hero[0].spells[spell_plan[k] / 32] |= 1u << (spell_plan[k] % 32);
+        for (k = 0; k < (int)(sizeof enemy_spells / sizeof *enemy_spells); k++)
+            hero[1].spells[enemy_spells[k] / 32] |= 1u << (enemy_spells[k] % 32);
+        hero[0].knowledge = 50;
+        hero[0].power = 2;
+        hero[0].spell_points = 500;
+        hero[1].knowledge = 10;
+        hero[1].power = 3;
+        hero[1].spell_points = 100;
+    }
     setup.side[0].hero = &hero[0];
     setup.side[0].color = C_BLUE;
     setup.side[0].spread = 1;
@@ -314,7 +643,48 @@ static int run(int mode, const char *dir)
     add(&setup.side[1].army, MON_ORC, 12);
     add(&setup.side[1].army, MON_WOLF, 6);
     add(&setup.side[1].army, MON_OGRE, 4);
-    setup.ground = mode == 2 ? 0x002 : 0x080; /* snow, grass */
+    if (mode == 4 || mode == 7) {
+        /* bigger armies for a longer battle; undead for Holy Word; morale and luck both ways */
+        army_clear(&setup.side[0].army);
+        add(&setup.side[0].army, MON_ARCHER, 40);
+        add(&setup.side[0].army, MON_TITAN, 15);
+        add(&setup.side[0].army, MON_CRUSADER, 30);
+        add(&setup.side[0].army, MON_PEASANT, 300);
+        add(&setup.side[0].army, MON_VETERAN_PIKEMAN, 60);
+        army_clear(&setup.side[1].army);
+        add(&setup.side[1].army, MON_IRON_GOLEM, 25);
+        add(&setup.side[1].army, MON_ORC, 20);
+        add(&setup.side[1].army, MON_SKELETON, 80);
+        add(&setup.side[1].army, MON_LICH, 5);
+        add(&setup.side[1].army, MON_STEEL_GOLEM, 15);
+        setup.side[1].in_castle = 1; /* the Warlock may not run away */
+        setup.side[0].morale_bonus = 3;
+        setup.side[0].luck_bonus = 3;
+        setup.side[1].morale_bonus = -3;
+        setup.side[1].luck_bonus = -3;
+    }
+    if (mode == 5 || mode == 6) {
+        /* a siege, the AI on both sides */
+        setup.side[0].human = 0;
+        setup.siege = 1;
+        setup.town = 1;
+        setup.castle_race = mode == 5 ? R_KNIGHT : R_WARLOCK;
+        setup.castle_buildings = BUILD_CASTLE | BUILD_LEFTTURRET | BUILD_RIGHTTURRET | BUILD_MAGEGUILD1 | BUILD_MAGEGUILD2 |
+                                 (mode == 5 ? BUILD_MOAT | BUILD_SPEC | BUILD_CAPTAIN : 0);
+        setup.castle_count = 14;
+        herostats_add_artifact(&hero[0], ART_MAGIC_BOOK);
+        hero[0].spells[SPELL_EARTHQUAKE / 32] |= 1u << (SPELL_EARTHQUAKE % 32);
+        hero[0].knowledge = 10;
+        hero[0].spell_points = 100;
+        army_clear(&setup.side[1].army);
+        add(&setup.side[1].army, MON_GOBLIN, 30);
+        add(&setup.side[1].army, MON_ORC, 10);
+        add(&setup.side[1].army, MON_WOLF, 5);
+        if (mode == 6) {
+            setup.side[1].hero = NULL; /* the garrison alone */
+        }
+    }
+    setup.ground = mode == 2 ? 0x002 : mode == 4 || mode == 7 ? 0x001 : mode >= 5 ? 0x040 : 0x080; /* snow, desert, dirt, grass */
     setup.difficulty = 1;
     setup.obstacle_seed = 777u + (uint32_t)mode;
     if ((rc = battle_init(&battle, &setup, &seed, NULL)) != BATTLE_OK) {
@@ -332,11 +702,39 @@ static int run(int mode, const char *dir)
     c.trees = mode == 3;
     c.hook = hook;
     c.hook_user = &sc;
-    prefix = mode == 1 ? "ai-" : mode == 2 ? "human-" : "retreat-";
+    prefix = mode == 1 ? "ai-" : mode == 2 ? "human-" : mode == 3 ? "retreat-" : mode == 4 ? "spells-" : mode == 5 ? "siegek-"
+                                                                          : mode == 6 ? "siegew-" : "spells2-";
+    c.castle_race = (BYTE)(mode == 5 || mode == 6 ? setup.castle_race : -1);
+    if (mode == 7) {
+        sc.plan = 9;
+        sc.hero_done = 1, sc.popup_done = 2, sc.page_done = 3, sc.surrender_done = 2, sc.target_done = 1;
+    }
+    if (mode == 5 || mode == 6) {
+        /* battle_auto on a copy: the AI's time for the whole siege */
+        static Battle copy;
+        static BattleResult cr;
+        ULONG ta = now();
+        int cmds;
+        copy = battle;
+        cmds = battle_auto(&copy, &cr, NULL, NULL);
+        ta = us_since(ta);
+        Printf("siege   battle_auto: %ld commands in %ld ms (%ld ms per command), winner %ld\n", (LONG)cmds, ta / 1000,
+               cmds ? ta / 1000 / cmds : 0, (LONG)(cr.winner == 0xFF ? -1 : cr.winner));
+    }
     t0 = now();
     battlescreen_fight(&battle, &result, &c);
-    report(mode == 1 ? "ai" : mode == 2 ? "human" : "retreat", &c, &result, us_since(t0) / 1000);
+    report(mode == 1 ? "ai" : mode == 2 ? "human" : mode == 3 ? "retreat" : mode == 4 || mode == 7 ? "spells" : "siege", &c, &result,
+           us_since(t0) / 1000);
     Printf("         human turns %ld, dialogs %ld\n", (LONG)sc.turns, (LONG)sc.dialogs);
+    if (mode >= 4) {
+        int k;
+        Printf("         spells cast by the human: %ld, animations seen:", (LONG)sc.casts);
+        for (k = 0; k < sc.nseen; k++)
+            Printf(" %s,", (ULONG)sc.seen[k]);
+        Printf("\n         spell points left %ld/%ld; chip free now %ld KB (largest %ld KB), fast free %ld KB\n",
+               (LONG)result.spell_points[0], (LONG)result.spell_points[1], AvailMem(MEMF_CHIP) / 1024,
+               AvailMem(MEMF_CHIP | MEMF_LARGEST) / 1024, AvailMem(MEMF_FAST) / 1024);
+    }
     {
         const AudioStats *as = audio_stats();
         Printf("         sound: %ld effects loaded (%ld KB, avg %ld us, worst %ld us), %ld hits, %ld evictions, %ld refused; %ld modules loaded (last %ld ms)\n",
@@ -388,8 +786,8 @@ int main(void)
         PutStr("battleplay: cannot take over the display\n");
         goto out;
     }
-    for (m = 1; m <= 3; m++)
-        if (!only || only == m)
+    for (m = 1; m <= 7; m++)
+        if ((!only && m <= 3) || only == m)
             run(m, dir);
     rc = RETURN_OK;
 

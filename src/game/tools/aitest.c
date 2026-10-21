@@ -31,10 +31,15 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifdef NO_CLOCK /* vamos (host Amiga emulation): clock() ends the program with rc 252 */
+#undef clock
+#define clock() ((clock_t)0)
+#endif
 
 #include "../../conv/io.h"
 #include "../ai.h"
 #include "../army.h"
+#include "../castle.h"
 #include "../fog.h"
 #include "../objinfo.h"
 #include "../pass.h"
@@ -42,6 +47,26 @@
 
 static int verbose, quiet, hashes, engine;
 static unsigned long fails;
+/* sieges fought by the battle engine (-b): count, attacker wins, time */
+static unsigned long sieges, siege_wins, siege_us, siege_worst_us, town_battles;
+
+static void engine_hook(World *w, int hero, const ActBattle *b, AiBattleOutcome *out, void *user)
+{
+    int siege = b->castle >= 0 && castle_is_castle(&w->castles[b->castle]);
+    clock_t t0 = clock();
+    unsigned long us;
+    ai_battle_engine(w, hero, b, out, user);
+    us = (unsigned long)(clock() - t0) * (1000000ul / (unsigned long)CLOCKS_PER_SEC);
+    if (siege) {
+        sieges++;
+        siege_wins += out->won;
+        siege_us += us;
+        if (us > siege_worst_us)
+            siege_worst_us = us;
+    } else if (b->castle >= 0) {
+        town_battles++;
+    }
+}
 
 /* The map file, read in small chunks (vamos' libnix stdio trips over one large fread). */
 static uint8_t *read_map(const char *path, size_t *len)
@@ -213,7 +238,7 @@ static int run(const char *path, uint32_t seed, unsigned days, unsigned cap_days
     hk.log = log_line;
     hk.search_days = (uint8_t)cap_days;
     if (engine)
-        hk.battle = ai_battle_engine;
+        hk.battle = engine_hook;
     printf("== %s: %dx%d, %d heroes, %d castles, seed %lu\n", path, w->map.w, w->map.h, w->nheroes, w->ncastles, (unsigned long)seed);
     for (day = 1; day <= days; day++) {
         log_day = day;
@@ -323,6 +348,9 @@ int main(int argc, char **argv)
         else
             rc |= run(argv[i], seed, days, cap);
     }
+    if (engine)
+        printf("sieges: %lu (%lu won by the attacker), %lu other town battles; siege time %lu us average, %lu us worst\n", sieges,
+               siege_wins, town_battles, sieges ? siege_us / sieges : 0, siege_worst_us);
     if (fails)
         printf("%lu invariant failures\n", fails);
     return rc || fails ? 1 : 0;
