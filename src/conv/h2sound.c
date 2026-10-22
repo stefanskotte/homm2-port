@@ -1,11 +1,21 @@
 /* h2sound -- the sound for the Amiga version: the original game's sound effects for Paula,
  * and the user's Protracker music pack. Builds on the host and on AmigaOS (an installer step).
  *
- * usage: h2sound [-m <music dir>] [-n] <game dir> <out dir>
+ * usage: h2sound [-m <music dir>] [-c <CD> [-f <format>] [-t <first>-<last>]] [-n] <game dir> <out dir>
+ *        h2sound -cue <image>
  *   <game dir>  holds DATA/HEROES2.AGG (+ optional DATA/HEROES2X.AGG, which overrides)
  *   -m DIR      the music pack (saimon69's HoMM2 Amiga music pack): DIR/mus/protracker/NN.mod
  *               (also DIR/protracker/NN.mod or DIR/NN.mod)
- *   -n          no sound effects (only the music; <game dir> is not read)
+ *   -c CD       copy the game CD's music (its audio tracks) to <out dir>/cdaudio/NN.h2a (see
+ *               src/common/h2ca.h and cdda.c). CD: a raw image of the CD (CD01.img: 2352 bytes
+ *               per sector) or a .cue sheet with its .bin; on AmigaOS also the CD in a drive:
+ *               its volume ("HEROES2:"), its DOS device ("CD0:") or "scsi.device:1"
+ *   -f FORMAT   stereo (8-bit, 22050 Hz, the default: 2.6 MB a minute), mono (1.3 MB),
+ *               adpcm (4-bit IMA ADPCM stereo, 1.3 MB) or adpcm-mono (0.7 MB)
+ *   -t A-B      only the CD tracks A to B (2..43: fheroes2's MUS ids)
+ *   -n          no sound effects (<game dir> is not read)
+ *   -cue IMAGE  print the cue sheet of a raw image (its tracks as -c finds them), for an
+ *               emulator's CD drive
  *
  * Writes to <out dir>:
  *   sfx.bin     the sound effects (see below)
@@ -27,13 +37,17 @@
 #include <string.h>
 
 #ifdef __amigaos__
+#include <dos/dosextens.h>
 #include <proto/dos.h>
+#include <proto/exec.h>
 #else
 #include <sys/stat.h>
 #endif
 
 #include "agg.h"
+#include "cdda.h"
 #include "io.h"
+#include "../common/h2ca.h"
 #include "../common/m82.h"
 #include "../common/mus.h"
 
@@ -388,24 +402,59 @@ static int copy_music(const char *packdir, const char *outdir)
 
 int main(int argc, char **argv)
 {
-    const char *music = NULL;
+    const char *music = NULL, *cd = NULL;
     int i, no_sfx = 0, rc = 0;
+    CddaOpts co = { H2CA_PCM8, 2, 2, 43, 1 };
 
+    if (argc == 3 && !strcmp(argv[1], "-cue"))
+        return cdda_write_cue(argv[2], stdout);
     for (i = 1; i < argc && argv[i][0] == '-' && argv[i][1]; i++) {
         if (!strcmp(argv[i], "-m") && i + 1 < argc)
             music = argv[++i];
-        else if (!strcmp(argv[i], "-n"))
+        else if (!strcmp(argv[i], "-c") && i + 1 < argc)
+            cd = argv[++i];
+        else if (!strcmp(argv[i], "-f") && i + 1 < argc) {
+            const char *f = argv[++i];
+            co.codec = !strncmp(f, "adpcm", 5) ? H2CA_ADPCM : H2CA_PCM8;
+            co.channels = strstr(f, "mono") ? 1 : 2;
+        } else if (!strcmp(argv[i], "-t") && i + 1 < argc) {
+            const char *t = argv[++i], *d = strchr(t, '-');
+            co.first = atoi(t);
+            co.last = d ? atoi(d + 1) : co.first;
+        } else if (!strcmp(argv[i], "-n"))
             no_sfx = 1;
         else
             break;
     }
-    if (argc - i != 2 || (no_sfx && !music)) {
-        fprintf(stderr, "usage: h2sound [-m <music dir>] [-n] <game dir> <out dir>\n");
+    if (argc - i != 2 || (no_sfx && !music && !cd)) {
+        fprintf(stderr, "usage: h2sound [-m <music dir>] [-c <CD> [-f stereo|mono|adpcm|adpcm-mono] [-t A-B]] [-n] <game dir> <out dir>\n"
+                        "       h2sound -cue <image>\n");
         return 20;
     }
     if (!no_sfx)
         rc = convert_sfx(argv[i], argv[i + 1]);
     if (!rc && music)
         rc = copy_music(music, argv[i + 1]);
+    if (!rc && cd) {
+        char dir[512];
+        FILE *probe;
+        join(dir, sizeof dir, argv[i + 1], "cdaudio");
+        make_dir(dir);
+        /* a file is an image, anything else a drive (no "insert volume" requester for those) */
+#ifdef __amigaos__
+        struct Process *me = (struct Process *)FindTask(NULL);
+        APTR win = me->pr_WindowPtr;
+        me->pr_WindowPtr = (APTR)-1;
+        probe = strstr(cd, ".device:") ? NULL : fopen(cd, "rb");
+        me->pr_WindowPtr = win;
+#else
+        probe = fopen(cd, "rb");
+#endif
+        if (probe) {
+            fclose(probe);
+            rc = cdda_from_image(cd, dir, &co);
+        } else
+            rc = cdda_from_drive(cd, dir, &co);
+    }
     return rc;
 }

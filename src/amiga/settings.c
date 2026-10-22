@@ -16,7 +16,7 @@ typedef struct {
 
 static const char *const on_off[2] = { "off", "on" };
 static const char *const battles[2] = { "manual", "auto" };
-static const char *const music_src[1] = { "mod" };
+static const char *const music_src[3] = { "mod", "cdcopy", "cddrive" };
 static const char *const panel[2] = { "full", "mini" };
 static const char *const screen[1] = { "aga" };
 static const char *const cache[5] = { "off", "100k", "200k", "300k", "400k" };
@@ -33,7 +33,7 @@ static const Entry table[SET_COUNT] = {
     { "game", "battle_auto_spells", "auto combat casts your heroes' spells: on | off", 0, 1, 1, on_off },
     { "game", "battle_shadow_move", "the cells the unit can reach shaded: on | off", 0, 1, 1, on_off },
     { "game", "battle_shadow_cursor", "the cell under the pointer shaded: on | off", 0, 1, 1, on_off },
-    { "amiga", "music_source", "mod (Protracker modules; CD and MIDI to come)", 0, 0, 0, music_src },
+    { "amiga", "music_source", "mod (Protracker modules) | cdcopy (the CD's music copied to the hard disk) | cddrive (the CD played by the drive)", 0, 2, 0, music_src },
     { "amiga", "panel", "the adventure screen at the start: full | mini", 0, 1, 0, panel },
     { "amiga", "screen", "aga (OCS and RTG to come)", 0, 0, 0, screen },
     { "amiga", "fps", "frames per second over the adventure map: off | on", 0, 1, 0, on_off },

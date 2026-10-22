@@ -11,7 +11,10 @@
  * OVERBACK + OVERVIEW + SCROLL + ARTFX + MINISS (the kingdom overview, kingdom/kingdom_overview.cpp),
  * SPANBKG + SPANEL + SPANBTN and CSPANBKG + CSPANEL + CSPANBTN (System Options and the battle
  * options, dialog/dialog_system_options.cpp, battle/battle_dialogs.cpp), HSBKG + HISCORE (the
- * high scores, game/game_highscores.cpp), and menu.bin: "H2MN", u16 version 1, u8 flags (1: the Price of Loyalty archive was there, so its
+ * high scores, game/game_highscores.cpp), CAMPBKGG / CAMPBKGE + CAMPXTRG / CAMPXTRE + CTRACK00..06
+ * (the campaign scenario screens, game/game_campaign.cpp) and with HEROES2X.AGG X_CMPBKG + X_CMPEXT
+ * + X_CMPBTN + X_TRACK1..4, X_IVY (the expansion's campaign choice) and X_LOADCM (Original /
+ * Expansion Campaign), and menu.bin: "H2MN", u16 version 1, u8 flags (1: the Price of Loyalty archive was there, so its
  * .MX2 maps can be played). */
 #ifndef H2_MENU_H
 #define H2_MENU_H
@@ -20,5 +23,8 @@
 #include "quant.h"
 
 void menu_write(Agg *const *aggs, int naggs, const Quant *q, const char *(*outpath)(const char *name));
+
+/* The game's drawer (for X_IVY's palette, IVYPOL.SMK in DATA or ANIM). */
+void menu_set_game_dir(const char *dir);
 
 #endif

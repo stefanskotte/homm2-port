@@ -13,7 +13,8 @@
  * Quit). Each game builds its per-map state (game_open) and frees all of it (game_close).
  *
  * usage: scroll DIR,X/N,Y/N,MODE/K,BENCH/S,WAIT/N,TRACE/K,BLITSTRIPS/S,SPRITES/S,STILL/S,ANIMTEST/S,MAP/K,LABEL/K,HEROTEST/S,FIGHTTEST/S,CASTLETEST/S,MENUTEST/S,MAPS/K,SAVES/K,STARTTEST/S,LOADINGPIC/S,AITEST/K,AISPEED/N,
- *               SETTINGS/K,HISCORES/K,GAMEOVERTEST/K,KINGDOMTEST/S,OPTIONSTEST/S,HEROSCREENTEST/S,HOTSEAT/N,HOTSEATTEST/S
+ *               SETTINGS/K,HISCORES/K,GAMEOVERTEST/K,KINGDOMTEST/S,OPTIONSTEST/S,HEROSCREENTEST/S,HOTSEAT/N,HOTSEATTEST/S,
+ *               ADVTEST/K,CAMPAIGNTEST/S
  *   DIR    the installed data (h2conv output): pal.bin ground.bin *.obj panel.bin mini.bin ...
  *          (default PROGDIR:data)
  *   MAP    the original .MP2 map to play at once, without the front end
@@ -66,6 +67,11 @@
  *          Summon Boat), the adventure options, the puzzle, digging; BOATS the nearest boat
  *          boarded, a voyage, ashore, Summon Boat, a shipyard's boat; WORLD View All (zoomed);
  *          QINFO the right-click information (qi_test); screenshots
+ *   CAMPAIGNTEST  a campaign by script (camp_test_init): New Game, Campaign Game, the original
+ *          campaign, the choice (Roland: the time-limited video), the first scenario's screen
+ *          (a bonus, the difficulty dialog), the scenario won by script (the computer players
+ *          taken off the map), the second scenario's screen, Cancel, the won scenario's save
+ *          loaded from Load Game / Campaign, the second scenario started; screenshots
  * Videos (video.h, data/video/*.cdxl): the logos and the intro before the main menu (the Amiga
  * setting intro; not with the test switches), WIN.SMK / LOSE.SMK at the end of a game. The
  * shell variable HOMM2VIDEOTEST=<ms> limits each video to ms with screenshots (and plays the
@@ -100,12 +106,14 @@
 #include "advscreen.h"
 #include "assets.h"
 #include "audio.h"
+#include "cdmusic.h"
 #include "blit.h"
 #include "display.h"
 #include "video.h"
 #include "../game/action.h"
 #include "../game/advmap.h"
 #include "../game/advspell.h"
+#include "../game/campaign.h"
 #include "../game/ai.h"
 #include "../game/fight.h"
 #include "../game/fog.h"
@@ -126,6 +134,7 @@
 #include "gamefiles.h"
 #include "heroscreen.h"
 #include "heroview.h"
+#include "campaignscreen.h"
 #include "hiscore.h"
 #include "kingdomscreen.h"
 #include "menuscreen.h"
@@ -2413,6 +2422,7 @@ static void adv_dig(void)
 }
 
 /* Interface::AdventureMap::EventAdventureDialog */
+static BOOL camp_info(void);
 static void adv_options(void)
 {
     static AdvScreenCtx c;
@@ -2431,7 +2441,9 @@ static void adv_options(void)
         stopped = TRUE; /* the map's music again */
     }
     fs_back_to_map(stopped);
-    if (r == AO_INFO) /* TODO: Dialog::GameInfo */
+    if (r == AO_INFO && campaign.active) /* EventScenarioInformation: the campaign's screen */
+        camp_info();
+    else if (r == AO_INFO) /* TODO: Dialog::GameInfo */
         message(NULL, "Not in this version yet.");
     else if (r == AO_DIG)
         adv_dig();
@@ -4963,7 +4975,7 @@ static BOOL fixed_seed;      /* the test rig: the same game every run */
 static BOOL game_is_open;
 static const char *front_msg; /* a message for the front end to show first */
 
-enum { G_PLAY, G_QUIT, G_NEW_GAME, G_LOAD, G_PLAY_MAP, G_GAME_OVER };
+enum { G_PLAY, G_QUIT, G_NEW_GAME, G_LOAD, G_PLAY_MAP, G_GAME_OVER, G_CAMPAIGN };
 static int pending = G_PLAY;  /* what the adventure loop is to do next */
 
 typedef struct UtStep {
@@ -5336,9 +5348,255 @@ static int start_hook(void *user, int phase, FsInput *in)
     return 0;
 }
 
+/* ---------------------------------------------------------------- campaigns */
+
+enum { F_QUIT, F_START, F_LOAD }; /* the front end's results */
+
+/* fheroes2's campaign flow (game_newgame.cpp NewSuccessionWarsCampaign /
+ * NewPriceOfLoyaltyCampaign, game_campaign.cpp SelectCampaignScenario / CompleteCampaignScenario,
+ * game_over.cpp's campaign victory, game_io.cpp's campaign saves): the rules and the state are
+ * campaign.h's, the screens campaignscreen.h's. A campaign scenario is an ordinary game with
+ * campaign.active set; its victory leads to the next scenario's screen (G_CAMPAIGN) instead of
+ * the WIN video and the high scores, which come at the end of the campaign. */
+static int play_video(const char *name, int flags, const VideoSub *sub); /* below */
+static BOOL camp_restart;    /* the scenario restarted from the game (allowToRestart) */
+static BOOL camp_start_now;  /* G_CAMPAIGN: start the current scenario without the screen */
+static int camp_won;         /* the game that ended won a campaign scenario: 1, 2: and the campaign */
+static CampId camp_last;     /* the scenario won */
+static const UtStep *camp_steps; /* CAMPAIGNTEST: the script (ut_hook) */
+static BOOL camp_test_final;     /* CAMPAIGNTEST with LABEL c-: the chosen campaign's last scenario */
+static void ut_start(const UtStep *steps);
+static BOOL (*ut_pos)(int what, WORD *x, WORD *y);
+
+static int camp_map_exists(const char *file, void *user)
+{
+    char p[256];
+    (void)user;
+    gf_join(p, sizeof p, maps_dir, file);
+    return gf_exists(p);
+}
+
+static void camp_video(const char *name, void *user)
+{
+    (void)user;
+    play_video(name, VIDEO_PLAIN, NULL);
+}
+
+/* The current scenario's map file and setup (campaign_setup); FALSE (with fheroes2's message)
+ * if the map cannot be read. */
+static BOOL camp_prepare(WorldSetup *setup, char *path, ULONG size)
+{
+    const CampScenario *sc = campaign_scenario(campaign.current);
+    ULONG len;
+    UBYTE *hdr;
+    MapInfo mi;
+    if (!sc)
+        return FALSE;
+    gf_join(path, size, maps_dir, sc->file);
+    if (!(hdr = gf_read(path, &len)) || mapinfo_read(hdr, len, &mi) != 0) {
+        FreeVec(hdr);
+        menu_message("Campaign Scenario loading failure", "Please make sure that campaign files are correct and present.", DLG_OK);
+        return FALSE;
+    }
+    campaign_setup(&campaign, hdr, setup);
+    FreeVec(hdr);
+    campaign.active = 1; /* before the map loads: the Ultimate Artifact, the alliances */
+    Printf("campaign: %s scenario %ld \"%s\" (%s), bonus %ld, difficulty %ld (campaign %ld)\n", (ULONG)campaign_name(campaign.current.campaign),
+           (LONG)campaign.current.scenario + 1, (ULONG)sc->name, (ULONG)sc->file, (LONG)campaign.bonus + 1, (LONG)setup->difficulty,
+           (LONG)campaign.difficulty);
+    return TRUE;
+}
+
+/* The scenario screen (fs open) until a scenario is to start (path, setup) or Cancel. */
+static BOOL camp_scenarios(WorldSetup *setup, char *path, ULONG size)
+{
+    for (;;) {
+        int r = campaign_screen(&campaign, camp_restart, camp_video, NULL);
+        if (r == CS_RESELECT)
+            continue;
+        if (r == CS_CANCEL)
+            return FALSE;
+        if (camp_prepare(setup, path, size))
+            return TRUE;
+    }
+}
+
+/* Game::NewSuccessionWarsCampaign (the intro, CHOOSE.SMK with its two lords) or
+ * NewPriceOfLoyaltyCampaign (X_IVY), then the first scenario's screen. */
+static BOOL camp_new(BOOL expansion, WorldSetup *setup, char *path, ULONG size)
+{
+    int c;
+    campaign_reset(&campaign);
+    camp_restart = FALSE;
+    if (!expansion) {
+        /* the lords' places on CHOOSE.SMK: Roland on the right, Archibald on the left (keys 1, 2) */
+        static const WORD lords[8] = { 382, 58, 222, 298, 30, 59, 224, 297 };
+        music_stop();
+        play_video("INTRO", VIDEO_PLAIN, NULL);
+        video_set_areas(lords, 2, have_pointer);
+        if (play_video("CHOOSEW", VIDEO_LOOP, NULL) == VIDEO_MISSING) {
+            video_set_areas(NULL, 0, FALSE);
+            fs_mark_all();
+            menu_message("Warning", "The required video files for the campaign selection window are missing. Please make sure that all "
+                                    "necessary files are present in the system.",
+                         DLG_OK);
+            c = CAMP_ROLAND;
+        } else
+            c = video_area() == 1 ? CAMP_ARCHIBALD : CAMP_ROLAND;
+        fs_mark_all();
+    } else if ((c = campaign_choose_expansion()) < 0)
+        return FALSE;
+    Printf("campaign: %s chosen\n", (ULONG)campaign_name(c));
+    campaign_set_current(&campaign, camp_id(c, 0), -1);
+    if (camp_test_final) { /* the test: every scenario before the last one won, 10 days each */
+        static World w0;
+        w0.day = 10;
+        while (!campaign_is_last(campaign.current) && campaign.nfinished < CAMP_MAX_FINISHED)
+            campaign_complete(&campaign, &w0);
+    }
+    return camp_scenarios(setup, path, size);
+}
+
+/* G_CAMPAIGN: the screen of the current scenario (after a victory, or the scenario information
+ * of a game: restart), its map loaded next. F_START, or F_QUIT for the main menu. */
+static int camp_front(WorldSetup *setup, char *path, ULONG size)
+{
+    if (camp_start_now) { /* restarted from the game's screen */
+        camp_start_now = FALSE;
+        if (camp_prepare(setup, path, size)) {
+            loading_show();
+            return F_START;
+        }
+        camp_restart = FALSE;
+        return F_QUIT;
+    }
+    if (!fs_open(data_dir, pal, have_pointer)) {
+        PutStr("scroll: not enough memory for the campaign screen\n");
+        return F_QUIT;
+    }
+    fs_set_pointer(have_pointer);
+    if (ut_steps)
+        fs_set_hook(ut_hook, NULL);
+    memory_report("campaign screen");
+    if (camp_scenarios(setup, path, size)) {
+        loading_show();
+        return F_START;
+    }
+    camp_restart = FALSE;
+    campaign.active = 0;
+    return F_QUIT; /* fheroes2: back to the main menu */
+}
+
+/* fheroes2 Game::SaveCompletedCampaignScenario: the won scenario's game with the state that
+ * says so, <map name>_Complete in the saves drawer; loading it continues with the next screen. */
+static void camp_save_complete(void)
+{
+    static char name[48], path[256];
+    static MapInfo mi;
+    ULONG mlen;
+    UBYTE *mp2;
+    SaveMapFile mf;
+    int e = SAVE_ERR_MAP;
+    if (mapinfo_read(world.map.info, sizeof world.map.info, &mi) != 0)
+        strcpy(mi.name, "campaign");
+    gf_default_save_name(name, 32, mi.name, 0); /* GetSaveFileBaseName + "_Complete" */
+    if (strrchr(name, '_'))
+        *strrchr(name, '_') = 0;
+    strcat(name, "_Complete" GF_SAVE_EXT);
+    gf_make_dir(saves_dir);
+    gf_join(path, sizeof path, saves_dir, name);
+    if ((mp2 = gf_read(map_path, &mlen))) {
+        mf.name = FilePart(map_path);
+        mf.mp2 = mp2;
+        mf.len = mlen;
+        mf.expansion = map_expansion;
+        focus_save();
+        e = gf_write_save(path, &world, fog.bits ? &fog : NULL, &mf);
+        FreeVec(mp2);
+    }
+    Printf("campaign: %s saved: %ld\n", (ULONG)path, (LONG)e);
+}
+
+/* CompleteCampaignScenario's state part at the victory (the game still loaded). */
+static void camp_victory(void)
+{
+    camp_last = campaign.current;
+    campaign_mark_finished(&campaign, &world);
+    if (!campaign_is_last(campaign.current))
+        camp_save_complete();
+    camp_won = campaign_complete_awards(&campaign, &world) ? 2 : 1;
+    Printf("campaign: scenario %ld won on day %ld; %ld days in all, %ld awards%s\n", (LONG)camp_last.scenario + 1, (LONG)world.day,
+           (LONG)campaign_days(&campaign), (LONG)campaign.nawards, (ULONG)(camp_won == 2 ? "; the campaign is won" : ""));
+}
+
+/* After the won scenario's game is closed: its end videos, then the next scenario's screen, or
+ * at the end of the campaign WIN.SMK with the campaign's results and the campaigns' high scores.
+ * (fheroes2 also shows its credits first: not in this version.) */
+static int camp_after_victory(void)
+{
+    int won = camp_won;
+    camp_won = 0;
+    camp_restart = FALSE;
+    campaign_play_end_videos(&campaign, camp_last, camp_video, NULL);
+    if (won == 1)
+        return G_CAMPAIGN;
+    {
+        static VideoSub sub;
+        static char days[24], diff[32], score[24];
+        static HiscoreGame e;
+        unsigned sc = campaign_score(&campaign);
+        int i;
+        static const char *lines[10];
+        snprintf(days, sizeof days, "Days: %u", campaign_days(&campaign));
+        snprintf(diff, sizeof diff, "Difficulty: %s", campaign_difficulty_name(campaign.min_difficulty));
+        snprintf(score, sizeof score, "Score: %u", sc);
+        lines[0] = "Congratulations!", lines[1] = "", lines[2] = days, lines[3] = "", lines[4] = diff, lines[5] = "";
+        lines[6] = score, lines[7] = "", lines[8] = "Rating:", lines[9] = campaign_day_monster_name(sc);
+        memset(&sub, 0, sizeof sub);
+        for (i = 0; i < 10; i++) {
+            sub.text[i] = lines[i];
+            sub.font[i] = UI_FONT_SMALL;
+        }
+        sub.lines = 10;
+        sub.x = 475 / 2, sub.y = 110 / 2, sub.start_ms = 5000;
+        Printf("campaign: %s won in %ld days, score %ld (%s)\n", (ULONG)campaign_name(campaign.current.campaign), (LONG)campaign_days(&campaign),
+               (LONG)sc, (ULONG)lines[9]);
+        play_video("WIN", VIDEO_WAIT, &sub);
+        music_play(MUS_VICTORY);
+        memset(&e, 0, sizeof e);
+        strncpy(e.scenario, campaign_name(campaign.current.campaign), sizeof e.scenario - 1);
+        e.days = campaign_days(&campaign);
+        e.rating = sc;
+        campaign.active = 0;
+        if (fs_open(data_dir, pal, have_pointer)) {
+            fs_set_pointer(have_pointer);
+            if (ut_steps)
+                fs_set_hook(ut_hook, NULL);
+            hiscore_show_campaign(&e);
+        }
+    }
+    return G_NEW_GAME;
+}
+
+/* The game's scenario information (Interface::AdventureMap::EventScenarioInformation): the
+ * campaign screen with Restart. TRUE: restart (pending G_CAMPAIGN). */
+static BOOL camp_info(void)
+{
+    BOOL stopped, restart;
+    if (!hero_fs_open(&stopped))
+        return FALSE;
+    restart = campaign_screen(&campaign, TRUE, camp_video, NULL) == CS_START;
+    if (restart) {
+        camp_restart = camp_start_now = TRUE;
+        pending = G_CAMPAIGN;
+        return TRUE;
+    }
+    fs_back_to_map(TRUE);
+    return FALSE;
+}
+
 /* ---------------------------------------------------------------- the front end */
 
-enum { F_QUIT, F_START, F_LOAD };
 
 /* Game::MainMenu and what follows it, up to a game to start (path, *setup) or load (path). */
 static int front_end(WorldSetup *setup, char *path, ULONG size)
@@ -5361,6 +5619,8 @@ static int front_end(WorldSetup *setup, char *path, ULONG size)
         fs_set_hook(start_hook, NULL);
     else if (ut_steps)
         fs_set_hook(ut_hook, NULL);
+    campaign.active = 0; /* the main menu: no campaign scenario is being played */
+    menu_set_campaigns(campaign_sw_present(camp_map_exists, NULL), have_pol && campaign_pol_present(camp_map_exists, NULL));
     if (game_result.won) { /* fheroes2 HIGHSCORES_STANDARD after a victory, to its music */
         music_play(MUS_VICTORY);
         hiscore_show(&game_result.entry);
@@ -5389,6 +5649,15 @@ static int front_end(WorldSetup *setup, char *path, ULONG size)
         } else if (r == MM_NEW_GAME) {
             if (!(players = menu_game_type(FALSE)))
                 continue;
+            if (players >= MENU_CAMPAIGN_ORIGINAL) { /* a campaign: its videos and screens */
+                if (camp_new(players == MENU_CAMPAIGN_EXPANSION, setup, path, size))
+                    result = F_START;
+                else {
+                    music_play(MUS_MAINMENU);
+                    menu_background_main();
+                }
+                continue;
+            }
             n = gf_scan_maps(maps_dir, have_pol, &maps);
             if (n && players >= 2) { /* Maps::getAllMapFileInfos(humanPlayerCount) */
                 int m = 0;
@@ -5416,10 +5685,11 @@ static int front_end(WorldSetup *setup, char *path, ULONG size)
             if (!(players = menu_game_type(TRUE)))
                 continue;
             n = gf_scan_saves(saves_dir, maps_dir, &saves);
-            if (n) { /* the standard or the hot seat saves (fheroes2's extensions per game type) */
+            if (n) { /* the standard, campaign or hot seat saves (fheroes2's extensions per game type) */
                 int m = 0;
                 for (k = 0; k < n; k++)
-                    if (saves[k].hot_seat == (players >= 2))
+                    if (players >= MENU_CAMPAIGN_ORIGINAL ? saves[k].campaign
+                                                          : !saves[k].campaign && saves[k].hot_seat == (players >= 2 && players < MENU_CAMPAIGN_ORIGINAL))
                         saves[m++] = saves[k];
                 if (!(n = m))
                     gf_free(saves);
@@ -5638,6 +5908,7 @@ static void kingdom_menu(void)
 /* The settings into the game (settings.h): the volumes, the speeds, the FPS counter. */
 static void apply_settings(void)
 {
+    audio_set_music_source(settings_get(SET_MUSIC_SOURCE)); /* MUSIC_SRC_* are audio.h's MUSIC_FROM_* */
     music_volume(settings_get(SET_MUSIC) * 64 / 10);
     sfx_volume(settings_get(SET_EFFECTS) * 64 / 10);
     hero_speed = settings_get(SET_HERO_SPEED);
@@ -5720,6 +5991,8 @@ static int play_video(const char *name, int flags, const VideoSub *sub)
     if (!video_available(vdir, name))
         return VIDEO_MISSING;
     music_stop();
+    if (tm && sub && tm < sub->start_ms + 3000)
+        tm = sub->start_ms + 3000; /* tests: long enough for the results to be seen */
     if (tm || video_limited) {
         snprintf(prefix, sizeof prefix, "%svid-%s-", ut_prefix ? ut_prefix : "", name);
         video_test(tm ? tm : (flags & VIDEO_LOOP) ? 3000 : 12000, prefix, shot_frames, 3);
@@ -5800,6 +6073,10 @@ static void game_end(uint32_t res, BOOL loss_dialog)
     if (body[0]) {
         frame(view_x, view_y, view_mode);
         message("Victory!", body);
+    }
+    if (campaign.active) { /* checkGameOver: COMPLETE_CAMPAIGN_SCENARIO, no WIN.SMK here */
+        camp_victory();
+        return;
     }
     /* standardGameResults: WIN.SMK's subtitles */
     {
@@ -6701,6 +6978,94 @@ static void gameover_test(const char *kind)
     /* the rest: adventure() checks at once, then the front end runs ut_steps */
 }
 
+/* ---------------------------------------------------------------- CAMPAIGNTEST */
+
+/* 'C' / 'R' arguments: menu_pos(what, arg) as what * 8 + arg; campaign_pos(what, arg) as
+ * -(1 + what * 8 + arg + 1) (arg from -1: CDIFF_DECREASED). */
+#define CT_MENU(what, arg) ((BYTE)((what) * 8 + (arg)))
+#define CT_CAMP(what, arg) ((BYTE)(-(1 + (what) * 8 + (arg) + 1)))
+
+static BOOL ct_pos(int a, WORD *x, WORD *y)
+{
+    if (a < 0) {
+        int b = -a - 1;
+        return campaign_pos(b >> 3, (b & 7) - 1, x, y);
+    }
+    return menu_pos(a >> 3, a & 7, x, y);
+}
+
+static void camp_test_init(const char *label)
+{
+    static const UtStep steps[] = {
+        { 'S', 0, "menu" }, { 'C', CT_MENU(MP_MAIN_BUTTON, MM_NEW_GAME), NULL }, { 'S', 0, "type" },
+        { 'C', CT_MENU(MP_TYPE_BUTTON, 1), NULL }, { 'S', 0, "camptype" }, { 'R', CT_MENU(MP_TYPE_BUTTON, 1), NULL },
+        { 'S', 0, "camptype-tip" }, { 'U', 0, NULL }, { 'C', CT_MENU(MP_TYPE_BUTTON, 0), NULL },
+        /* the intro and the lords' choice (time-limited: Roland), then the first scenario */
+        { 'S', 0, "scenario" }, { 'R', CT_CAMP(CP_BONUS, 1), NULL }, { 'S', 0, "bonus-tip" }, { 'U', 0, NULL },
+        { 'C', CT_CAMP(CP_BONUS, 1), NULL }, { 'C', CT_CAMP(CP_DIFFICULTY, 0), NULL }, { 'S', 0, "difficulty" },
+        { 'C', CT_CAMP(CP_DIFF_CHOICE, CDIFF_DECREASED), NULL }, { 'S', 0, "difficulty-set" }, { 'C', CT_CAMP(CP_DIFF_OK, 0), NULL },
+        { 'S', 0, "scenario-set" }, { 'C', CT_CAMP(CP_OKAY, 0), NULL },
+        /* the scenario won (camp_test_play), the second scenario's screen */
+        { 'S', 0, "next" }, { 'C', CT_CAMP(CP_CANCEL, 0), NULL }, { 'S', 0, "menu2" },
+        { 'C', CT_MENU(MP_MAIN_BUTTON, MM_LOAD_GAME), NULL }, { 'C', CT_MENU(MP_TYPE_BUTTON, 1), NULL }, { 'S', 0, "load-list" },
+        { 'C', CT_MENU(MP_FILE_OK, 0), NULL }, { 'S', 0, "loaded" }, { 'C', CT_CAMP(CP_OKAY, 0), NULL }, { 0, 0, NULL }
+    };
+    /* LABEL c-...: the expansion's choice and the end of a campaign (the Price of Loyalty's last
+     * scenario after the others, camp_test_final), WIN.SMK with the results, the high scores */
+    static const UtStep final_steps[] = {
+        { 'C', CT_MENU(MP_MAIN_BUTTON, MM_NEW_GAME), NULL }, { 'C', CT_MENU(MP_TYPE_BUTTON, 1), NULL },
+        { 'C', CT_MENU(MP_TYPE_BUTTON, 1), NULL }, { 'S', 0, "expansion" }, { 'C', CT_CAMP(CP_EXPANSION, 0), NULL },
+        { 'S', 0, "last" }, { 'R', CT_CAMP(CP_BONUS, 0), NULL }, { 'S', 0, "last-tip" }, { 'U', 0, NULL },
+        { 'C', CT_CAMP(CP_OKAY, 0), NULL },
+        /* won: the videos, then the campaigns' high scores with the name typed */
+        { 'S', 0, "hiscore-new" }, { 'T', 0, "Amiga Tester" }, { 'K', FS_K_RETURN, NULL }, { 'S', 0, "hiscore" },
+        { 'K', FS_K_ESC, NULL }, { 'S', 0, "menu" }, { 'K', FS_K_ESC, NULL }, { 'Y', 0, NULL }, { 0, 0, NULL }
+    };
+    static char prefix[24];
+    ut_prefix = label;
+    camp_test_final = label[0] == 'c';
+    snprintf(prefix, sizeof prefix, "%sdlg", label);
+    dialog_shot_prefix = prefix; /* every dialog on the map a screenshot, answered */
+    ai_move_speed = 0;
+    fixed_seed = TRUE;
+    camp_steps = camp_test_final ? final_steps : steps;
+    ut_pos = ct_pos;
+    ut_start(camp_steps);
+}
+
+/* The scenario's map: the first one won (every computer player out), the second one reported. */
+static void camp_test_play(void)
+{
+    int c, i, n = 0;
+    test_view();
+    frame(view_x, view_y, view_mode);
+    for (i = 0; i < world.nheroes; i++)
+        if (!world.heroes[i].gone && world.heroes[i].color == world.human) {
+            const HeroStats *st = &world.heroes[i].st;
+            int k;
+            Printf("campaign test: hero %s, attack %ld defense %ld power %ld knowledge %ld, exp %ld, artifacts", (ULONG)world.heroes[i].name,
+                   (LONG)st->attack, (LONG)st->defense, (LONG)st->power, (LONG)st->knowledge, (LONG)st->experience);
+            for (k = 0; k < HERO_ARTIFACTS; k++)
+                if (st->artifacts[k])
+                    Printf(" %ld", (LONG)st->artifacts[k]);
+            PutStr("\n");
+            n++;
+        }
+    Printf("campaign test: %s scenario %ld, day %ld, difficulty %ld, %ld heroes, gold %ld, race %ld\n",
+           (ULONG)campaign_name(campaign.current.campaign), (LONG)campaign.current.scenario + 1, (LONG)world.day, (LONG)world.difficulty,
+           (LONG)n, (LONG)world.kingdoms[world.human].res[RS_GOLD], (LONG)world.race[world.human]);
+    if (campaign.current.scenario == 0 || camp_test_final) {
+        ut_shot("map");
+        for (c = 0; c < 6; c++)
+            if (c != world.human && gameover_in_game(&world, c))
+                test_strip(c, C_NONE);
+        memory_report("campaign scenario");
+    } else {
+        ut_shot("map2");
+        pending = G_QUIT;
+    }
+}
+
 /* KINGDOMTEST: the human player gets the first computer player's heroes and castles (more
  * rows), then the overview by script. */
 static void kingdom_test(void)
@@ -6777,8 +7142,8 @@ int main(void)
     static const char tmpl[] = "DIR,X/N,Y/N,MODE/K,BENCH/S,WAIT/N,TRACE/K,BLITSTRIPS/S,SPRITES/S,STILL/S,ANIMTEST/S,MAP/K,LABEL/K,"
                                "HEROTEST/S,FIGHTTEST/S,CASTLETEST/S,MENUTEST/S,MAPS/K,SAVES/K,STARTTEST/S,LOADINGPIC/S,AITEST/K,AISPEED/N,"
                                "SETTINGS/K,GAMEOVERTEST/K,KINGDOMTEST/S,OPTIONSTEST/S,HISCORES/K,HEROSCREENTEST/S,HOTSEAT/N,HOTSEATTEST/S,"
-                               "ADVTEST/K";
-    LONG args[32] = { 0 };
+                               "ADVTEST/K,CAMPAIGNTEST/S";
+    LONG args[40] = { 0 };
     struct RDArgs *rda = ReadArgs(tmpl, args, NULL);
     LONG vx = 0, vy = 0;
     ULONG chip0 = AvailMem(MEMF_CHIP), fast0 = AvailMem(MEMF_FAST);
@@ -6815,6 +7180,8 @@ int main(void)
     fixed_seed = fixed_seed || args[24] || args[25] || args[26] || hs_test || args[31];
     if (args[24] || args[25] || args[26] || hs_test)
         ut_prefix = args[12] ? (const char *)args[12] : "";
+    if (args[32]) /* CAMPAIGNTEST */
+        camp_test_init(args[12] ? (const char *)args[12] : "");
     if (hs_test) {
         static char prefix[24];
         snprintf(prefix, sizeof prefix, "%sdlg", ut_prefix);
@@ -6887,6 +7254,7 @@ int main(void)
     if (!load_install(data_dir))
         goto out;
     audio_set_sfx_budget((ULONG)settings_get(SET_SFX_CACHE) * SFX_CACHE_STEP); /* the Amiga settings' effects memory */
+    audio_set_music_source(settings_get(SET_MUSIC_SOURCE));
     audio_open(data_dir); /* no sound if it fails */
     if (fps_init(pal))
         fps_enable(settings_get(SET_FPS));
@@ -6930,12 +7298,19 @@ int main(void)
 
     /* Without MAP: the videos (unless the settings say no, or a test runs) and the front end
      * (fheroes2 Game::runMainGameLoop). */
-    if (!args[11] && settings_get(SET_INTRO) && (!(menu_test || start_test || hs_test) || video_test_ms()))
+    if (!args[11] && settings_get(SET_INTRO) && (!(menu_test || start_test || hs_test) || video_test_ms()) && !camp_steps)
         play_intro();
     next = args[11] ? G_PLAY_MAP : G_NEW_GAME;
     while (next != G_QUIT) {
         BOOL fresh = TRUE, ok = FALSE, from_args = next == G_PLAY_MAP;
         ULONG t_load;
+        if (next == G_CAMPAIGN) { /* the next campaign scenario's screen, or a restart */
+            if (camp_front(&setup, path, sizeof path) != F_START) {
+                next = G_NEW_GAME;
+                continue;
+            }
+            ok = start_world(path, &setup);
+        }
         if (next == G_NEW_GAME) {
             int fe = front_end(&setup, path, sizeof path);
             if (fe == F_QUIT)
@@ -6946,6 +7321,8 @@ int main(void)
             } else
                 ok = start_world(path, &setup);
         }
+        if (ok && next != G_LOAD && campaign.active) /* SetScenarioBonus, applyObtainedCampaignAwards */
+            Printf("campaign: the bonus went to hero %ld\n", (LONG)campaign_start_scenario(&campaign, &world, camp_restart));
         t_load = now();
         if (next == G_LOAD) {
             int e;
@@ -6957,6 +7334,16 @@ int main(void)
             Printf("load %s: %ld\n", (ULONG)pending_save, (LONG)e);
             if (!ok)
                 front_msg = "The saved game could not be loaded.";
+            if (ok && campaign.active && campaign_completed_save(&campaign)) {
+                /* a won scenario's save (COMPLETE_CAMPAIGN_SCENARIO_FROM_LOAD_FILE): its
+                 * awards, then the next scenario's screen */
+                camp_last = campaign.current;
+                camp_won = campaign_complete_awards(&campaign, &world) ? 2 : 1;
+                world_free(&world);
+                fog_free(&fog);
+                next = camp_after_victory();
+                continue;
+            }
         }
         if (from_args) {
             /* HOTSEAT n: the map's first n human colours play (a hot seat game) */
@@ -7092,12 +7479,16 @@ int main(void)
                 options_test();
                 pending = G_QUIT;
             }
+            if (camp_steps && campaign.active && fresh)
+                camp_test_play();
             next = pending == G_QUIT ? G_QUIT : adventure(&vx, &vy, &mode);
             if (next == G_GAME_OVER)
                 next = G_NEW_GAME; /* the main menu (after the high scores of a victory) */
         }
         game_close();
         play_end_video(); /* WIN.SMK / LOSE.SMK, before the high scores or the main menu */
+        if (camp_won) /* a campaign scenario won: its videos, the next one's screen */
+            next = camp_after_victory();
         {
             char label[24];
             strcpy(label, "closed ");
@@ -7148,6 +7539,10 @@ out:
         Printf("audio: player %ld sfx %ld music %ld; %ld modules loaded (last %ld KB chip, %ld ms), %ld effects loaded, %ld hits, %ld refused\n",
                (LONG)as->player, (LONG)as->sfx, (LONG)as->music, as->mod_loads, as->mod_chip / 1024, as->mod_load_us / 1000, as->loads,
                as->hits, as->refused);
+        if (cdm_stats()->plays)
+            Printf("audio: the CD's music (source %ld): %ld tracks started, %ld frames of gaps, %ld KB read, %ld drive commands\n",
+                   (LONG)audio_music_source(), cdm_stats()->plays, cdm_stats()->underruns, cdm_stats()->read_bytes / 1024,
+                   cdm_stats()->drive_cmds);
     }
     audio_close();
     display_close();

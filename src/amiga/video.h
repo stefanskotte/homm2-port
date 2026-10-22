@@ -54,6 +54,16 @@ typedef struct {
 } VideoStats;
 const VideoStats *video_stats(void);
 
+/* The next video_play ends only by a click on one of n areas (rects: x, y, w, h each, on the
+ * 640 x 480 screen) or the key of its number (1, 2, ...), with the mouse pointer shown when
+ * pointer is set (fheroes2's campaign choice over CHOOSE.SMK); video_area() then tells which
+ * (-1: none, e.g. a test's time limit). For one video_play only. */
+void video_set_areas(const WORD *rects, int n, BOOL pointer);
+int video_area(void);
+
+/* The campaigns' scenes (h2conv, src/conv/video.c): a frame may show an earlier frame's picture
+ * again with a patch (the talking head), and the sound may play once while the picture loops. */
+
 /* Tests: end VIDEO_LOOP / VIDEO_WAIT (or any video) after ms of playing (0: by input only), and
  * ask the rig for screenshots <prefix>NN at these frame numbers (non-blocking). */
 void video_test(ULONG ms, const char *shot_prefix, const UWORD *shot_frames, int nshots);

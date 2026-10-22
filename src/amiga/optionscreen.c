@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "../common/layout.h"
+#include "audio.h"
 #include "settings.h"
 #include "text.h"
 
@@ -28,7 +29,7 @@ static const struct {
 } slots[9] = {
     { SET_MUSIC, "Music", "Change the volume of the music." },
     { SET_EFFECTS, "Effects", "Change the volume of the sound effects." },
-    { SET_MUSIC_SOURCE, "Music Source", "Where the music comes from. Amiga: Protracker modules from the music pack (CD audio and MIDI are not in this version yet)." },
+    { SET_MUSIC_SOURCE, "Music Source", "Where the music comes from. Amiga: Protracker modules from the music pack (MOD), the game CD's music copied to the hard disk (CD Copy), or the CD played by the drive (CD Drive)." },
     { SET_HERO_SPEED, "Hero Speed", "Change the speed at which your heroes move on the main screen." },
     { SET_ENEMY_SPEED, "Enemy Speed", "Sets the speed that computer heroes move at. You can also elect not to view computer movement at all." },
     { SET_SCROLL_SPEED, "Scroll Speed", "Change the speed at which you scroll the main screen." },
@@ -62,6 +63,16 @@ static void slot_icon(int i, const char **bank, unsigned *index)
     }
 }
 
+/* The music source, and where it falls back on the modules: no copy installed, no CD. */
+static void music_source_name(char *s, int n)
+{
+    int v = settings_get(SET_MUSIC_SOURCE);
+    if (v != MUSIC_SRC_MOD && audio_music_source() == MUSIC_FROM_MOD)
+        snprintf(s, (size_t)n, v == MUSIC_SRC_CDCOPY ? "MOD (no copy)" : "MOD (no CD)");
+    else
+        snprintf(s, (size_t)n, v == MUSIC_SRC_CDCOPY ? "CD Copy" : v == MUSIC_SRC_CDDRIVE ? "CD Drive" : "MOD");
+}
+
 static void slot_value(int i, char *s, int n)
 {
     static const char *const scroll[5] = { "", "Slow", "Normal", "Fast", "Very Fast" };
@@ -74,7 +85,7 @@ static void slot_value(int i, char *s, int n)
         else
             snprintf(s, (size_t)n, "off");
         break;
-    case SET_MUSIC_SOURCE: snprintf(s, (size_t)n, "MOD"); break;
+    case SET_MUSIC_SOURCE: music_source_name(s, n); break;
     case SET_HERO_SPEED:
     case SET_ENEMY_SPEED:
         if (v == 0)
@@ -260,9 +271,10 @@ static const struct {
     { SET_PANEL, "Panel at Start", "The panel when a game starts",
       "Amiga: the adventure screen's panel when a game starts, the full panel or the mini strip (the arrow button on it "
       "switches between them in the game, F hides it).", NULL },
-    { SET_MUSIC_SOURCE, "Music Source", "MOD; CD audio and MIDI not available",
-      "Where the music comes from: Protracker modules (MOD) of the music pack. CD audio and MIDI are not available in "
-      "this version.", "Only Protracker modules (MOD) can be played in this version: CD audio and MIDI are not available yet." },
+    { SET_MUSIC_SOURCE, "Music Source", "MOD, CD copied to disk or the CD drive",
+      "Where the music comes from: the Protracker modules of the music pack (MOD); the game CD's music copied to the hard "
+      "disk by the installer (CD Copy, played by Paula); or the game CD in the drive (CD Drive: the drive plays it through "
+      "its own audio output, which must be connected). Without the copy or the CD the modules play.", NULL },
     { SET_SCREEN, "Screen Mode", "AGA; OCS/ECS and RTG not available",
       "The display: AGA (A1200, A4000, CD32), 640 x 480 in 256 colours. The OCS/ECS and RTG (graphics card) displays are "
       "not available in this version.", "Only the AGA display is available in this version: OCS/ECS and RTG are not available yet." },
@@ -295,7 +307,7 @@ static void am_value(int i, char *s, int n)
     case SET_FPS:
     case SET_INTRO: snprintf(s, (size_t)n, v ? "On" : "Off"); break;
     case SET_PANEL: snprintf(s, (size_t)n, v == PANEL_MINI ? "Mini" : "Full"); break;
-    case SET_MUSIC_SOURCE: snprintf(s, (size_t)n, "MOD"); break;
+    case SET_MUSIC_SOURCE: music_source_name(s, n); break;
     case SET_SCREEN: snprintf(s, (size_t)n, "AGA"); break;
     case SET_SFX_CACHE:
         if (v)

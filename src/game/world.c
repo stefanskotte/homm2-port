@@ -15,6 +15,7 @@
 #include "rnd.h"
 #include "townrules.h"
 #include "gameover.h"
+#include "campaign.h"
 
 #define OBJ_HERO_TILE (55 + 128) /* MP2 OBJ_HERO */
 #define HERO_BLOCK_SIZE 76
@@ -56,7 +57,9 @@ static void setup_kingdoms(World *w, const WorldSetup *setup)
         w->human = setup->human;
     for (c = 0; c < 6; c++) {
         uint8_t r = w->map.info[38 + c];
-        if (r == 7 && setup && setup->race[c] < 6)
+        if (setup && (setup->force_race & (1u << c)) && setup->race[c] < 6)
+            w->race[c] = setup->race[c]; /* a campaign's starting race */
+        else if (r == 7 && setup && setup->race[c] < 6)
             w->race[c] = setup->race[c]; /* chosen at setup (fheroes2 AllowChangeRace) */
         else
             w->race[c] = (uint8_t)(r < 6 ? r : rnd_range(&w->seed, 0, 5));
@@ -164,6 +167,78 @@ static void find_rumours(World *w)
     free(used);
 }
 
+/* Kingdom::ApplyPlayWithStartingHero for every kingdom in the game with castles: a hero the
+ * map has on the tile below one of its castles' entrance goes into that castle; a kingdom with
+ * no such hero gets one for hire in its first castle (else its first town) when the map says
+ * the game starts with a hero (header byte 37 = 0), as Heroes::Recruit( castle ) places it. */
+static void start_heroes(World *w)
+{
+    int c, k, i;
+    for (c = 0; c < 6; c++) {
+        int found = 0, first = -1, mine = 0, id;
+        Hero *h;
+        if (!w->kingdoms[c].playing)
+            continue;
+        for (k = 0; k < w->ncastles; k++) {
+            const Castle *cs = &w->castles[k];
+            int below, at;
+            if (cs->color != c)
+                continue;
+            if (first < 0 || (!castle_is_castle(&w->castles[first]) && castle_is_castle(cs)))
+                first = k; /* AllCastles::GetFirstCastle, else the first town */
+            if (cs->y + 1 >= w->map.h)
+                continue;
+            below = world_index(w, cs->x, cs->y + 1);
+            at = world_index(w, cs->x, cs->y);
+            i = w->hero_at[below] - 1;
+            if (i < 0 || w->heroes[i].gone || w->heroes[i].color != c)
+                continue;
+            if (!w->hero_at[at]) { /* Move2Dest into the castle */
+                h = &w->heroes[i];
+                w->hero_at[below] = 0;
+                w->types[below] = h->under;
+                h->under = w->types[at];
+                w->types[at] = OBJ_HERO;
+                w->hero_at[at] = (int16_t)(i + 1);
+                h->y = cs->y;
+                castle_train_hero(&w->castles[k], &h->st);
+            }
+            found = 1;
+        }
+        if (found || first < 0 || w->map.info[37] != 0)
+            continue;
+        for (i = 0; i < w->nheroes; i++)
+            mine += !w->heroes[i].gone && w->heroes[i].color == c;
+        if (mine >= KINGDOM_HEROES_MAX || w->nheroes >= MAX_HEROES ||
+            w->hero_at[world_index(w, w->castles[first].x, w->castles[first].y)])
+            continue;
+        id = heropool_pick(w->taken, w->castles[first].race, &w->seed); /* World::GetHeroForHire */
+        if (id < 0)
+            continue;
+        h = &w->heroes[w->nheroes];
+        memset(h, 0, sizeof *h);
+        herostats_new(&h->st, (unsigned)id, &w->seed);
+        if (army_is_empty(&h->st.army))
+            army_hero_minimal(&h->st.army, h->st.race);
+        w->taken[id] |= HP_TAKEN;
+        h->x = w->castles[first].x;
+        h->y = w->castles[first].y;
+        h->color = (uint8_t)c;
+        h->race = h->st.race;
+        h->portrait = h->st.portrait;
+        h->dir = D_RIGHT;
+        h->sprite = 18;
+        h->path.dest = -1;
+        memcpy(h->name, h->st.name, sizeof h->name);
+        k = world_index(w, h->x, h->y);
+        h->under = w->types[k];
+        w->types[k] = OBJ_HERO;
+        w->hero_at[k] = (int16_t)(++w->nheroes);
+        castle_train_hero(&w->castles[first], &h->st);
+        h->move_points = world_max_move_points(w, h);
+    }
+}
+
 void world_ultimate(const World *w, int *tile, unsigned *artifact)
 {
     const AdvState *a = advmap_of(w);
@@ -243,7 +318,7 @@ int world_load_setup(World *w, const uint8_t *mp2, size_t len, int expansion, ui
             world_free(w);
             return -1;
         }
-        advmap_init(w, randinfo.ultimate_tile, randinfo.ultimate_radius, randinfo.ultimate_artifact);
+        advmap_init(w, randinfo.ultimate_tile, randinfo.ultimate_radius, campaign_ultimate_artifact(randinfo.ultimate_artifact));
     }
     for (i = 0; i < w->nheroes; i++)
         w->heroes[i].move_points = world_max_move_points(w, &w->heroes[i]);
@@ -254,6 +329,7 @@ int world_load_setup(World *w, const uint8_t *mp2, size_t len, int expansion, ui
             castle_train_hero(&w->castles[i], &w->heroes[g].st);
     }
     gameover_init(w); /* the conditions' heroes, before anyone moves */
+    start_heroes(w);  /* after setHeroIdsForMapConditions, as fheroes2 */
     return 0;
 }
 
@@ -288,6 +364,7 @@ void world_kingdom_income(const World *w, uint8_t color, int32_t out[RS_COUNT])
         return;
     action_mines_owned(w, color, mines);
     kingdom_income(&w->kingdoms[color], w->castles, w->ncastles, mines, 0, out);
+    campaign_income(w, color, out);
 }
 
 void world_new_day(World *w)
@@ -314,6 +391,7 @@ void world_new_day(World *w)
             continue;
         action_mines_owned(w, (uint8_t)c, mines);
         kingdom_income(kd, w->castles, w->ncastles, mines, 0, income);
+        campaign_income(w, c, income);
         kingdom_new_day(kd, income, w->day);
         world_count_castles(w, (uint8_t)c, &nc, &nt);
         /* Kingdom::ActionNewDay: seven days without a town (or nothing left) and it is out */

@@ -347,6 +347,20 @@ static const Button count_buttons[6] = {
     { "BTNHOTST", 8, 9, 455, 305 },  /* 6 */
     { "BTNHOTST", 10, 11, 455, 375 }, /* Cancel */
 };
+/* Original Campaign, Expansion Campaign, Cancel (X_LOADCM, in the menu's place: fheroes2's
+ * buttons there are its own, the expansion's art is these) */
+static const Button campaign_buttons[3] = {
+    { "X_LOADCM", 0, 1, 455, 45 },  /* Original Campaign */
+    { "X_LOADCM", 2, 3, 455, 110 }, /* Expansion Campaign */
+    { "X_LOADCM", 4, 5, 455, 375 }, /* Cancel */
+};
+static BOOL have_sw_campaign, have_pol_campaign;
+
+void menu_set_campaigns(BOOL original, BOOL expansion)
+{
+    have_sw_campaign = original;
+    have_pol_campaign = expansion;
+}
 static const Button *menu_buttons = type_buttons; /* the column shown (menu_pos) */
 static int menu_nbuttons = 4;
 
@@ -411,8 +425,27 @@ int menu_game_type(BOOL load)
     for (;;) {
         k = button_column(type_buttons, 4, "scm", t, MS_PHASE_GAME_TYPE);
         if (k == 1) {
-            menu_message("Campaign Game", "Campaigns are not in this version yet.", DLG_OK);
-            continue;
+            static const char *const tc2[3][2] = {
+                { "Original Campaign", "Either Roland's or Archibald's campaign from the original Heroes of Might and Magic II." },
+                { "Expansion Campaign", "One of the four new campaigns from the Price of Loyalty expansion set." },
+                { "Cancel", "Cancel back to the main menu." },
+            };
+            if (!have_sw_campaign && !have_pol_campaign) {
+                menu_message("Campaign Game", "The campaign maps are not in the maps drawer.", DLG_OK);
+                continue;
+            }
+            if (load)
+                return MENU_CAMPAIGN_ORIGINAL; /* the campaign saves */
+            if (!have_pol_campaign)
+                return MENU_CAMPAIGN_ORIGINAL;
+            k = button_column(campaign_buttons, 3, "oe", tc2, MS_PHASE_CAMPAIGN_TYPE);
+            if (k == 2)
+                return 0;
+            if (k == 0 && !have_sw_campaign) {
+                menu_message("Campaign Game", "The original campaign's maps are not in the maps drawer.", DLG_OK);
+                continue;
+            }
+            return k == 0 ? MENU_CAMPAIGN_ORIGINAL : MENU_CAMPAIGN_EXPANSION;
         }
         if (k != 2)
             return k == 0 ? 1 : 0;

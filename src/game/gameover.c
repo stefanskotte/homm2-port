@@ -1,6 +1,8 @@
 /* The end of the game (see gameover.h). */
 #include "gameover.h"
 
+#include "campaign.h"
+
 #include <stdio.h>
 #include <string.h>
 
@@ -184,6 +186,7 @@ void gameover_init(World *w)
             g->loss_hero = w->heroes[k].st.id;
     }
     g->colors = kingdom_colors(w);
+    campaign_update_conditions(w); /* a campaign scenario's alliances */
 }
 
 void gameover_after_load(World *w)
@@ -340,8 +343,10 @@ static int is_loss(const World *w, int c, uint32_t cond)
 uint32_t gameover_kingdom_wins(const World *w, int c)
 {
     static const uint32_t order[6] = { GO_WINS_ALL, GO_WINS_TOWN, GO_WINS_HERO, GO_WINS_ARTIFACT, GO_WINS_SIDE, GO_WINS_GOLD };
-    uint32_t wins = gameover_wins(w);
+    uint32_t wins = gameover_wins(w), cc;
     int i;
+    if (campaign_kingdom_wins(w, c, &cc)) /* the Dragon City scenario's own condition */
+        return cc;
     for (i = 0; i < 6; i++)
         if ((wins & order[i]) == order[i] && is_wins(w, c, order[i]))
             return order[i];
@@ -367,6 +372,8 @@ uint32_t gameover_kingdom_loss(const World *w, int c)
                 break;
             }
     }
+    if (campaign_kingdom_loss(w, c) != GO_NONE) /* the sorceress villages lost */
+        return GO_LOSS_ALL;
     for (i = 0; i < 4; i++)
         if ((loss & order[i]) == order[i] && is_loss(w, c, order[i]))
             return order[i];
@@ -562,7 +569,12 @@ void gameover_win_message(const World *w, uint32_t cond, char *out, size_t n)
 {
     const GameCond *g = &w->cond;
     int t;
+    const CampScenario *cs = campaign_current();
     out[0] = 0;
+    if (cs && cs->victory == CV_CAPTURE_DRAGON_CITY) {
+        snprintf(out, n, "Dragon city has fallen! You are now the Master of the Dragons.");
+        return;
+    }
     switch (cond) {
     case GO_WINS_TOWN:
         if ((t = castle_at(w, g->vparam[0], g->vparam[1])) >= 0)

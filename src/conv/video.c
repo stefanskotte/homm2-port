@@ -107,6 +107,9 @@ static uint8_t pick(const uint8_t *p, uint32_t stride, int sx, int sy, const uin
     return (uint8_t)best;
 }
 
+static int scene_convert(const char *name, const char *const *dirs, int ndirs, const char *outdir, const VideoOpts *o,
+                         unsigned long *bytes);
+
 int video_convert(const char *name, const char *const *dirs, int ndirs, const char *outdir, const VideoOpts *o,
                   unsigned long *bytes)
 {
@@ -120,6 +123,8 @@ int video_convert(const char *name, const char *const *dirs, int ndirs, const ch
     int track = -1, t;
     FILE *f;
     *bytes = 0;
+    if ((t = scene_convert(name, dirs, ndirs, outdir, o, bytes)) != 1) /* a campaign scene (below) */
+        return t;
     if (!find_video(name, dirs, ndirs, src, sizeof src)) {
         printf("video %s: not found (skipped)\n", name);
         return 1;
@@ -261,5 +266,268 @@ int video_convert(const char *name, const char *const *dirs, int ndirs, const ch
     free(acut);
     free(pcm);
     smk_close(&s);
+    return 0;
+}
+
+/* ---------------------------------------------------------------- the campaigns' scenes */
+
+/* fheroes2 plays the campaigns' videos as pairs (campaign_data.cpp, Video::ShowVideo): a short
+ * picture loop (PLAY_VIDEO_LOOP, 640 x 480) and either a narration (PLAY_AUDIO: a "W" file whose
+ * pictures are not shown) or a small talking head (PLAY_CUTSCENE: a "V" file drawn at an offset
+ * over the loop, with its sound); the pair ends with the second. Such a scene becomes one CDXL
+ * file named after the second video: the loop's frames once, then frames that show a loop frame
+ * again (flag 1: no planes, the picture of frame u16 at byte 30) with the talking head as a patch
+ * (flag 2: after the planes, or after the colour map without them: u16 x in bytes, u16 y, u16
+ * width in bytes, u16 height, then 8 planes of that rectangle), and the sound of the second
+ * video. The frame rate is the loop's (the talking head is sampled at it). The palette is the
+ * last video's of the pair (as fheroes2's screen palette). CHOOSEW: the campaign choice (the
+ * CHOOSE loop with its short narration; flag 4: the sound plays once, not when the player loops
+ * the picture). */
+typedef struct {
+    const char *name, *loop;
+    int16_t x, y;  /* the talking head's place (640 x 480), < 0: a narration only */
+    int8_t once;   /* the loop's length, the sound once (CHOOSEW) */
+} Scene;
+
+static const Scene scenes[] = {
+    { "GOOD01V", "GOOD01", 348, 420, 0 }, { "GOOD02W", "GOOD02", -1, -1, 0 }, { "GOOD03QW", "GOOD03", -1, -1, 0 },
+    { "GOOD04W", "GOOD04", -1, -1, 0 },   { "GOOD05V", "GOOD05", 88, 345, 0 }, { "GOOD06AV", "GOOD06", 280, 186, 0 },
+    /* fheroes2 gives GOOD06BV no offset (the corner); the place of GOOD06AV on the same loop here */
+    { "GOOD06BV", "GOOD06", 280, 186, 0 }, { "GOOD07QW", "GOOD07", -1, -1, 0 }, { "GOOD09W", "GOOD09", -1, -1, 0 },
+    { "GOOD10W", "GOOD10", -1, -1, 0 },   { "LIBRARYW", "LIBRARY", -1, -1, 0 }, { "EVIL01V", "EVIL01", 366, 403, 0 },
+    { "EVIL02W", "EVIL02", -1, -1, 0 },   { "EVIL03QW", "EVIL03", -1, -1, 0 },  { "EVIL05AV", "EVIL05", 87, 345, 0 },
+    { "EVIL05BV", "EVIL05", 87, 345, 0 }, { "RBETRAYV", "EVIL05", 87, 345, 0 }, { "EVIL06AW", "EVIL06", -1, -1, 0 },
+    { "EVIL06BW", "EVIL06", -1, -1, 0 },  { "EVIL07W", "EVIL07", -1, -1, 0 },   { "EVIL09W", "EVIL09", -1, -1, 0 },
+    { "EVIL11W", "EVIL10", -1, -1, 0 },   { "MIXPOL1", "POL1", -1, -1, 0 },     { "MIXPOL2", "POL2", -1, -1, 0 },
+    { "MIXPOL3", "POL3", -1, -1, 0 },     { "MIXPOL4", "POL4", -1, -1, 0 },     { "MIXPOL5", "POL5", -1, -1, 0 },
+    { "MIXPOL6", "POL6", -1, -1, 0 },     { "MIXPOL7", "POL7", -1, -1, 0 },     { "MIXPOL8", "POL8", -1, -1, 0 },
+    { "MIXDES9", "DES9", -1, -1, 0 },     { "MIXDES10", "DES10", -1, -1, 0 },   { "MIXDES11", "DES11", -1, -1, 0 },
+    { "MIXDES12", "DES12", -1, -1, 0 },   { "MIXDES13", "DES13", -1, -1, 0 },   { "MIXDES14", "DES14", -1, -1, 0 },
+    { "MIXDES15", "DES15", -1, -1, 0 },   { "MIXWIZ16", "WIZ16", -1, -1, 0 },   { "MIXWIZ17", "WIZ17", -1, -1, 0 },
+    { "MIXWIZ18", "WIZ18", -1, -1, 0 },   { "MIXWIZ19", "WIZ19", -1, -1, 0 },   { "MIXWIZ20", "WIZ20", -1, -1, 0 },
+    { "MIXVOY21", "VOY21", -1, -1, 0 },   { "MIXVOY22", "VOY22", -1, -1, 0 },   { "MIXVOY23", "VOY23", -1, -1, 0 },
+    { "MIXVOY24", "VOY24", -1, -1, 0 },   { "MIXVOY25", "VOY25", -1, -1, 0 },   { "CHOOSEW", "CHOOSE", -1, -1, 1 },
+};
+
+/* The picture of the decoder's frame, scaled down by sx, sy, into out (ow wide) at (dx, dy). */
+static void scale_into(const Smk *s, uint32_t sx, uint32_t sy, uint8_t *out, uint32_t ow, uint32_t oh, int dx, int dy)
+{
+    uint32_t x, y, sw = s->w / sx, sh = s->h / sy;
+    for (y = 0; y < sh; y++) {
+        const uint8_t *row = s->pix + (size_t)y * sy * s->w;
+        if ((int)y + dy < 0 || (uint32_t)((int)y + dy) >= oh)
+            continue;
+        for (x = 0; x < sw; x++)
+            if ((int)x + dx >= 0 && (uint32_t)((int)x + dx) < ow)
+                out[(size_t)((int)y + dy) * ow + (uint32_t)((int)x + dx)] = pick(row + x * sx, s->w, (int)sx, (int)sy, s->pal);
+    }
+}
+
+/* Chunky rectangle (x0 bytes .. x0 + bw bytes, rows y0 .. y0 + h) of a w-wide picture to planes. */
+static void to_planes(const uint8_t *chunky, uint32_t w, uint32_t x0b, uint32_t y0, uint32_t bw, uint32_t h, uint8_t *planes)
+{
+    uint32_t x, y, p, plane = bw * h;
+    memset(planes, 0, 8 * (size_t)plane);
+    for (y = 0; y < h; y++)
+        for (x = 0; x < bw * 8; x++) {
+            uint8_t c = chunky[(size_t)(y0 + y) * w + x0b * 8 + x], bit = (uint8_t)(0x80 >> (x & 7));
+            uint32_t at = y * bw + x / 8;
+            for (p = 0; p < 8; p++, c >>= 1)
+                if (c & 1)
+                    planes[p * plane + at] |= bit;
+        }
+}
+
+static int scene_convert(const char *name, const char *const *dirs, int ndirs, const char *outdir, const VideoOpts *o,
+                         unsigned long *bytes)
+{
+    const Scene *sc = NULL;
+    char lsrc[700], isrc[700], dst[700], file[64];
+    Smk L, I;
+    int8_t *pcm = NULL;
+    size_t npcm = 0, cap = 0, i;
+    uint32_t sx = 1, sy = 1, ow, oh, plane, nl, nout, lead, j, rate = 0, *acut, prev = 0, to, dur_us;
+    uint32_t pbx = 0, pby = 0, pbw = 0, pbh = 0, iw = 0, ih = 0;
+    int track = -1, t, ix = 0, iy = 0;
+    uint8_t **loop, *chunky, *chunk;
+    FILE *f;
+    for (i = 0; i < sizeof scenes / sizeof *scenes; i++)
+        if (!strcmp(scenes[i].name, name))
+            sc = &scenes[i];
+    if (!sc)
+        return 1; /* not a scene: an ordinary video */
+    if (!find_video(sc->loop, dirs, ndirs, lsrc, sizeof lsrc) || !find_video(sc->name, dirs, ndirs, isrc, sizeof isrc)) {
+        printf("video %s: %s or %s not found (skipped)\n", name, sc->loop, sc->name);
+        return 1;
+    }
+    if (smk_open(&L, lsrc) || smk_open(&I, isrc)) {
+        fprintf(stderr, "h2conv: %s: not a Smacker video\n", name);
+        return -1;
+    }
+    /* the sound: the second video's */
+    for (t = 0; t < SMK_TRACKS; t++)
+        if (I.track_rate[t] && I.track_packed[t] < 2) {
+            track = t;
+            rate = I.track_rate[t];
+            break;
+        }
+    if (track >= 0) {
+        I.audio_only = 1;
+        for (j = 0; j < I.frames; j++) {
+            if (smk_next(&I))
+                break;
+            take_audio(&I, track, &pcm, &npcm, &cap);
+        }
+        I.audio_only = 0;
+        smk_rewind(&I);
+    }
+    /* the loop's size decides the scale, as for an ordinary video */
+    while (L.w / sx > (uint32_t)o->width || L.h * ((L.flags & 6) ? 2 : 1) / sy > (uint32_t)o->height)
+        sx *= 2, sy *= 2;
+    if (L.flags & 6)
+        sy = sy > 1 ? sy / 2 : 1;
+    ow = L.w / sx <= 320 ? 320 : ((L.w / sx) + 63) & ~63u;
+    oh = L.h / sy;
+    plane = ow / 8 * oh;
+    to = L.us_per_frame;
+    dur_us = I.frames * I.us_per_frame;
+    nl = L.frames;
+    nout = sc->once ? (nl > (dur_us + to - 1) / to ? nl : (dur_us + to - 1) / to) : (dur_us + to - 1) / to;
+    if (nout < 1)
+        nout = 1;
+    /* the talking head's patch: its rectangle in whole bytes */
+    if (sc->x >= 0) {
+        uint32_t isx = sx, isy = sx; /* the head is not Y-doubled: the loop's horizontal scale both ways */
+        iw = I.w / isx, ih = I.h / isy;
+        ix = sc->x / (int)sx, iy = sc->y / (int)sx;
+        pbx = (uint32_t)ix / 8;
+        pbw = ((uint32_t)ix + iw + 7) / 8 - pbx;
+        pby = (uint32_t)iy;
+        pbh = ih;
+        if (pbx + pbw > ow / 8)
+            pbw = ow / 8 - pbx;
+        if (pby + pbh > oh)
+            pbh = oh - pby;
+    }
+    /* the loop's pictures, kept for the patches */
+    loop = xcalloc(nl, sizeof *loop);
+    for (j = 0; j < nl; j++) {
+        if (smk_next(&L))
+            break;
+        loop[j] = xcalloc(ow, oh);
+        scale_into(&L, sx, sy, loop[j], ow, oh, (int)(ow - L.w / sx) / 2, 0);
+    }
+    nl = j;
+    if (!nl)
+        die("%s: the loop %s has no frames", name, sc->loop);
+    lead = (uint32_t)((500000 + to - 1) / to);
+    if (lead >= nout)
+        lead = nout - 1;
+    acut = xcalloc(nout + 2, sizeof *acut);
+    for (j = 0; j <= nout; j++) {
+        uint64_t a = rate ? (uint64_t)j * to * rate / 1000000u : 0;
+        if (a > npcm)
+            a = npcm;
+        acut[j] = (uint32_t)(a & ~(uint64_t)1);
+    }
+    acut[nout] = (uint32_t)npcm;
+    chunky = xcalloc(ow, oh);
+    chunk = xmalloc(CDXL_HEADER + CDXL_PALETTE + 8 * (size_t)plane + 8 + 8 * (size_t)pbw * pbh + npcm + 16);
+    snprintf(file, sizeof file, "%s.cdxl", name);
+    join(dst, sizeof dst, outdir, file);
+    if (!(f = fopen(dst, "wb")))
+        die("cannot create %s", dst);
+    printf("video %s: scene of %s (%ux%u, %u frames at %.2f fps) and %s (%ux%u%s, %.1f s, sound %u Hz) -> %ux%ux8, %u frames\n",
+           name, sc->loop, L.w, L.h, L.frames, 1e6 / L.us_per_frame, sc->name, I.w, I.h, sc->x >= 0 ? " at its place" : ", sound only",
+           dur_us / 1e6, rate, ow, oh, nout);
+    fflush(stdout);
+    for (j = 0; j < nout; j++) {
+        uint32_t li = j % nl, a0, a1, alen, size;
+        int ref = j >= nl;
+        uint8_t *h = chunk, *p;
+        const uint8_t *pal = L.pal;
+        if (sc->x >= 0) {
+            /* the head's frame at this time; its palette is the screen's */
+            uint32_t want = (uint32_t)((uint64_t)j * to / I.us_per_frame);
+            if (want >= I.frames)
+                want = I.frames - 1;
+            while (I.cur <= want)
+                if (smk_next(&I))
+                    break;
+            pal = I.pal;
+        }
+        if (j == 0)
+            a0 = 0, a1 = acut[lead + 1 < nout ? lead + 1 : nout];
+        else if (j + lead < nout)
+            a0 = acut[j + lead], a1 = acut[j + lead + 1];
+        else
+            a0 = a1 = (uint32_t)npcm;
+        if (sc->once && j * to >= dur_us + 1000000u) /* CHOOSEW: no sound past the narration */
+            a0 = a1;
+        alen = a1 > a0 ? a1 - a0 : 0;
+        if (alen & 1)
+            alen++;
+        memset(h, 0, CDXL_HEADER);
+        put32(h + 6, prev);
+        put32(h + 10, j + 1);
+        put16(h + 14, ow);
+        put16(h + 16, oh);
+        h[19] = 8;
+        put16(h + 20, CDXL_PALETTE);
+        put16(h + 22, alen);
+        put16(h + 24, rate);
+        h[26] = (uint8_t)((1000000 + to / 2) / to);
+        put16(h + 27, (unsigned)((to + 50) / 100));
+        h[29] = (uint8_t)((ref ? 1 : 0) | (sc->x >= 0 ? 2 : 0) | (sc->once ? 4 : 0));
+        put16(h + 30, ref ? li + 1 : 0);
+        memcpy(h + CDXL_HEADER, pal, CDXL_PALETTE);
+        p = h + CDXL_HEADER + CDXL_PALETTE;
+        if (!ref) {
+            uint32_t x, y, q;
+            const uint8_t *src = loop[li];
+            memset(p, 0, 8 * (size_t)plane);
+            for (y = 0; y < oh; y++)
+                for (x = 0; x < ow; x++) {
+                    uint8_t c = src[(size_t)y * ow + x], bit = (uint8_t)(0x80 >> (x & 7));
+                    uint32_t at = y * (ow / 8) + x / 8;
+                    for (q = 0; q < 8; q++, c >>= 1)
+                        if (c & 1)
+                            p[q * plane + at] |= bit;
+                }
+            p += 8 * plane;
+        }
+        if (sc->x >= 0) {
+            /* the loop frame under the head, the head over it */
+            memcpy(chunky, loop[li], (size_t)ow * oh);
+            scale_into(&I, sx, sx, chunky, ow, oh, ix, iy);
+            put16(p, pbx), put16(p + 2, pby), put16(p + 4, pbw), put16(p + 6, pbh);
+            to_planes(chunky, ow, pbx, pby, pbw, pbh, p + 8);
+            p += 8 + 8 * (size_t)pbw * pbh;
+        }
+        if (alen) {
+            memcpy(p, pcm + a0, a1 - a0);
+            if (alen > a1 - a0)
+                p[alen - 1] = 0;
+            p += alen;
+        }
+        size = (uint32_t)(p - h);
+        put32(h + 2, size);
+        if (fwrite(chunk, 1, size, f) != size)
+            die("write error on %s", dst);
+        prev = size;
+        *bytes += size;
+    }
+    if (fclose(f))
+        die("write error on %s", dst);
+    printf("  %s: %lu KB\n", file, *bytes / 1024);
+    for (j = 0; j < nl; j++)
+        free(loop[j]);
+    free(loop);
+    free(chunk);
+    free(chunky);
+    free(acut);
+    free(pcm);
+    smk_close(&L);
+    smk_close(&I);
     return 0;
 }

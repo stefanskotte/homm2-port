@@ -28,9 +28,10 @@
  *   hero banks <ICN>.obj: the hero screen, the meeting, the monster info (see hero.h)
  *   adventure banks <ICN>.obj and tan.bin: the view world, the puzzle, the adventure options
  *                (see adventure.h)
- *   video/<NAME>.cdxl  the videos (see video.h): -step video converts all of them, -step
- *                video:NAME one; -anim <drawer> is a second drawer to look for them in (the
- *                game CD), -vfps N drops frames down to N per second
+ *   video/<NAME>.cdxl  the videos (see video.h): -step video converts all of them (the
+ *                campaigns' not), -step video:NAME one (a campaign's too); -anim <drawer> is a
+ *                second drawer to look for them in (the game CD), -vfps N drops frames down to
+ *                N per second
  * All multi-byte values in the .bin files are big-endian. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -615,6 +616,7 @@ int main(int argc, char **argv)
         return 10;
     }
     snprintf(outdir, sizeof outdir, "%s", argv[2]);
+    menu_set_game_dir(argv[1]); /* the menu step's X_IVY palette */
     if (!strncmp(step, "video", 5)) /* the videos need neither the archives nor the palette */
         return convert_videos(argv[1], step[5] == ':' ? step + 6 : NULL);
 

@@ -1,5 +1,7 @@
 #include "fight.h"
 
+#include "campaign.h"
+
 #include <string.h>
 
 #include "castle.h"
@@ -263,6 +265,8 @@ static void apply_to_hero(World *w, int i, const BattleResult *r, int side)
     h->st.army = r->army[side];
     h->st.spell_points = r->spell_points[side];
     if (r->hero_lost[side]) {
+        if (!(r->res[side] & (BR_RETREAT | BR_SURRENDER)))
+            campaign_hero_defeated(w, i); /* setEnemyDefeatedAward */
         world_remove_hero(w, i);
         return;
     }

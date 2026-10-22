@@ -29,3 +29,7 @@ tools/.venv/
 *.smk
 *.SMK
 *.hdf
+
+# The CD's music copied for the Amiga (h2sound -c) and cue sheets of the user's CD image
+*.h2a
+*.cue

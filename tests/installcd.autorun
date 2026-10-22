@@ -1,0 +1,126 @@
+FailAt 1000
+Stack 65536
+; End to end installation (make installcdtest, emu/a1200-030-cd-fast.uae): the user's game CD in
+; the ATAPI drive (mounted as CD0:, its volume HEROES2:), a fresh IDE disk CDA:. The real
+; installer with the Installer of OS 3.2 at the novice level; the environment gives the
+; destination, the music pack and the CD's music (from the drive, format @CDAFMT@); the source
+; (CD0:HEROES2) the installer finds itself; no videos (their default). Then Install-Videos adds
+; the game's videos, again after a video was "interrupted" (WIN.part: WIN is converted again,
+; the others kept), then the campaigns' videos, then all of them (all kept). Then the installed
+; game from its drawer: the intro (HOMM2VIDEOTEST: 3 s of each video), the main menu; twice.
+Mount CD0: FROM HOMM2:cdtest/MountList
+Wait 3
+; nothing reads the CD yet: its volume HEROES2: comes when its file system starts (the installer
+; looks at CD0: too)
+Info >HOMM2:out/bench.txt
+Setenv HOMM2DEST CDA:
+Setenv HOMM2MUS HOMM2:mus-test
+Setenv HOMM2CDA HEROES2:
+Setenv HOMM2CDAFMT @CDAFMT@
+CD HOMM2:install/HoMM2-Install
+Echo "install started" >>HOMM2:out/bench.txt
+Date >>HOMM2:out/bench.txt
+Run >NIL: Installer Install-HoMM2 APPNAME "HoMM2" MINUSER NOVICE DEFUSER NOVICE NOPRETEND LOGFILE HOMM2:out/install.log
+Wait 8
+Echo >HOMM2:out/shot.welcome "0.5"
+Wait 3
+HOMM2:inclick 212 183
+Wait 20
+Echo >HOMM2:out/shot.converting "0.5"
+; progress: a screenshot when the sound and the CD's music start
+Lab waitsound
+Status >NIL: COMMAND=Installer
+If WARN
+  Echo "the Installer has ended (waitsound)" >>HOMM2:out/bench.txt
+  Skip gone
+EndIf
+If NOT EXISTS CDA:HoMM2/data/sfx.bin
+  Wait 10
+  Skip waitsound BACK
+EndIf
+Echo "sound started" >>HOMM2:out/bench.txt
+Date >>HOMM2:out/bench.txt
+Lab waitcda
+Status >NIL: COMMAND=Installer
+If WARN
+  Echo "the Installer has ended (waitcda)" >>HOMM2:out/bench.txt
+  Skip gone
+EndIf
+If NOT EXISTS CDA:HoMM2/data/cdaudio/02.h2a
+  Wait 10
+  Skip waitcda BACK
+EndIf
+Echo "CD music started" >>HOMM2:out/bench.txt
+Date >>HOMM2:out/bench.txt
+Echo >HOMM2:out/shot.cdmusic "0.5"
+; the maps are copied last
+Lab waitmaps
+Status >NIL: COMMAND=Installer
+If WARN
+  Echo "the Installer has ended (waitmaps)" >>HOMM2:out/bench.txt
+  Skip gone
+EndIf
+If NOT EXISTS CDA:HoMM2/maps/WINTERL.MP2
+  Wait 10
+  Skip waitmaps BACK
+EndIf
+Wait 10
+Echo "install finished" >>HOMM2:out/bench.txt
+Date >>HOMM2:out/bench.txt
+Echo >HOMM2:out/shot.finished "0.5"
+Wait 3
+; the last requester's Proceed
+HOMM2:inclick 322 197
+Wait 5
+Lab gone
+Info CDA: >>HOMM2:out/bench.txt
+List CDA:HoMM2 ALL FILES LFORMAT "%L %D %T %P%N" >HOMM2:out/files.txt
+Type CDA:HoMM2/settings.txt >>HOMM2:out/bench.txt
+If EXISTS CDA:HoMM2/data/video
+  Echo "FAIL: videos without being asked for" >>HOMM2:out/bench.txt
+EndIf
+
+; the game without any videos: the intro is left out
+CD CDA:HoMM2
+Echo "game without videos" >>HOMM2:out/bench.txt
+Set HOMM2VIDEOTEST 3000
+Heroes2 data STARTTEST >>HOMM2:out/bench.txt
+Unset HOMM2VIDEOTEST
+CD HOMM2:
+
+; ---- Install-Videos (tests/runvideos.script): the game's videos
+Copy HOMM2:tests-runvideos TO T:runvideos QUIET
+Setenv HOMM2GAME CDA:HoMM2
+Setenv HOMM2VIDSET 0
+Echo "videos: the game's" >>HOMM2:out/bench.txt
+Date >>HOMM2:out/bench.txt
+Execute T:runvideos game
+List CDA:HoMM2/data/video LFORMAT "%L %D %T %N" >>HOMM2:out/bench.txt
+; a conversion "interrupted": WIN again, the others kept
+Echo "x" >CDA:HoMM2/data/video/WIN.part
+Echo "videos: the game's again, WIN interrupted before" >>HOMM2:out/bench.txt
+Date >>HOMM2:out/bench.txt
+Execute T:runvideos again
+List CDA:HoMM2/data/video LFORMAT "%L %D %T %N" >>HOMM2:out/bench.txt
+Setenv HOMM2VIDSET 1
+Echo "videos: the campaigns'" >>HOMM2:out/bench.txt
+Date >>HOMM2:out/bench.txt
+Execute T:runvideos campaigns
+Setenv HOMM2VIDSET 2
+Echo "videos: all (all there before)" >>HOMM2:out/bench.txt
+Date >>HOMM2:out/bench.txt
+Execute T:runvideos all
+Date >>HOMM2:out/bench.txt
+List CDA:HoMM2/data/video LFORMAT "%L %D %T %N" >>HOMM2:out/bench.txt
+List CDA:HoMM2 ALL FILES LFORMAT "%L %D %T %P%N" >HOMM2:out/files2.txt
+
+; ---- the installed game, from its drawer: the intro, the main menu
+CD CDA:HoMM2
+Echo "game started" >>HOMM2:out/bench.txt
+Date >>HOMM2:out/bench.txt
+Set HOMM2VIDEOTEST 3000
+Heroes2 data STARTTEST >>HOMM2:out/bench.txt
+Unset HOMM2VIDEOTEST
+Echo "game again" >>HOMM2:out/bench.txt
+Heroes2 data STARTTEST >>HOMM2:out/bench.txt
+Echo >HOMM2:out/done "ok"

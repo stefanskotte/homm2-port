@@ -41,7 +41,12 @@
 
 ; The original game files.
 (set #src-default (getenv "HOMM2SRC"))
-(if (= #src-default "") (set #src-default "CD0:"))
+(if (= #src-default "")
+    ; the game CD: by its volume, or in the CD0: drive (whose file system may not have started yet)
+    (set #src-default
+        (if (exists "HEROES2:HEROES2/DATA/HEROES2.AGG" (noreq))
+            "HEROES2:HEROES2"
+            (if (exists "CD0:HEROES2/DATA/HEROES2.AGG" (noreq)) "CD0:HEROES2" "CD0:"))))
 (set #src
     (askdir
         (prompt "Where are the files of your Heroes of Might and Magic II?\n"
@@ -88,12 +93,16 @@
 (if (<> #anim-default "none")
     (if (askbool
             (prompt "Install the game's videos (the logos, the intro, victory and defeat)?\n\n"
-                    "They are converted from the game CD's ANIM drawer and take about 55 MB on the hard disk.")
+                    "They are converted from the game CD's ANIM drawer and take about 55 MB on the hard disk. "
+                    "Converting them takes about an hour on a 68030 at 25 MHz (much less on a 68040 or 68060).\n\n"
+                    "You can add them later with Install-Videos.")
             (help "The videos are converted to CDXL files the game plays from the hard disk. Without them the "
                   "game starts in the main menu and shows the results of a game in a message. The intro "
-                  "can also be switched off later in the Amiga settings.")
+                  "can also be switched off later in the Amiga settings.\n\n"
+                  "Install-Videos (in this archive) adds the videos to an installed game later; it goes on "
+                  "where it was if it is stopped.")
             (choices "Yes, install the videos" "No videos")
-            (default 1))
+            (default (if (= #anim-default "") 0 1)))
         (set #anim
             (if (exists (tackon #src "ANIM"))
                 #src
@@ -101,6 +110,67 @@
                     (prompt "Where are the videos? Choose the drawer that holds the ANIM drawer (the game CD).")
                     (help @askdir-help)
                     (default (if (= #anim-default "") #src #anim-default)))))))
+
+;; The campaigns' videos (optional, with the videos): the campaign intro, the lords' choice and
+;; the videos before and after the scenarios (fheroes2's campaign_data.cpp), from the same
+;; ANIM drawer. Without them the campaigns play without videos.
+(set #campvid 0)
+(if (<> #anim "")
+    (set #campvid
+        (askbool
+            (prompt "Install the campaigns' videos too (the campaign intro and the videos before and after the scenarios)?\n\n"
+                    "They take about 230 MB more on the hard disk, and converting them takes 3 to 4 hours on a "
+                    "68030 at 25 MHz (much less on a 68040 or 68060).\n\n"
+                    "You can add them later with Install-Videos.")
+            (help "The campaigns can be played without their videos. Install-Videos (in this archive) adds "
+                  "them to an installed game later; it goes on where it was if it is stopped.")
+            (choices "Yes, the campaigns' videos" "No")
+            (default (if (= (getenv "HOMM2CAMPVID") "1") 1 0)))))
+
+;; The game CD's music (optional): its audio tracks copied to the hard disk, which the game streams
+;; to Paula (the Amiga settings' music source "CD Copy"). From the CD in a drive (its volume
+;; HEROES2:) or from an image of the CD (a raw .img/.bin with its audio tracks, or a .cue sheet).
+;; HOMM2CDA names the source for unattended installs ("HEROES2:", an image file, or "none"),
+;; HOMM2CDAFMT the format (0 stereo, 1 mono, 2 ADPCM stereo, 3 ADPCM mono).
+(set #cda-default (getenv "HOMM2CDA"))
+(set #cda "")
+(set #cda-fmt 0)
+(if (<> #cda-default "none")
+    (if (askbool
+            (prompt "Copy the music of the game CD to the hard disk?\n\n"
+                    "The game then plays the CD's orchestral music without the CD (about 110 MB, or "
+                    "55 MB in mono). Without it the music comes from the music pack, or from the CD in "
+                    "the drive (the Amiga settings' Music Source).")
+            (help "The CD's audio tracks are read from the CD in the drive (or from an image of the CD) "
+                  "and stored as 8-bit 22 kHz sound for Paula, the same tracks fheroes2 plays. Reading and "
+                  "converting all 42 tracks takes a while.\n\n"
+                  "Playing from the CD in the drive instead needs no hard disk space, but the CD must stay "
+                  "in the drive and the drive's audio output must be connected to the Amiga's sound.")
+            (choices "Yes, copy the music" "No")
+            (default (if (= #cda-default "") 0 1)))
+        (
+            (set #cda
+                (if (<> #cda-default "")
+                    #cda-default
+                    (if (or (exists "HEROES2:" (noreq)) (exists "CD0:HEROES2/DATA/HEROES2.AGG" (noreq)))
+                        "HEROES2:"
+                        (askfile
+                            (prompt "The game CD is not in a drive. Choose an image of the CD with its audio tracks "
+                                    "(a raw .img or .bin of 2352 byte sectors, or a .cue sheet).")
+                            (help @askfile-help)
+                            (default #src)))))
+            (set #cda-fmt-default (getenv "HOMM2CDAFMT"))
+            (set #cda-fmt
+                (askchoice
+                    (prompt "How should the CD's music be stored?")
+                    (help "Stereo: as the CD has it, 8-bit, 22 kHz.\n\n"
+                          "Mono: half the space.\n\n"
+                          "ADPCM: 4-bit compressed, half the space again; the game decodes it while it plays, "
+                          "which costs a few per cent of a 68030's time.")
+                    (choices "8-bit stereo (about 110 MB)" "8-bit mono (about 55 MB)"
+                             "4-bit ADPCM stereo (about 55 MB)" "4-bit ADPCM mono (about 28 MB)")
+                    (default (if (= #cda-fmt-default "") 0 #cda-fmt-default))))
+        )))
 
 (makedir #game (infos))
 (makedir (tackon #game "data"))
@@ -152,11 +222,23 @@
 (P_STEP "adventure" "the world view and the puzzle" 96)
 (P_STEP "ui" "the panels and fonts" 97)
 ; The videos, one step each (data/video/<NAME>.cdxl).
+;; One that is there already is kept (NAME.part marks one being converted: an interrupted
+;; conversion is done again), as Install-Videos does.
 (procedure P_VIDEO #name #what
-    (working "Converting the game's videos for the Amiga: " #what)
-    (set #rc (run (cat "files/h2conv -anim \"" #anim "\" -step video:" #name " \"" #src "\" \"" #data "\"") (safe)))
-    (if (<> #rc 0)
-        (message "The video " #what " could not be converted (error " #rc "): the game plays without it."))
+    (set #vout (tackon #data (cat "video/" #name ".cdxl")))
+    (set #vpart (tackon #data (cat "video/" #name ".part")))
+    (if (or (not (exists #vout)) (exists #vpart))
+        (
+            (textfile (dest #vpart) (append "being converted\n"))
+            (working "Converting the game's videos for the Amiga: " #what)
+            (set #rc (run (cat "files/h2conv -anim \"" #anim "\" -step video:" #name " \"" #src "\" \"" #data "\"") (safe)))
+            (if (<> #rc 0)
+                (
+                    (if (exists #vout) (delete #vout (safe)))
+                    (message "The video " #what " could not be converted (error " #rc "): the game plays without it.")
+                ))
+            (delete #vpart (safe))
+        ))
 )
 (if (<> #anim "")
     (
@@ -166,6 +248,62 @@
         (P_VIDEO "H2XINTRO" "the intro (3 of 5)")
         (P_VIDEO "WIN" "victory (4 of 5)")
         (P_VIDEO "LOSE" "defeat (5 of 5)")
+    ))
+; The campaigns' videos (h2conv's scenes, src/conv/video.c: a picture loop and its narration or
+; talking head in one file named after the second video; the expansion's need its CD's files).
+(if #campvid
+    (
+        (P_VIDEO "INTRO" "the campaigns (1 of 51)")
+        (P_VIDEO "CHOOSEW" "the campaigns (2 of 51)")
+        (P_VIDEO "GOOD01V" "the campaigns (3 of 51)")
+        (P_VIDEO "GOOD02W" "the campaigns (4 of 51)")
+        (P_VIDEO "GOOD03QW" "the campaigns (5 of 51)")
+        (P_VIDEO "GOOD04W" "the campaigns (6 of 51)")
+        (P_VIDEO "GOOD05V" "the campaigns (7 of 51)")
+        (P_VIDEO "GOOD06AV" "the campaigns (8 of 51)")
+        (P_VIDEO "GOOD06BV" "the campaigns (9 of 51)")
+        (P_VIDEO "GOOD07QW" "the campaigns (10 of 51)")
+        (P_VIDEO "GOOD09W" "the campaigns (11 of 51)")
+        (P_VIDEO "GOOD10W" "the campaigns (12 of 51)")
+        (P_VIDEO "LIBRARYW" "the campaigns (13 of 51)")
+        (P_VIDEO "EVIL01V" "the campaigns (14 of 51)")
+        (P_VIDEO "EVIL02W" "the campaigns (15 of 51)")
+        (P_VIDEO "EVIL03QW" "the campaigns (16 of 51)")
+        (P_VIDEO "EVIL05AV" "the campaigns (17 of 51)")
+        (P_VIDEO "EVIL05BV" "the campaigns (18 of 51)")
+        (P_VIDEO "RBETRAYV" "the campaigns (19 of 51)")
+        (P_VIDEO "EVIL06AW" "the campaigns (20 of 51)")
+        (P_VIDEO "EVIL06BW" "the campaigns (21 of 51)")
+        (P_VIDEO "EVIL07W" "the campaigns (22 of 51)")
+        (P_VIDEO "EVIL08" "the campaigns (23 of 51)")
+        (P_VIDEO "EVIL09W" "the campaigns (24 of 51)")
+        (P_VIDEO "EVIL11W" "the campaigns (25 of 51)")
+        (P_VIDEO "PRISON" "the campaigns (26 of 51)")
+        (P_VIDEO "MIXPOL1" "the campaigns (27 of 51)")
+        (P_VIDEO "MIXPOL2" "the campaigns (28 of 51)")
+        (P_VIDEO "MIXPOL3" "the campaigns (29 of 51)")
+        (P_VIDEO "MIXPOL4" "the campaigns (30 of 51)")
+        (P_VIDEO "MIXPOL5" "the campaigns (31 of 51)")
+        (P_VIDEO "MIXPOL6" "the campaigns (32 of 51)")
+        (P_VIDEO "MIXPOL7" "the campaigns (33 of 51)")
+        (P_VIDEO "MIXPOL8" "the campaigns (34 of 51)")
+        (P_VIDEO "MIXDES9" "the campaigns (35 of 51)")
+        (P_VIDEO "MIXDES10" "the campaigns (36 of 51)")
+        (P_VIDEO "MIXDES11" "the campaigns (37 of 51)")
+        (P_VIDEO "MIXDES12" "the campaigns (38 of 51)")
+        (P_VIDEO "MIXDES13" "the campaigns (39 of 51)")
+        (P_VIDEO "MIXDES14" "the campaigns (40 of 51)")
+        (P_VIDEO "MIXDES15" "the campaigns (41 of 51)")
+        (P_VIDEO "MIXWIZ16" "the campaigns (42 of 51)")
+        (P_VIDEO "MIXWIZ17" "the campaigns (43 of 51)")
+        (P_VIDEO "MIXWIZ18" "the campaigns (44 of 51)")
+        (P_VIDEO "MIXWIZ19" "the campaigns (45 of 51)")
+        (P_VIDEO "MIXWIZ20" "the campaigns (46 of 51)")
+        (P_VIDEO "MIXVOY21" "the campaigns (47 of 51)")
+        (P_VIDEO "MIXVOY22" "the campaigns (48 of 51)")
+        (P_VIDEO "MIXVOY23" "the campaigns (49 of 51)")
+        (P_VIDEO "MIXVOY24" "the campaigns (50 of 51)")
+        (P_VIDEO "MIXVOY25" "the campaigns (51 of 51)")
     ))
 ; The loading picture (data/loading.bin), drawn by the game from the converted art: the
 ; launcher shows it before the game is loaded.
@@ -188,12 +326,49 @@
 (if (<> #mus "")
     (P_SOUND (cat "-n -m \"" #mus "\"") "the music" 99 0))
 
+;; The CD's music, a few tracks per step (data/cdaudio/NN.h2a).
+(procedure P_CDA #tracks #what
+    (working "Copying the game CD's music to the hard disk: " #what)
+    (set #rc (run (cat "files/h2sound -n -c \"" #cda "\" -f " (select #cda-fmt "stereo" "mono" "adpcm" "adpcm-mono")
+                       " -t " #tracks " \"" #src "\" \"" #data "\"") (safe)))
+    (if (<> #rc 0)
+        (set #cda-failed 1))
+)
+(set #cda-failed 0)
+(if (<> #cda "")
+    (
+        ; an image is read in one pass (its tracks are found on the way), the drive by tracks
+        (if (= (exists #cda (noreq)) 1)
+            (P_CDA "2-43" "all 42 tracks from the image")
+            (
+                (P_CDA "2-4" "the battles (1 of 6)")
+                (P_CDA "5-10" "the castles (2 of 6)")
+                (P_CDA "11-14" "the terrains (3 of 6)")
+                (P_CDA "15-18" "the terrains (4 of 6)")
+                (P_CDA "19-30" "the events and the campaigns (5 of 6)")
+                (P_CDA "31-43" "the places, the main menu and victory (6 of 6)")
+            ))
+        (if #cda-failed
+            (message "Not all of the CD's music could be copied: the tracks that are missing come from the music pack."))
+        ; the game plays the copy (Amiga settings: Music Source), unless the settings are there already
+        (if (not (exists (tackon #game "settings.txt")))
+            (textfile (dest (tackon #game "settings.txt")) (append "[amiga]\nmusic_source = cdcopy\n")))
+    ))
+
 (copyfiles
     (prompt "Copying the maps")
     (help @copyfiles-help)
     (source (tackon #src "MAPS"))
     (dest (tackon #game "maps"))
     (pattern "#?.(MP2|MX2)"))
+; The campaigns' maps (.H2C, and the expansion's .HXC), in the same drawer (when there are any).
+(if (or (exists (tackon #src "MAPS/CAMPG01.H2C")) (exists (tackon #src "MAPS/CAMP1_01.HXC")))
+    (copyfiles
+        (prompt "Copying the campaign maps")
+        (help @copyfiles-help)
+        (source (tackon #src "MAPS"))
+        (dest (tackon #game "maps"))
+        (pattern "#?.(H2C|HXC)")))
 
 (complete 100)
 (exit "Heroes of Might and Magic II is installed in " #game ".")

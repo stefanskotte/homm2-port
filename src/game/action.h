@@ -194,7 +194,7 @@ int action_stay_in_front(const World *w, int hero, int tile);
 
 /* Army::GetJoinSolution of the monster stack on tile for the hero (as ActionToMonster decides):
  * AJ_FREE, AJ_MONEY (*count of them for *gold), AJ_FLEE or AJ_FIGHT. */
-enum { AJ_FIGHT, AJ_FREE, AJ_MONEY, AJ_FLEE };
+enum { AJ_FIGHT, AJ_FREE, AJ_MONEY, AJ_FLEE, AJ_ALLIANCE, AJ_BANE }; /* the last two: campaign awards */
 int action_join_solution(const World *w, int hero, int tile, uint32_t *count, uint32_t *gold);
 
 /* World::CountCapturedMines for each resource: out[RS_*] = sawmills (wood), alchemist labs

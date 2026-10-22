@@ -93,6 +93,8 @@ typedef struct {
                          * players, the map's human colours only; 0: one human player, human */
     uint8_t race[6];    /* R_KNIGHT..R_NECROMANCER, or R_RANDOM: drawn at load (as for the map's own) */
     uint8_t difficulty; /* DIFF_* */
+    uint8_t force_race; /* bit per C_*: race[c] even where the map fixes the race (a campaign
+                         * bonus, fheroes2 Players::SetPlayerRace) */
 } WorldSetup;
 
 /* Read the map and place what is on it. expansion: a Price of Loyalty (.MX2) map, which may

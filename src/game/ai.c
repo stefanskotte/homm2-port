@@ -43,6 +43,8 @@
  *      castles changed hands), not after every hero hired. */
 #include "ai.h"
 
+#include "campaign.h"
+
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -2996,11 +2998,15 @@ static int battle(AiCtx *c, int hero, ActionResult *r)
     /* the object's side of it, while both heroes are still on the map */
     action_battle_done(w, r, o.won, &o.defender);
     if (!o.won || o.attacker_gone) {
+        if (!o.attacker_fled)
+            campaign_hero_defeated(w, hero); /* setEnemyDefeatedAward */
         remove_hero(c, hero);
         return -1;
     }
     if (enemy >= 0 && (o.won || o.defender_gone)) {
         int32_t et = tile_of(w, &w->heroes[enemy]);
+        if (!o.defender_fled)
+            campaign_hero_defeated(w, enemy);
         remove_hero(c, enemy);
         touched(c, et);
     }

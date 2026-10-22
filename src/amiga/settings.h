@@ -21,7 +21,8 @@
  *   battle_shadow_move = on  # the cells the unit can reach shaded: on | off
  *   battle_shadow_cursor = on # the cell under the pointer shaded: on | off
  *   [amiga]
- *   music_source = mod  # mod (Protracker modules; CD and MIDI to come)
+ *   music_source = mod  # mod (Protracker modules) | cdcopy (the CD's music copied to the hard
+ *                       # disk) | cddrive (the CD played by the drive)
  *   panel = full        # the adventure screen at the start: full | mini
  *   screen = aga        # aga (OCS and RTG to come)
  *   fps = off           # frames per second over the adventure map: off | on
@@ -38,7 +39,7 @@
 
 #define SETTINGS_FILE "PROGDIR:settings.txt"
 
-enum { MUSIC_SRC_MOD };          /* SET_MUSIC_SOURCE values */
+enum { MUSIC_SRC_MOD, MUSIC_SRC_CDCOPY, MUSIC_SRC_CDDRIVE }; /* SET_MUSIC_SOURCE values (audio.h MUSIC_FROM_*) */
 enum { PANEL_FULL, PANEL_MINI }; /* SET_PANEL */
 enum { SCREEN_AGA };             /* SET_SCREEN */
 #define SFX_CACHE_STEP (100UL * 1024) /* SET_SFX_CACHE: 0 off, n x 100 KB */

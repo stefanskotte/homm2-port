@@ -1,0 +1,40 @@
+; The baseline rig (a1200-030.uae) with an IDE hard disk and an ATAPI CD drive on the A1200's IDE
+; port (Gayle): build/cda.hdf (RDB, FFS partition CDA:) as the master, the game CD (the cue sheet
+; build/cd/CD01.cue of the user's CD01.img, made by make cdaudio-testdata) as the slave, which is
+; scsi.device unit 1 as on a real A1200. Used by make cdaudiotest and installcdtest.
+; The CPU at the real speed: cpu_multiplier=7 (7 x 3.546895 MHz = 24.8 MHz) and cycle_exact. With
+; cpu_frequency=25000000 instead (as a1200-030.uae has it) this WinUAE runs the 68030 as fast as
+; it can ("CPU cycleunit: 1" in its log): a DBRA loop ran 65 times faster than on a real 68030.
+use_gui=no
+kickstart_rom_file=/Users/sfs/Devel/webadf/docs/kickstart3.2.rom
+chipset=aga
+chipset_compatible=A1200
+ntsc=false
+cpu_model=68030
+mmu_model=0
+fpu_model=0
+cpu_24bit_addressing=false
+cpu_compatible=true
+cpu_cycle_exact=true
+cpu_memory_cycle_exact=true
+cpu_multiplier=7
+cycle_exact=true
+cpu_data_cache=true
+cachesize=0
+chipmem_size=4
+fastmem_size=0
+z3mem_size=16
+nr_floppies=0
+floppy0type=-1
+filesystem2=rw,DH0:System:/Users/sfs/Devel/homm2/emu/dh0,1
+filesystem2=rw,HOMM2:HOMM2:/Users/sfs/Devel/homm2/build/hd,0
+gfx_width=720
+gfx_height=568
+gfx_linemode=double
+gfx_lores=false
+gfx_resolution=hires
+gfx_center_horizontal=smart
+gfx_center_vertical=smart
+hardfile2=rw,CDA:/Users/sfs/Devel/homm2/build/cda.hdf,0,0,0,512,0,,ide0_mainboard,0
+cdimage0=/Users/sfs/Devel/homm2/build/cd/CD01.cue,image
+uaehf1=cd0,ro,:,0,0,0,2048,0,,ide1_mainboard,0

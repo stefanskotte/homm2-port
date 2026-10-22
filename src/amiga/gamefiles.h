@@ -23,6 +23,7 @@ typedef struct {
     unsigned day;      /* the game's day */
     UWORD year, month, mday, hour, minute; /* the file's date */
     UBYTE hot_seat;    /* several human players (fheroes2 lists those under Multi-Player) */
+    UBYTE campaign;    /* a campaign scenario (listed under Campaign) */
 } SaveListEntry;
 
 /* The playable maps in dir (.MP2, and .MX2 with expansion), sorted by name (mapinfo_compare).

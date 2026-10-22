@@ -1,5 +1,7 @@
 #include "townrules.h"
 
+#include "campaign.h"
+
 #include <string.h>
 
 #include "acttext.h"
@@ -42,10 +44,10 @@ int kingdom_hero_count(const World *w, uint8_t color)
 }
 
 /* Heroes::isAvailableForHire: in the pool (not hired, jailed or on the map), not a campaign
- * hero. */
+ * hero unless a campaign award makes it one. */
 static int available(const World *w, unsigned id)
 {
-    return id > HERO_UNKNOWN && id <= HERO_LAST_HIREABLE && !(w->taken[id] & HP_TAKEN);
+    return id > HERO_UNKNOWN && id < HERO_COUNT && (id <= HERO_LAST_HIREABLE || campaign_hireable(id)) && !(w->taken[id] & HP_TAKEN);
 }
 
 /* World::GetHeroForHire(race, ignore): heropool_pick with the other offer kept out. */
@@ -72,6 +74,14 @@ void kingdom_recruits(World *w, uint8_t color, uint8_t out[2])
     for (slot = 0; slot < 2; slot++) {
         if (k->recruit[slot] && available(w, k->recruit[slot]))
             continue;
+        if (slot == 0 && native) { /* a hero given as a campaign award, in the first week */
+            unsigned special = campaign_special_recruit(w, color);
+            if (special && available(w, special) && special != k->recruit[1]) {
+                k->recruit[0] = (uint8_t)special;
+                w->taken[special] |= HP_RECRUIT;
+                continue;
+            }
+        }
         {
             /* a seed of its own per day, kingdom and slot (and how many heroes are out) */
             uint32_t seed = mix(combine(combine(combine(w->world_seed, w->day), (uint32_t)color * 2u + (uint32_t)slot),

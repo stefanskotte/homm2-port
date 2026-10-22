@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "../common/layout.h"
+#include "../game/campaign.h"
 #include "../game/gameover.h"
 #include "../game/monster.h"
 #include "gamefiles.h"
@@ -26,8 +27,19 @@ typedef struct {
     unsigned days, rating;
 } Entry;
 
-static Entry list[ENTRIES];
+static Entry lists[2][ENTRIES]; /* the standard games', the campaigns' */
+static int nlists[2];
+static Entry *list = lists[0];
 static int nlist;
+static int mode; /* 0 standard, 1 campaign (the list shown, and what add / defaults work on) */
+
+static void use(int m) /* the list of mode m in list / nlist */
+{
+    nlists[mode] = nlist;
+    mode = m;
+    list = lists[m];
+    nlist = nlists[m];
+}
 static char file_path[256];
 static FsSurf *C, *B;
 
@@ -36,11 +48,12 @@ void hiscore_set_file(const char *path)
     strncpy(file_path, path ? path : HISCORE_FILE, sizeof file_path - 1);
 }
 
-/* saveHighscoreEntry: in by rating, best first, at most ten; the place it got (-1: none). */
+/* saveHighscoreEntry: in by rating, best first (a campaign's: the fewest days), at most ten;
+ * the place it got (-1: none). */
 static int add(const Entry *e)
 {
     int i, k;
-    for (i = 0; i < nlist && list[i].rating >= e->rating; i++)
+    for (i = 0; i < nlist && (mode ? list[i].rating <= e->rating : list[i].rating >= e->rating); i++)
         ;
     if (i >= ENTRIES)
         return -1;
@@ -50,6 +63,29 @@ static int add(const Entry *e)
     if (nlist < ENTRIES)
         nlist++;
     return i;
+}
+
+/* populateCampaignDefaultHighScores */
+static void defaults_campaign(void)
+{
+    static const struct {
+        const char *p, *s;
+        UWORD days;
+    } d[ENTRIES] = {
+        { "Antoine", "Roland", 600 }, { "Astra", "Archibald", 650 }, { "Agar", "Roland", 700 }, { "Vatawna", "Archibald", 750 },
+        { "Vesper", "Roland", 800 }, { "Ambrose", "Archibald", 850 }, { "Troyan", "Roland", 900 }, { "Jojosh", "Archibald", 1000 },
+        { "Wrathmont", "Roland", 2000 }, { "Maximus", "Archibald", 3000 },
+    };
+    int i;
+    nlist = 0;
+    for (i = 0; i < ENTRIES; i++) {
+        Entry e;
+        memset(&e, 0, sizeof e);
+        strcpy(e.player, d[i].p);
+        strcpy(e.scenario, d[i].s);
+        e.days = e.rating = d[i].days;
+        add(&e);
+    }
 }
 
 /* populateStandardDefaultHighScores */
@@ -80,9 +116,12 @@ static void load(void)
 {
     ULONG len, p = 0;
     UBYTE *d;
-    int got = 0;
+    int got[2] = { 0, 0 };
     if (!file_path[0])
         hiscore_set_file(NULL);
+    use(1);
+    nlist = 0;
+    use(0);
     nlist = 0;
     if (gf_exists(file_path) && (d = gf_read(file_path, &len))) {
         while (p < len) {
@@ -99,10 +138,11 @@ static void load(void)
             line[n] = 0;
             p = e + 1;
             memset(&en, 0, sizeof en);
-            if (line[0] == '#' || sscanf(line, "%u %u %n", &r, &dd, &n) < 2)
+            use(line[0] == 'C' && line[1] == ' '); /* "C ": a campaign's entry */
+            if (line[0] == '#' || sscanf(line + (mode ? 2 : 0), "%u %u %n", &r, &dd, &n) < 2)
                 continue;
             {
-                const char *name = line + n, *bar = strchr(name, '|');
+                const char *name = line + (mode ? 2 : 0) + n, *bar = strchr(name, '|');
                 int nl = bar ? (int)(bar - name) : (int)strlen(name);
                 if (nl > NAME_MAX)
                     nl = NAME_MAX;
@@ -112,11 +152,15 @@ static void load(void)
             }
             en.rating = r, en.days = dd;
             add(&en);
-            got++;
+            got[mode]++;
         }
         FreeVec(d);
     }
-    if (!got)
+    use(1);
+    if (!got[1])
+        defaults_campaign();
+    use(0);
+    if (!got[0])
         defaults(); /* fheroes2: no file (or not readable), the defaults */
 }
 
@@ -128,9 +172,15 @@ static BOOL save(void)
     int i;
     if (!(f = Open((STRPTR)file_path, MODE_NEWFILE)))
         return FALSE;
-    ok = FPuts(f, (STRPTR)"# Heroes of Might and Magic II for the Amiga: the high scores (rating days player|scenario).\n") == 0;
-    for (i = 0; i < nlist && ok; i++) {
-        snprintf(line, sizeof line, "%u %u %s|%s\n", list[i].rating, list[i].days, list[i].player, list[i].scenario);
+    ok = FPuts(f, (STRPTR)"# Heroes of Might and Magic II for the Amiga: the high scores (rating days player|scenario;\n"
+                           "# C: a campaign's, rating = days with the difficulty).\n") == 0;
+    nlists[mode] = nlist;
+    for (i = 0; i < nlists[0] && ok; i++) {
+        snprintf(line, sizeof line, "%u %u %s|%s\n", lists[0][i].rating, lists[0][i].days, lists[0][i].player, lists[0][i].scenario);
+        ok = FPuts(f, (STRPTR)line) == 0;
+    }
+    for (i = 0; i < nlists[1] && ok; i++) {
+        snprintf(line, sizeof line, "C %u %u %s|%s\n", lists[1][i].rating, lists[1][i].days, lists[1][i].player, lists[1][i].scenario);
         ok = FPuts(f, (STRPTR)line) == 0;
     }
     Close(f);
@@ -154,7 +204,8 @@ static void fit(char *s, WORD w)
 
 static unsigned monster_sprite(unsigned rating)
 {
-    return (gameover_score_monster(rating) - 1) * 9; /* GetSpriteIndex() * 9: MINIMON's static frame */
+    /* GetSpriteIndex() * 9: MINIMON's static frame; a campaign's by its days (getMonsterByDay) */
+    return ((mode ? campaign_day_monster(rating) : gameover_score_monster(rating)) - 1) * 9;
 }
 
 static void draw_row(int i, int selected, BOOL cursor)
@@ -196,16 +247,42 @@ static void draw_monsters(ULONG tick)
     fs_mark(520, ROW_Y - 20, 640 - 520 - 36, ENTRIES * ROW_DY + 10);
 }
 
+static void show(const HiscoreGame *won, int m);
+
 void hiscore_show(const HiscoreGame *won)
 {
+    show(won, 0);
+}
+
+void hiscore_show_campaign(const HiscoreGame *won)
+{
+    show(won, 1);
+}
+
+static void draw_screen(int sel, BOOL typing)
+{
+    int i;
+    fs_fill(B, 0, 0, FS_W, FS_H, 0);
+    fs_blit_opaque(B, fs_sprite("HSBKG", 0), 0, 0);
+    fs_draw(B, "HISCORE", mode ? 7 : 6, 50, 31, FALSE); /* "standard" / "campaign" */
+    fs_draw(B, "HISCORE", mode ? 2 : 0, 8, 315, FALSE); /* the other list's button */
+    fs_copy(C, B, 0, 0, FS_W, FS_H);
+    for (i = 0; i < nlist; i++)
+        draw_row(i, sel, typing && i == sel);
+    fs_mark_all();
+}
+
+static void show(const HiscoreGame *won, int m)
+{
     FsInput in;
-    int sel = -1, i;
+    int sel = -1;
     BOOL done = FALSE, typing = FALSE;
     ULONG tick = 0, anim_at;
     load();
+    use(m);
     if (won) {
         Entry e;
-        if (nlist >= ENTRIES && list[ENTRIES - 1].rating > won->rating)
+        if (nlist >= ENTRIES && (mode ? list[ENTRIES - 1].rating < won->rating : list[ENTRIES - 1].rating > won->rating))
             return; /* not among the ten */
         memset(&e, 0, sizeof e);
         strncpy(e.scenario, won->scenario, sizeof e.scenario - 1);
@@ -216,14 +293,8 @@ void hiscore_show(const HiscoreGame *won)
     C = fs_comp();
     B = fs_back();
     fs_set_phase(HS_PHASE);
-    fs_fill(B, 0, 0, FS_W, FS_H, 0);
-    fs_blit_opaque(B, fs_sprite("HSBKG", 0), 0, 0);
-    fs_draw(B, "HISCORE", 6, 50, 31, FALSE); /* "standard" */
-    fs_copy(C, B, 0, 0, FS_W, FS_H);
-    for (i = 0; i < nlist; i++)
-        draw_row(i, sel, typing && i == sel);
+    draw_screen(sel, typing);
     draw_monsters(0);
-    fs_mark_all();
     fs_flush_input();
     anim_at = fs_frames();
     while (!done) {
@@ -259,11 +330,19 @@ void hiscore_show(const HiscoreGame *won)
             else if (in.kind == FS_IN_DOWN && !typing && in.x >= 604 && in.y >= 315 && in.y < 448) {
                 fs_draw(C, "HISCORE", 5, 640 - 36, 315, FALSE);
                 fs_mark(640 - 36, 315, 27, 133);
+            } else if (in.kind == FS_IN_DOWN && !typing && in.x >= 8 && in.x < 36 && in.y >= 315 && in.y < 448) {
+                fs_draw(C, "HISCORE", mode ? 3 : 1, 8, 315, FALSE);
+                fs_mark(8, 315, 27, 133);
+            } else if (in.kind == FS_IN_UP && !typing && in.x >= 8 && in.x < 36 && in.y >= 315 && in.y < 448) {
+                use(!mode); /* the other list */
+                sel = -1;
+                draw_screen(sel, FALSE);
+                draw_monsters(tick);
             } else if (in.kind == FS_IN_RIGHT && in.y >= 315 && in.y < 448 && (in.x < 36 || in.x >= 604)) {
                 static DlgSpec s;
                 memset(&s, 0, sizeof s);
-                s.title = in.x < 36 ? "Campaign" : "Exit";
-                s.body = in.x < 36 ? "View High Scores for Campaigns. (There are no campaigns in this version yet.)" : "Exit this menu.";
+                s.title = in.x < 36 ? (mode ? "Standard" : "Campaign") : "Exit";
+                s.body = in.x < 36 ? (mode ? "View High Scores for Standard Maps." : "View High Scores for Campaigns.") : "Exit this menu.";
                 s.buttons = DLG_NO_BUTTONS;
                 fs_dialog(&s, HS_PHASE);
             }

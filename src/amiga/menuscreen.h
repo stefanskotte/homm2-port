@@ -30,7 +30,8 @@ enum {
     MS_PHASE_FILE_OPTIONS,
     MS_PHASE_DIALOG,
     MS_PHASE_MULTI,   /* the multi-player menu (Hot Seat, Network) */
-    MS_PHASE_PLAYERS  /* the hot seat's number of players */
+    MS_PHASE_PLAYERS, /* the hot seat's number of players */
+    MS_PHASE_CAMPAIGN_TYPE /* Original Campaign / Expansion Campaign */
 };
 
 /* HEROES.ICN with the shingles into fs_back() (fheroes2 drawMainMenuScreen). */
@@ -40,10 +41,16 @@ void menu_background_main(void);
  * area) or T: the caller opens the Amiga settings (optionscreen.h) and the menu again. */
 enum { MM_NEW_GAME, MM_LOAD_GAME, MM_QUIT, MM_SETTINGS };
 int menu_main(void);
-/* New Game / Load Game: Standard, Campaign (not yet), Multi-Player (Game::NewMulti: Hot Seat,
+/* New Game / Load Game: Standard, Campaign (below), Multi-Player (Game::NewMulti: Hot Seat,
  * then for a new game Game::SelectCountPlayers' 2..6 players; Network not available), Cancel.
  * 0: cancelled, 1: standard, n >= 2: hot seat with n players (a load: 2). */
 int menu_game_type(BOOL load);
+/* menu_game_type's Campaign Game (fheroes2 Game::NewGame / LoadCampaign): with the expansion's
+ * campaign maps there the X_LOADCM choice comes first (Original / Expansion Campaign). A load
+ * returns MENU_CAMPAIGN_ORIGINAL for the campaign saves. */
+enum { MENU_CAMPAIGN_ORIGINAL = 100, MENU_CAMPAIGN_EXPANSION = 101 };
+/* Which campaigns the maps drawer has (campaign.h campaign_sw_present / campaign_pol_present). */
+void menu_set_campaigns(BOOL original, BOOL expansion);
 /* The game setup for maps[*map] (in: the map shown first) for players human players (1: a
  * standard game; 2..6: hot seat, fheroes2's multiplayer setup: a click selects a player, a
  * click on another swaps them where the map allows); its Select button opens the scenario list

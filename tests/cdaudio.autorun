@@ -1,0 +1,24 @@
+FailAt 1000
+CD HOMM2:
+Stack 65536
+; The game CD's music (make cdaudiotest, emu/a1200-030-cd.uae): the copy streamed in each format
+; from the emulator's host drawer, then from the IDE disk (CDA:, the CPU's PIO copy as on a real
+; A1200), then the CD in the ATAPI drive played by the drive (mounted as CD0: with CDFileSystem).
+Echo "== host drawer: stereo" >HOMM2:out/bench.txt
+cdatest cda/stereo >>HOMM2:out/bench.txt
+Info CDA: >>HOMM2:out/bench.txt
+Echo "== IDE: stereo" >>HOMM2:out/bench.txt
+cdatest CDA:stereo >>HOMM2:out/bench.txt
+Echo "== IDE: mono" >>HOMM2:out/bench.txt
+cdatest CDA:mono >>HOMM2:out/bench.txt
+Echo "== IDE: adpcm" >>HOMM2:out/bench.txt
+cdatest CDA:adpcm >>HOMM2:out/bench.txt
+Echo "== IDE: adpcm-mono" >>HOMM2:out/bench.txt
+cdatest CDA:adpcm-mono >>HOMM2:out/bench.txt
+Echo "== CD drive" >>HOMM2:out/bench.txt
+Mount CD0: FROM HOMM2:cdtest/MountList >>HOMM2:out/bench.txt
+Wait 3
+Info CD0: >>HOMM2:out/bench.txt
+List CD0: >>HOMM2:out/bench.txt
+cdatest cda/stereo DRIVE >>HOMM2:out/bench.txt
+Echo >HOMM2:out/done "ok"

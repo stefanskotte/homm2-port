@@ -1,0 +1,29 @@
+FailAt 1000
+Stack 65536
+; Samples of the installation's steps at the 68030/25's real speed (make installtimetest,
+; emu/a1200-030-cd.uae): the converter and h2sound of the installer archive, the game CD in the
+; ATAPI drive as the source, the output on the IDE disk CDA:. Each step between two dates.
+Mount CD0: FROM HOMM2:cdtest/MountList
+Wait 3
+CD HOMM2:install/HoMM2-Install
+MakeDir CDA:t
+Echo "palette" >HOMM2:out/bench.txt
+Date >>HOMM2:out/bench.txt
+files/h2conv -step palette CD0:HEROES2 CDA:t >>HOMM2:out/bench.txt
+Echo "video WIN" >>HOMM2:out/bench.txt
+Date >>HOMM2:out/bench.txt
+MakeDir CDA:t/video
+files/h2conv -anim CD0:HEROES2 -step video:WIN CD0:HEROES2 CDA:t >>HOMM2:out/bench.txt
+Echo "sound effects" >>HOMM2:out/bench.txt
+Date >>HOMM2:out/bench.txt
+files/h2sound CD0:HEROES2 CDA:t >>HOMM2:out/bench.txt
+Echo "music pack" >>HOMM2:out/bench.txt
+Date >>HOMM2:out/bench.txt
+files/h2sound -n -m HOMM2:mus-test CD0:HEROES2 CDA:t >>HOMM2:out/bench.txt
+Echo "CD music tracks 2-4 from the drive" >>HOMM2:out/bench.txt
+Date >>HOMM2:out/bench.txt
+files/h2sound -n -c HEROES2: -f stereo -t 2-4 CD0:HEROES2 CDA:t >>HOMM2:out/bench.txt
+Echo "end" >>HOMM2:out/bench.txt
+Date >>HOMM2:out/bench.txt
+List CDA:t ALL FILES LFORMAT "%L %D %T %P%N" >>HOMM2:out/bench.txt
+Echo >HOMM2:out/done "ok"

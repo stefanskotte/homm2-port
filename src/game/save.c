@@ -31,13 +31,16 @@
  *        u8 ultimate artifact found, i8 dx dy, v nboats, per boat v tile u8 color, v nguards,
  *        per guard v tile u8 spell v count; (version 5:) 6 x (v n, n x v tile): the monsters
  *        under the Visions spell
- *   'E'  end. */
+ *   'E'  end.
+ * (version 6:) with flag 8 (a campaign scenario) the header ends with u8 n and n bytes of the
+ * campaign's state (campaign.h campaign_write), read before the map is loaded again. */
 #include "save.h"
 
 #include <stdlib.h>
 #include <string.h>
 
 #include "ai.h"
+#include "campaign.h"
 #include "gameover.h"
 #include "rnd.h"
 #include "tilestate.h"
@@ -56,6 +59,7 @@
 #define FLAG_FOG 1
 #define FLAG_EXPANSION 2
 #define FLAG_HOT_SEAT 4
+#define FLAG_CAMPAIGN 8
 
 #define T_MAP 1
 #define T_PASS 2
@@ -831,7 +835,8 @@ int save_write_ref(const World *w, const Fog *fog, const SaveMapFile *map, const
 
     wbytes(o, "H2SV", 4);
     w16(o, SAVE_VERSION);
-    w8(o, (fog ? FLAG_FOG : 0) | (map->expansion ? FLAG_EXPANSION : 0) | (world_hot_seat(w) ? FLAG_HOT_SEAT : 0));
+    w8(o, (fog ? FLAG_FOG : 0) | (map->expansion ? FLAG_EXPANSION : 0) | (world_hot_seat(w) ? FLAG_HOT_SEAT : 0) |
+              (campaign.active ? FLAG_CAMPAIGN : 0));
     w8(o, (unsigned)namelen);
     wbytes(o, map->name, (unsigned)namelen);
     w32(o, save_crc32(0, map->mp2, map->len));
@@ -840,6 +845,12 @@ int save_write_ref(const World *w, const Fog *fog, const SaveMapFile *map, const
     w16(o, (unsigned)w->map.w);
     w16(o, (unsigned)w->map.h);
     w32(o, w->day);
+    if (campaign.active) {
+        uint8_t cb[CAMPAIGN_SAVE_MAX];
+        int cn = campaign_write(&campaign, cb);
+        w8(o, (unsigned)cn);
+        wbytes(o, cb, (unsigned)cn);
+    }
 
     w8(o, TAG_GLOBALS);
     w32(o, w->seed);
@@ -973,6 +984,13 @@ static int read_header(Rd *r, const uint8_t *data, uint32_t len, SaveInfo *info)
     info->has_fog = (flags & FLAG_FOG) != 0;
     info->expansion = (flags & FLAG_EXPANSION) != 0;
     info->hot_seat = (flags & FLAG_HOT_SEAT) != 0;
+    info->campaign = r->version >= 6 && (flags & FLAG_CAMPAIGN) != 0;
+    if (info->campaign) {
+        info->campaign_len = (uint8_t)r8(r);
+        if (info->campaign_len > CAMPAIGN_SAVE_MAX)
+            return SAVE_ERR_FORMAT;
+        rbytes(r, info->campaign_data, info->campaign_len);
+    }
     return r->err ? SAVE_ERR_FORMAT : SAVE_OK;
 }
 
@@ -1091,6 +1109,14 @@ int save_read(World *w, Fog *fog, const uint8_t *data, uint32_t len, const uint8
         return e;
     if (mp2_len != info.map_len || save_crc32(0, mp2, mp2_len) != info.map_crc)
         return SAVE_ERR_MAP;
+    /* a campaign scenario: its state first, the map loads as it did (the Ultimate Artifact,
+     * the alliances) */
+    if (info.campaign) {
+        if (campaign_read(&campaign, info.campaign_data, info.campaign_len) != 0)
+            return SAVE_ERR_FORMAT;
+        campaign.active = 1;
+    } else
+        campaign.active = 0;
     ai_release(); /* the AI's caches may belong to a World at this address */
     if (world_load(w, mp2, mp2_len, info.expansion, info.seed) != 0) {
         world_free(w);

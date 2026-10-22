@@ -2,7 +2,11 @@
  * CDXL for the engine's player (src/amiga/video.h), in data/video/<NAME>.cdxl.
  *
  * The videos fheroes2 plays outside the campaigns: NWCLOGO, CYLOGO and H2XINTRO at the start
- * (game_mainmenu.cpp), WIN and LOSE at the end of a game (game_over.cpp). They are looked for
+ * (game_mainmenu.cpp), WIN and LOSE at the end of a game (game_over.cpp). The campaigns'
+ * (campaign_data.cpp, game_newgame.cpp) are converted by name too (video_convert): INTRO, EVIL08,
+ * PRISON as they are, and the pairs fheroes2 plays together (a picture loop with a narration or a
+ * talking head) as one "scene" file each, named after the second video (GOOD02W, EVIL05AV,
+ * MIXPOL1, CHOOSEW ...; the list and the format's additions are in video.c). They are looked for
  * as fheroes2 does (video.cpp): ANIM, ANIM2, HEROES2/ANIM and DATA under the game's drawer, and
  * under a second drawer (-anim: the game CD when the installed game has no ANIM drawer).
  *
@@ -20,7 +24,9 @@
  *   22 u16 audio bytes in this chunk (8-bit signed mono)
  *   24 u16 audio sample rate (Hz), 0: no sound
  *   26 u8  frames per second (rounded)
- *   27 u16 (this port) the frame period in 0.1 ms, exact; 29..31 zero
+ *   27 u16 (this port) the frame period in 0.1 ms, exact; 29 u8 (this port, the scenes) flags:
+ *      1 no planes (the picture of frame u16 at 30 again), 2 a patch after the planes, 4 the
+ *      sound plays once; 30 u16 that frame (else zero)
  *   32 the colour map, then the planes (plane 0 first, width / 8 bytes per row), then the audio.
  * The sound runs ahead of the pictures: the first chunk carries the first lead + 1 frames of
  * sound (lead = half a second of frames), each later chunk the sound of the frame lead frames

@@ -1,0 +1,22 @@
+.KEY label
+; Install-Videos at the novice level, unattended (tests/installcd.autorun; HOMM2GAME, HOMM2ANIM,
+; HOMM2VIDSET in the environment): its welcome's Proceed, then the last requester's Proceed
+; (clicked every 10 s: it is where nothing is while the videos convert) until the Installer ends.
+FailAt 1000
+CD HOMM2:install/HoMM2-Install
+Run >NIL: Installer Install-Videos APPNAME "HoMM2 videos" MINUSER NOVICE DEFUSER NOVICE NOPRETEND LOGFILE HOMM2:out/videos-<label>.log
+Wait 8
+Echo >HOMM2:out/shot.vid-<label>-welcome "0.5"
+Wait 3
+HOMM2:inclick 212 183
+Wait 12
+Echo >HOMM2:out/shot.vid-<label>-progress "0.5"
+Lab waitvid
+Wait 10
+Status >NIL: COMMAND=Installer
+If NOT WARN
+  Echo >HOMM2:out/shot.vid-<label>-last "0.2"
+  HOMM2:inclick 322 197
+  Skip waitvid BACK
+EndIf
+Type HOMM2:out/videos-<label>.log >>HOMM2:out/bench.txt

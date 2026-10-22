@@ -183,9 +183,10 @@ void advspell_vision_message(const World *w, int hero, int tile, ActMessage *m)
     memset(m, 0, sizeof *m);
     m->object = OBJ_MONSTER;
     /* hdr: "%{count} " + troop.GetPluralName( join.monsterCount ) */
-    snprintf(m->title, sizeof m->title, "%lu %s", (unsigned long)count, (how == AJ_FREE ? count : join) == 1 ? mi->name : mi->plural);
+    snprintf(m->title, sizeof m->title, "%lu %s", (unsigned long)count, (how == AJ_FREE || how == AJ_ALLIANCE || how == AJ_BANE ? count : join) == 1 ? mi->name : mi->plural);
     switch (how) {
     case AJ_FREE:
+    case AJ_ALLIANCE:
         snprintf(m->text, sizeof m->text, "The creatures are willing to join us!");
         break;
     case AJ_MONEY:
@@ -199,6 +200,7 @@ void advspell_vision_message(const World *w, int hero, int tile, ActMessage *m)
                  (unsigned long)(mi->gold * count));
         break;
     case AJ_FLEE:
+    case AJ_BANE:
         snprintf(m->text, sizeof m->text, "These weak creatures will surely flee before us.");
         break;
     default:

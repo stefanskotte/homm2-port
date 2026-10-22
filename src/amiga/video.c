@@ -14,6 +14,7 @@
 #include "assets.h"
 #include "audio.h"
 #include "display.h"
+#include "pointer.h"
 #include "text.h"
 
 #define HDR 32
@@ -27,12 +28,26 @@
 
 static UWORD *blank_mem;
 static VideoStats vs;
+/* video_set_areas: the places a click ends the video at (x, y, w, h on the 640 x 480 screen),
+ * the pointer shown; area_hit the one clicked */
+static const WORD *areas;
+static int nareas, area_hit = -1;
+static BOOL with_pointer;
 static ULONG test_ms;
 static const char *test_prefix;
 static const UWORD *test_frames;
 static int test_n;
 
 const VideoStats *video_stats(void) { return &vs; }
+
+void video_set_areas(const WORD *rects, int n, BOOL pointer)
+{
+    areas = rects;
+    nareas = rects ? n : 0;
+    with_pointer = pointer;
+}
+
+int video_area(void) { return area_hit; }
 
 void video_test(ULONG ms, const char *prefix, const UWORD *frames, int n)
 {
@@ -96,8 +111,10 @@ static void build_list(UWORD *mem, const UBYTE *planes, UWORD h, const UBYTE *rg
     Cop c;
     UWORD vs0 = (UWORD)(DISP_FIRST_LINE + (256 - h) / 2), ve = (UWORD)(vs0 + h), bank, i, b3 = 0x0C20; /* BRDRBLNK */
     int p;
+    if (with_pointer)
+        b3 |= 0x0080; /* the pointer: hires sprite pixels, as on the game's screens */
     cop_init(&c, mem, LIST_WORDS);
-    cop_move(&c, R_FMODE, 0x0003);
+    cop_move(&c, R_FMODE, with_pointer ? 0x000F : 0x0003); /* 64-bit sprites for the pointer */
     cop_move(&c, R_BPLCON0, 0x0211); /* lores, colour, 8 planes, ECSENA */
     cop_move(&c, R_BPLCON1, 0);
     cop_move(&c, R_BPLCON2, 0x0224);
@@ -112,7 +129,10 @@ static void build_list(UWORD *mem, const UBYTE *planes, UWORD h, const UBYTE *rg
     for (p = 0; p < 8; p++)
         cop_ptr(&c, (UWORD)(R_BPLPT + 4 * p), planes + (ULONG)p * ROWB * h);
     for (p = 0; p < 8; p++)
-        cop_ptr(&c, (UWORD)(R_SPRPT + 4 * p), (UBYTE *)blank_mem + BLANK_SPRITE);
+        cop_ptr(&c, (UWORD)(R_SPRPT + 4 * p),
+                p == UI_POINTER_SPRITE && with_pointer ? (UBYTE *)pointer_sprite(0) : (UBYTE *)blank_mem + BLANK_SPRITE);
+    if (with_pointer)
+        cop_move(&c, R_BPLCON4, 0x00FF); /* sprite colours from 240 (the pointer's 249..251) */
     for (bank = 0; bank < 8; bank++) {
         const UBYTE *q = rgb + bank * 32 * 3;
         cop_move(&c, R_BPLCON3, (UWORD)(b3 | (bank << 13)));
@@ -122,6 +142,17 @@ static void build_list(UWORD *mem, const UBYTE *planes, UWORD h, const UBYTE *rg
         cop_move(&c, R_BPLCON3, (UWORD)(b3 | (bank << 13) | 0x0200));
         for (i = 0; i < 32; i++, q += 3)
             cop_move(&c, (UWORD)(R_COLOR + 2 * i), (UWORD)(((q[0] & 0x0F) << 8) | ((q[1] & 0x0F) << 4) | (q[2] & 0x0F)));
+    }
+    if (with_pointer) { /* the pointer's colours over the video's */
+        const UBYTE *q = pal + UI_POINTER_COLOUR * 3;
+        cop_move(&c, R_BPLCON3, (UWORD)(b3 | (7 << 13)));
+        for (i = 0; i < 3; i++)
+            cop_move(&c, (UWORD)(R_COLOR + 2 * (UI_POINTER_COLOUR - 224 + i)),
+                     (UWORD)(((q[i * 3] & 0xF0) << 4) | (q[i * 3 + 1] & 0xF0) | (q[i * 3 + 2] >> 4)));
+        cop_move(&c, R_BPLCON3, (UWORD)(b3 | (7 << 13) | 0x0200));
+        for (i = 0; i < 3; i++)
+            cop_move(&c, (UWORD)(R_COLOR + 2 * (UI_POINTER_COLOUR - 224 + i)),
+                     (UWORD)(((q[i * 3] & 0x0F) << 8) | ((q[i * 3 + 1] & 0x0F) << 4) | (q[i * 3 + 2] & 0x0F)));
     }
     cop_move(&c, R_BPLCON3, b3);
     cop_end(&c);
@@ -282,8 +313,22 @@ static BOOL input_skip(void)
     if (!w)
         return FALSE;
     while ((m = (struct IntuiMessage *)GetMsg(w->UserPort))) {
-        if ((m->Class == IDCMP_MOUSEBUTTONS && (m->Code == SELECTDOWN || m->Code == MENUDOWN)) ||
-            (m->Class == IDCMP_RAWKEY && !(m->Code & IECODE_UP_PREFIX)))
+        if (nareas) { /* only a click on an area (or its number key) ends it */
+            int i;
+            if (m->Class == IDCMP_MOUSEMOVE || m->Class == IDCMP_MOUSEBUTTONS) {
+                if (with_pointer)
+                    pointer_move(m->MouseX, m->MouseY);
+                if (m->Class == IDCMP_MOUSEBUTTONS && m->Code == SELECTDOWN)
+                    for (i = 0; i < nareas && !hit; i++)
+                        if (m->MouseX >= areas[i * 4] && m->MouseX < areas[i * 4] + areas[i * 4 + 2] && m->MouseY >= areas[i * 4 + 1] &&
+                            m->MouseY < areas[i * 4 + 1] + areas[i * 4 + 3])
+                            area_hit = i, hit = TRUE;
+            } else if (m->Class == IDCMP_RAWKEY && !(m->Code & IECODE_UP_PREFIX) && m->Code >= 0x01 && m->Code < 0x01 + nareas) {
+                area_hit = m->Code - 0x01; /* the keys 1, 2, ... */
+                hit = TRUE;
+            }
+        } else if ((m->Class == IDCMP_MOUSEBUTTONS && (m->Code == SELECTDOWN || m->Code == MENUDOWN)) ||
+                   (m->Class == IDCMP_RAWKEY && !(m->Code & IECODE_UP_PREFIX)))
             hit = TRUE;
         ReplyMsg((struct Message *)m);
     }
@@ -305,6 +350,83 @@ static void test_shot(ULONG frame)
         }
 }
 
+/* The scenes' frames (h2conv's campaign scenes, src/conv/video.c): byte 29 of a frame's header
+ * has 1 (no planes: the picture of frame be16(30) again), 2 (a patch after the planes: u16 x in
+ * bytes, y, width in bytes, height, 8 planes of it), 4 (the sound plays once). offs[]: the file
+ * offsets of the frames read so far (frame number - 1), for the pictures shown again. */
+#define OFFS 512
+static ULONG fpos, offs[OFFS];
+static UBYTE *tailbuf;
+
+static void apply_patch(const UBYTE *p, UBYTE *planes, ULONG h)
+{
+    UWORD bx = be16(p), y = be16(p + 2), bw = be16(p + 4), ph = be16(p + 6), r;
+    const UBYTE *d = p + 8;
+    int q;
+    if (bx + bw > ROWB || y + ph > h)
+        return;
+    for (q = 0; q < 8; q++)
+        for (r = 0; r < ph; r++)
+            CopyMem((APTR)(d + ((ULONG)q * ph + r) * bw), planes + (ULONG)q * ROWB * h + (ULONG)(y + r) * ROWB + bx, bw);
+}
+
+static ULONG patch_size(const UBYTE *p) { return 8 + 8UL * be16(p + 4) * be16(p + 6); }
+
+/* The frame whose header is in next into m (header, colour map, planes; with a patch applied),
+ * the header after it into next (*have_next); *aud: its sound. FALSE if the file is bad. */
+static BOOL read_chunk(UBYTE *m, UBYTE *next, ULONG palsize, ULONG h, ULONG chunk0, BOOL *have_next, const UBYTE **aud)
+{
+    ULONG sz = be32(next + 2), frame = be32(next + 10), planes = 8UL * ROWB * h, after;
+    UBYTE f = next[29];
+    LONG got;
+    *have_next = FALSE;
+    if (sz > chunk0 || sz < HDR + palsize + ((f & 1) ? 0 : planes))
+        return FALSE;
+    if (frame >= 1 && frame <= OFFS)
+        offs[frame - 1] = fpos;
+    CopyMem(next, m, HDR);
+    if (!(f & 1)) {
+        got = Read(fh, m + HDR, sz);
+        if (got < (LONG)(sz - HDR))
+            return FALSE;
+        *aud = m + HDR + palsize + planes;
+        if (f & 2) {
+            apply_patch(*aud, m + HDR + palsize, h);
+            *aud += patch_size(*aud);
+        }
+        if (got == (LONG)sz) {
+            CopyMem(m + sz, next, HDR);
+            *have_next = next[19] == 8;
+        }
+    } else {
+        UWORD ref = be16(m + 30);
+        ULONG tail = sz - HDR - palsize;
+        if (!tailbuf && !(tailbuf = AllocVec(chunk0 + HDR, MEMF_ANY)))
+            return FALSE;
+        if (Read(fh, m + HDR, palsize) != (LONG)palsize)
+            return FALSE;
+        got = Read(fh, tailbuf, tail + HDR);
+        if (got < (LONG)tail)
+            return FALSE;
+        if (got == (LONG)(tail + HDR)) {
+            CopyMem(tailbuf + tail, next, HDR);
+            *have_next = next[19] == 8;
+        }
+        after = fpos + sz + (*have_next ? HDR : 0);
+        /* the picture of the frame shown again (a loop frame read before) */
+        if (ref < 1 || ref > OFFS || ref >= frame || Seek(fh, (LONG)(offs[ref - 1] + HDR + palsize), OFFSET_BEGINNING) < 0 ||
+            Read(fh, m + HDR + palsize, planes) != (LONG)planes || Seek(fh, (LONG)after, OFFSET_BEGINNING) < 0)
+            return FALSE;
+        *aud = tailbuf;
+        if (f & 2) {
+            apply_patch(*aud, m + HDR + palsize, h);
+            *aud += patch_size(*aud);
+        }
+    }
+    fpos += sz;
+    return TRUE;
+}
+
 int video_play(const char *dir, const char *name, int flags, const VideoSub *sub)
 {
     char path[200];
@@ -312,7 +434,8 @@ int video_play(const char *dir, const char *name, int flags, const VideoSub *sub
     UBYTE *buf[MAXBUF] = { NULL }, *skipbuf = NULL;
     UWORD *list[MAXBUF] = { NULL };
     ULONG bufsize = 0, chunk0, palsize, h, period, t0 = 0, kt = 0, frame_no = 0, shows[2] = { 0, 0 }, read_avg = 0, skipsize;
-    BOOL have_next, skipped = FALSE, sub_on = FALSE;
+    BOOL have_next, skipped = FALSE, sub_on = FALSE, no_audio = FALSE, silenced = FALSE;
+    const UBYTE *aud = NULL;
     int nbuf = 0, b, i, rc = VIDEO_DONE;
     ULONG chip0 = AvailMem(MEMF_CHIP);
     memset(&vs, 0, sizeof vs);
@@ -362,30 +485,18 @@ int video_play(const char *dir, const char *name, int flags, const VideoSub *sub
         sub = NULL;
     memcpy(next, hdr, HDR);
     have_next = TRUE;
+    fpos = 0;
+    area_hit = -1;
 
     /* reads the frame whose header is in next into buf[b], and the header after it */
 #define READ_FRAME(b_)                                                                                              \
     do {                                                                                                            \
-        ULONG sz_ = be32(next + 2), want_, got_, tr_ = now();                                                       \
-        UBYTE *m_ = buf[b_];                                                                                        \
-        have_next = FALSE;                                                                                          \
-        if (sz_ < HDR + palsize + 8 * ROWB * h || sz_ > chunk0) {                                                   \
-            ok = FALSE;                                                                                             \
+        ULONG tr_ = now(), got_;                                                                                    \
+        ok = read_chunk(buf[b_], next, palsize, h, chunk0, &have_next, &aud);                                       \
+        if (!ok)                                                                                                    \
             break;                                                                                                  \
-        }                                                                                                           \
-        CopyMem(next, m_, HDR);                                                                                     \
-        want_ = sz_;                                                                                                \
-        got_ = (ULONG)Read(fh, m_ + HDR, want_);                                                                    \
-        if ((LONG)got_ < (LONG)(sz_ - HDR)) {                                                                       \
-            ok = FALSE;                                                                                             \
-            break;                                                                                                  \
-        }                                                                                                           \
-        if (got_ == want_) {                                                                                        \
-            CopyMem(m_ + sz_, next, HDR);                                                                           \
-            have_next = next[19] == 8;                                                                              \
-        }                                                                                                           \
         got_ = us_since(tr_);                                                                                       \
-        vs.read_us += got_, vs.read_bytes += sz_;                                                                   \
+        vs.read_us += got_, vs.read_bytes += be32(buf[b_] + 2);                                                     \
         if (got_ > vs.read_worst_us)                                                                                \
             vs.read_worst_us = got_;                                                                                \
         read_avg = read_avg ? (read_avg * 7 + got_) / 8 : got_;                                                     \
@@ -399,7 +510,7 @@ int video_play(const char *dir, const char *name, int flags, const VideoSub *sub
             rc = VIDEO_BAD;
         else {
             UBYTE *m = buf[0];
-            push_audio(m + HDR + palsize + 8 * ROWB * h, be16(m + 22), FALSE);
+            push_audio(aud, be16(m + 22), FALSE);
             if (sub && sub->start_ms == 0) {
                 sub_on = TRUE;
                 sub_draw(m + HDR + palsize, (UWORD)h, m + HDR);
@@ -437,14 +548,21 @@ int video_play(const char *dir, const char *name, int flags, const VideoSub *sub
             }
             if (test_ms && us_since(t0) / 1000 >= test_ms)
                 break;
+            if (sound && !silenced && played() >= wpos) { /* all the sound played: the ring quiet */
+                memset(ring + 2, 0, RING);
+                silenced = TRUE;
+            }
             if (!have_next) {
                 if (!(flags & VIDEO_LOOP))
                     break;
                 if (Seek(fh, 0, OFFSET_BEGINNING) < 0 || Read(fh, next, HDR) != HDR)
                     break;
                 have_next = TRUE;
+                fpos = 0;
                 frame_no = 0;
                 vs.loops++;
+                if (hdr[29] & 4)
+                    no_audio = TRUE; /* the sound once (the campaign choice) */
             }
             /* the frames that cannot be on time are dropped: their sound only */
             for (;;) {
@@ -457,10 +575,13 @@ int video_play(const char *dir, const char *name, int flags, const VideoSub *sub
                     LONG got;
                     if (sz > chunk0 || Seek(fh, (LONG)skip, OFFSET_CURRENT) < 0)
                         break;
+                    if (be32(next + 10) <= OFFS)
+                        offs[be32(next + 10) - 1] = fpos;
+                    fpos += sz;
                     got = Read(fh, skipbuf, au + HDR);
                     if (got < (LONG)au)
                         break;
-                    push_audio(skipbuf, au, started);
+                    push_audio(no_audio ? NULL : skipbuf, no_audio ? 0 : au, started);
                     have_next = got == (LONG)(au + HDR) && skipbuf[au + 19] == 8;
                     if (have_next)
                         CopyMem(skipbuf + au, next, HDR);
@@ -483,7 +604,7 @@ int video_play(const char *dir, const char *name, int flags, const VideoSub *sub
                 break;
             {
                 UBYTE *m = buf[b];
-                push_audio(m + HDR + palsize + 8 * ROWB * h, be16(m + 22), started);
+                push_audio(no_audio ? NULL : aud, no_audio ? 0 : be16(m + 22), started);
                 if (sub && (kt + 1) * period / 1000 >= sub->start_ms)
                     sub_on = TRUE;
                 if (sub_on)
@@ -542,6 +663,9 @@ out:
         FreeMem(ring, RING + 2);
     ring = NULL;
     FreeVec(skipbuf);
+    FreeVec(tailbuf);
+    tailbuf = NULL;
+    video_set_areas(NULL, 0, FALSE); /* the areas are for one video */
     Close(fh);
     fh = 0;
     wpos = 0;

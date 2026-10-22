@@ -53,7 +53,15 @@ void music_stop(void); /* and free its chip RAM */
 void music_volume(int vol); /* 0..64 (default 64): the music only, not the effects */
 BOOL music_playing(void);
 int music_track(void); /* the track asked for last (MUS_*), MUS_UNUSED after music_stop */
-BOOL music_available(int track); /* a module is mapped for it */
+BOOL music_available(int track); /* a module is mapped for it, or the CD's music has it */
+
+/* Where the music comes from (the Amiga settings' music source): the Protracker modules, the
+ * game CD's music copied to the hard disk (data/cdaudio), or the CD played by the drive (see
+ * cdmusic.h). A track the CD source cannot play comes from the modules. Set before audio_open
+ * or any time: what plays goes on from the new source. */
+enum { MUSIC_FROM_MOD, MUSIC_FROM_DISK, MUSIC_FROM_DRIVE };
+void audio_set_music_source(int src);
+int audio_music_source(void); /* what plays the music: the source set, or MOD where it has nothing */
 
 /* Play effect id (M82_*) on channel (0..3 or SFX_ANY / SFX_LEFT / SFX_RIGHT) with priority
  * 1..127. Loads it if it is not cached (blocking: a few ms). Returns a handle (> 0) for
@@ -76,6 +84,7 @@ ULONG audio_stream_rate(void);
 /* Figures for tests and the memory report. */
 typedef struct {
     BOOL player, sfx, music;   /* ptplayer installed, sfx.bin opened, tracks.txt read */
+    BOOL cd_tracks;            /* data/cdaudio has the CD's music */
     ULONG chip_cache;          /* chip RAM of the effect cache (allocated at audio_open) */
     ULONG cache_used, cached;  /* bytes and effects in it */
     ULONG loads, load_bytes, load_us, worst_load_us; /* effects loaded from disk */

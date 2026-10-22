@@ -16,9 +16,9 @@
  * File format (version SAVE_VERSION), all integers big-endian, "v" = variable-length unsigned
  * (7 bits per byte, most significant group first, bit 7 set on all but the last byte):
  *   "H2SV" u16 version  u8 flags (1 = fog, 2 = Price of Loyalty map, 4 = hot seat: several human
- *   players)
+ *   players, 8 = a campaign scenario)
  *   u8 name length, name bytes   u32 map CRC-32   u32 map length   u32 world_load seed
- *   u16 map width  u16 height  u32 day
+ *   u16 map width  u16 height  u32 day  (flag 8:) u8 n, n bytes of the campaign's state
  *   sections, each a tag byte: 'G' globals, 'K' kingdoms, 'C' castles, 'H' heroes,
  *   'T' tiles, 'M' tile metadata, 'V' visits, 'F' fog, 'A' adventure map state, 'E' end
  *   u32 CRC-32 of everything before it.
@@ -37,8 +37,9 @@
 
 /* 2: the kingdoms' heroes for hire; 3: their focus (hot seat: each player's selection);
  * 4: the adventure map state of advmap.h ('A': puzzles, boats, the Ultimate Artifact, mine
- * guardians); 5: the monsters under the Visions spell ('A'). Versions 1 to 4 are read too. */
-#define SAVE_VERSION 5
+ * guardians); 5: the monsters under the Visions spell ('A'); 6: campaign games (flag 8 and the
+ * campaign's state after the header). Versions 1 to 5 are read too. */
+#define SAVE_VERSION 6
 
 enum {
     SAVE_OK = 0,
@@ -66,6 +67,9 @@ typedef struct {
     int expansion;
     int has_fog;
     int hot_seat;        /* several human players (fheroes2 saves them as a game type of their own) */
+    int campaign;        /* a campaign scenario (Game::TYPE_CAMPAIGN): its state follows */
+    uint8_t campaign_len;
+    uint8_t campaign_data[160]; /* campaign.h campaign_read (CAMPAIGN_SAVE_MAX) */
     unsigned w, h;
     unsigned day;
 } SaveInfo;

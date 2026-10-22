@@ -31,6 +31,8 @@ GAME_SRC := src/game/action.c src/game/acttext.c src/game/advmap.c src/game/advs
             src/game/objtab.c src/game/pass.c src/game/path.c src/game/qinfo.c src/game/randobj.c src/game/randtab.c src/game/rnd.c src/game/save.c \
             src/game/battle.c src/game/battle_ai.c src/game/battle_board.c src/game/battle_path.c src/game/battle_siege.c src/game/battle_spell.c \
             src/game/battle_unit.c src/game/route.c src/game/tilestate.c src/game/townrules.c src/game/turn.c src/game/world.c
+# The campaigns' rules and state (campaign.h).
+GAME_SRC += src/game/campaign.c
 SCROLL_SRC := src/amiga/scroll.c src/amiga/assets.c src/conv/mp2.c src/conv/io.c src/amiga/blit.c src/amiga/display.c src/amiga/mapcomp.c \
               src/amiga/pointer.c src/amiga/ring.c src/amiga/sprpanel.c src/amiga/heroview.c \
               src/amiga/text.c src/amiga/panelinfo.c src/amiga/dialog.c src/amiga/fogdraw.c src/amiga/panellist.c \
@@ -39,7 +41,11 @@ SCROLL_SRC := src/amiga/scroll.c src/amiga/assets.c src/conv/mp2.c src/conv/io.c
               src/amiga/kingdomscreen.c src/amiga/optionscreen.c src/amiga/settings.c src/amiga/hiscore.c src/amiga/fpsmeter.c src/amiga/advscreen.c src/amiga/quickinfo.c \
               $(PTPLAYER_O) $(GAME_SRC)
 SCROLL_SRC += src/amiga/video.c
-AMIGA_H  := $(wildcard src/amiga/*.h) $(wildcard src/game/*.h) src/common/layout.h
+# The campaign screens (campaignscreen.h).
+SCROLL_SRC += src/amiga/campaignscreen.c
+# The game CD's music (copied to the hard disk, or played by the drive).
+SCROLL_SRC += src/amiga/cdmusic.c src/conv/cdscsi.c
+AMIGA_H  := $(wildcard src/amiga/*.h) $(wildcard src/game/*.h) src/common/layout.h src/common/h2ca.h src/conv/cdscsi.h
 
 all: build/host/h2conv build/hd/scroll build/hd/h2conv build/host/h2sound build/hd/h2sound build/hd/Heroes2
 
@@ -87,6 +93,7 @@ BATTLEPLAY_SRC := src/probe/battleplay.c src/amiga/battlescreen.c src/amiga/batt
                   src/amiga/battlegfx.c src/amiga/assets.c src/amiga/display.c src/amiga/fpsmeter.c \
                   src/amiga/text.c src/amiga/pointer.c src/amiga/blit.c src/amiga/dialog.c src/conv/battledef.c src/conv/mp2.c \
                   src/conv/io.c src/amiga/audio.c $(PTPLAYER_O) $(GAME_SRC)
+BATTLEPLAY_SRC += src/amiga/cdmusic.c src/conv/cdscsi.c
 build/hd/battleplay: $(BATTLEPLAY_SRC) $(AMIGA_H) src/conv/battledef.h
 	@mkdir -p $(dir $@)
 	$(CC68) $(CFLAGS68) -o $@ $(BATTLEPLAY_SRC)
@@ -112,6 +119,9 @@ build/hd/h2conv: $(CONV_SRC) $(wildcard src/conv/*.h) src/common/layout.h
 # Sound: the effects (sfx.bin) and the user's music pack (music/), host and AmigaOS (installer step).
 SOUND_SRC := src/conv/h2sound.c src/conv/agg.c src/conv/io.c
 SOUND_H   := src/conv/agg.h src/conv/io.h src/common/m82.h src/common/mus.h
+# The CD's music copied to the hard disk (h2sound -c): from an image or the drive.
+SOUND_SRC += src/conv/cdda.c src/conv/cdscsi.c
+SOUND_H   += src/conv/cdda.h src/conv/cdscsi.h src/common/h2ca.h
 MUSICPACK ?= orig/musicpack
 build/host/h2sound: $(SOUND_SRC) $(SOUND_H)
 	@mkdir -p $(dir $@)
@@ -125,6 +135,7 @@ $(PTPLAYER_O): src/amiga/ptplayer_os.asm third_party/ptplayer/ptplayer.asm
 
 # Sound test (src/amiga/audio.c): music and effects play, measured without ears.
 SOUNDTEST_SRC := src/probe/soundtest.c src/amiga/audio.c src/amiga/assets.c src/conv/mp2.c src/conv/io.c src/amiga/blit.c $(PTPLAYER_O)
+SOUNDTEST_SRC += src/amiga/cdmusic.c src/conv/cdscsi.c
 build/hd/soundtest: $(SOUNDTEST_SRC) $(AMIGA_H) src/common/m82.h src/common/mus.h
 	@mkdir -p $(dir $@)
 	$(CC68) $(CFLAGS68) -o $@ $(SOUNDTEST_SRC)
@@ -140,6 +151,7 @@ convert: build/host/h2conv build/host/h2sound
 	build/host/h2conv -s orig/gog build/hd/data-spr
 	rm -f build/hd/data/*.ppm build/hd/data-spr/*.ppm
 	find orig/gog/MAPS \( -iname '*.mp2' -o -iname '*.mx2' \) -exec cp {} build/hd/maps/ \;
+	find orig/gog/MAPS \( -iname '*.h2c' -o -iname '*.hxc' \) -exec cp {} build/hd/maps/ \;
 	build/host/h2conv orig/gog build/conv-out $(MAP) >/dev/null
 	build/host/h2sound $(if $(wildcard $(MUSICPACK)),-m $(MUSICPACK)) orig/gog build/hd/data
 
@@ -147,9 +159,10 @@ scrolltest: all convert
 	emu/run.sh tests/scroll-bench.autorun 600 scroll
 
 # The installer archive: the script, the game and the converter (no game data).
-package: build/hd/scroll build/hd/Heroes2 build/host/mkicon build/hd/h2conv build/hd/h2sound install/Install-HoMM2
+package: build/hd/scroll build/hd/Heroes2 build/host/mkicon build/hd/h2conv build/hd/h2sound install/Install-HoMM2 install/Install-Videos
 	@mkdir -p build/hd/install/HoMM2-Install/files
 	cp install/Install-HoMM2 build/hd/install/HoMM2-Install/
+	cp install/Install-Videos build/hd/install/HoMM2-Install/
 	$(M68K) m68k-amigaos-strip -o build/hd/install/HoMM2-Install/files/Heroes2.game build/hd/scroll
 	chmod +x build/hd/install/HoMM2-Install/files/Heroes2.game
 	cp build/hd/Heroes2 build/hd/install/HoMM2-Install/files/Heroes2
@@ -219,6 +232,79 @@ videoidetest: all
 	for f in build/hd/data/video/*.cdxl; do $(AMITOOLS)/xdftool build/vid.hdf open part=VID + write $$f video/; done
 	UAE_CONFIG=a1200-030-ide.uae emu/run.sh tests/video-ide.autorun 600 vide
 
+# The game CD's music (src/amiga/cdmusic.c, h2sound -c, src/common/h2ca.h). CDIMG: a raw image of
+# the CD with its audio tracks (CD01.img). cdaudio: all 42 tracks into the installed data
+# (build/hd/data/cdaudio, CDAFORMAT stereo | mono | adpcm | adpcm-mono).
+CDIMG ?= CD01.img
+CDAFORMAT ?= stereo
+CDA_TRACKS := 02 11 18 25 42
+cdaudio: build/host/h2sound
+	@mkdir -p build/hd/data
+	build/host/h2sound -c $(CDIMG) -f $(CDAFORMAT) -n x build/hd/data
+
+build/hd/cdatest: src/probe/cdatest.c src/amiga/audio.c src/amiga/cdmusic.c src/conv/cdscsi.c src/amiga/assets.c src/conv/mp2.c src/conv/io.c src/amiga/blit.c $(PTPLAYER_O) $(AMIGA_H)
+	$(CC68) $(CFLAGS68) -o $@ $(filter %.c %.o,$^)
+
+# The emulated A1200 with an IDE hard disk (build/cda.hdf: the test tracks in the four formats)
+# and an ATAPI CD drive with CDIMG (its cue sheet: build/cd/CD01.cue; emu/a1200-030-cd.uae), the
+# CD mounted as CD0: with the CDFileSystem of OS 3.2 (from OS32ADF). cdaudiotest: the copy
+# streamed from the emulator's host drawer and from the IDE disk in each format (CPU, reading
+# rate, gaps: bench.txt), the CD played by the drive.
+OS32ADF ?= $(HOME)/Downloads/workbench-3.2-adf/Install3.2.adf
+CDUAE ?= a1200-030-cd.uae
+CDFASTUAE ?= a1200-030-cd-fast.uae
+build/cd/CD01.cue: build/host/h2sound
+	@mkdir -p build/cd
+	build/host/h2sound -cue $(CDIMG) | sed 's#^FILE ".*" BINARY#FILE "$(abspath $(CDIMG))" BINARY#' >$@
+build/hd/cdtest/MountList:
+	@mkdir -p build/hd/cdtest
+	$(AMITOOLS)/xdftool $(OS32ADF) read L/CDFileSystem build/hd/cdtest/CDFileSystem
+	printf 'CD0:\n FileSystem = HOMM2:cdtest/CDFileSystem\n Device = scsi.device\n Unit = 1\n Flags = 0\n Surfaces = 1\n SectorsPerTrack = 1\n SectorSize = 2048\n Mask = 0x7ffffffe\n MaxTransfer = 0x100000\n Reserved = 0\n Interleave = 0\n LowCyl = 0\n HighCyl = 0\n Buffers = 5\n BufMemType = 0\n StackSize = 2000\n Priority = 10\n GlobVec = -1\n DosType = 0x43443031\n#\n' >$@
+# A fresh IDE disk (build/cda.hdf: RDB, one FFS partition CDA:) of CDAHDF bytes.
+CDAHDF ?= 120Mi
+cda-hdf:
+	rm -f build/cda.hdf
+	$(AMITOOLS)/rdbtool build/cda.hdf create size=$(CDAHDF) + init + add size=100% name=CDA dostype=DOS3
+	$(AMITOOLS)/xdftool build/cda.hdf open part=CDA + format CDA ffs
+cdaudio-testdata: build/host/h2sound build/hd/cdatest build/cd/CD01.cue build/hd/cdtest/MountList cda-hdf
+	rm -rf build/hd/cda
+	for f in stereo mono adpcm adpcm-mono; do mkdir -p build/hd/cda/$$f; \
+	  build/host/h2sound -c $(CDIMG) -f $$f -t 2-43 -n x build/hd/cda/$$f >/dev/null; \
+	  (cd build/hd/cda/$$f/cdaudio && for t in *.h2a; do case " $(CDA_TRACKS) " in *" $${t%.h2a} "*) ;; *) rm $$t;; esac; done); \
+	  cp build/hd/data/sfx.bin build/hd/cda/$$f/; done
+	for f in stereo mono adpcm adpcm-mono; do $(AMITOOLS)/xdftool build/cda.hdf open part=CDA + makedir $$f + makedir $$f/cdaudio + write build/hd/cda/$$f/sfx.bin $$f/; \
+	  for t in build/hd/cda/$$f/cdaudio/*.h2a; do $(AMITOOLS)/xdftool build/cda.hdf open part=CDA + write $$t $$f/cdaudio/; done; done
+cdaudiotest: cdaudio-testdata
+	UAE_CONFIG=$(CDUAE) emu/run.sh tests/cdaudio.autorun 1800 cda
+
+# End to end: the real installer (install/Install-HoMM2, the Installer of OS 3.2) from a clean
+# state, into a fresh drawer CDA:HoMM2 on a fresh IDE disk, the user's game CD (CDIMG) in the
+# emulated ATAPI drive as the source (HEROES2:HEROES2, found by the installer), the music pack
+# (MUSICPACK) from the host drawer: graphics, the music pack and the CD's music copied from the
+# drive (CDAFORMAT), no videos (their default). Then install/Install-Videos adds the game's
+# videos, resumes after an interrupted one, adds the campaigns' (tests/runvideos.script), and the
+# installed game is started from that drawer: the intro, the main menu, twice (memory at exit). Times and sizes in bench.txt, screenshots in
+# emu/shots/inst-*.png. The emulated CPU runs as fast as it can there (emu/a1200-030-cd-fast.uae):
+# the real 68030/25 takes hours. installtimetest: samples of the steps at the real speed
+# (emu/a1200-030-cd.uae: the palette, one video, the sound, three of the CD's tracks) to
+# extrapolate the installation's time from.
+CDAFMTNO = $(if $(filter mono,$(CDAFORMAT)),1,$(if $(filter adpcm,$(CDAFORMAT)),2,$(if $(filter adpcm-mono,$(CDAFORMAT)),3,0)))
+installcdtest: package build/hd/inclick build/cd/CD01.cue build/hd/cdtest/MountList
+	$(MAKE) cda-hdf CDAHDF=800Mi
+	rm -rf build/hd/mus-test
+	@mkdir -p build/hd/mus-test
+	$(if $(wildcard $(MUSICPACK)/mus),cp -R $(MUSICPACK)/mus build/hd/mus-test/)
+	sed 's/@CDAFMT@/$(CDAFMTNO)/' tests/installcd.autorun >build/hd/installcd.autorun
+	cp tests/runvideos.script build/hd/tests-runvideos
+	UAE_CONFIG=$(CDFASTUAE) emu/run.sh build/hd/installcd.autorun 7200 inst
+
+installtimetest: package build/cd/CD01.cue build/hd/cdtest/MountList
+	$(MAKE) cda-hdf CDAHDF=120Mi
+	rm -rf build/hd/mus-test
+	@mkdir -p build/hd/mus-test
+	$(if $(wildcard $(MUSICPACK)/mus),cp -R $(MUSICPACK)/mus build/hd/mus-test/)
+	UAE_CONFIG=$(CDUAE) emu/run.sh tests/installtime.autorun 3600 itime
+
 # The adventure map's spells, world view, puzzle, digging and boats by script on Alteris
 # (ADVTEST=SPELLS, BOATS; screenshots in emu/shots/adv-s-*.png, adv-b-*.png), then the view world
 # on a small and an extra large map (emu/shots/advw-*.png).
@@ -239,4 +325,21 @@ clean:
 	rm -rf build/host build/hd/scroll build/hd/Heroes2 build/hd/Heroes2.game build/hd/h2conv build/hd/copdump build/hd/disptest build/hd/battleview build/hd/battleplay build/hd/data build/hd/data-spr \
 	       build/hd/maps build/conv-out build/host/h2sound build/hd/h2sound build/hd/soundtest build/obj
 
-.PHONY: qinfotest advtest hotseattest optionstest fpstest battleopts heroscreentest battletest battleplay battlespells battlesiege soundtest all convert scrolltest herotest castletest menutest launchtest package installtest clean
+PHONY_CDA := cdaudio cdaudio-testdata cdaudiotest cda-hdf installcdtest installtimetest
+# The campaigns (src/game/campaign.c, src/amiga/campaignscreen.c): New Game, Campaign, the
+# original campaign, the lords' choice video, the first scenario's screen (bonus, difficulty),
+# the scenario won by script, the next scenario's screen, its "_Complete" save loaded, twice
+# (memory at exit). Screenshots in emu/shots/camp-*.png. CAMPVIDEOS: the videos it converts.
+CAMPVIDEOS ?= CHOOSEW GOOD01V GOOD02W MIXPOL8
+campaigntest: all build/host/campaigntest
+	build/host/campaigntest orig/gog/MAPS
+	@mkdir -p build/hd/data/video build/hd/maps
+	find orig/gog/MAPS \( -iname '*.h2c' -o -iname '*.hxc' \) -exec cp {} build/hd/maps/ \;
+	for v in $(CAMPVIDEOS); do build/host/h2conv $(if $(wildcard $(ANIMDIR)),-anim $(ANIMDIR)) -step video:$$v orig/gog build/hd/data || exit 1; done
+	emu/run.sh tests/campaign.autorun 1500 camp
+build/host/campaigntest: src/game/tools/campaigntest.c $(wildcard src/game/*.c) $(wildcard src/game/*.h) src/conv/mp2.c src/conv/io.c
+	@mkdir -p $(dir $@)
+	$(HOSTCC) $(HOSTCFLAGS) -o $@ src/game/tools/campaigntest.c $(wildcard src/game/*.c) src/conv/mp2.c src/conv/io.c
+.PHONY: campaigntest
+
+.PHONY: $(PHONY_CDA) qinfotest advtest hotseattest optionstest fpstest battleopts heroscreentest battletest battleplay battlespells battlesiege soundtest all convert scrolltest herotest castletest menutest launchtest package installtest clean

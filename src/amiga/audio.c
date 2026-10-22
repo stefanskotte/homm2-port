@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "assets.h"
+#include "cdmusic.h"
 
 #define __OSCOMPAT
 #include "../../third_party/ptplayer/ptplayer.h"
@@ -204,6 +205,7 @@ BOOL sfx_available(int id) { return st.sfx && id >= 0 && id < M82_COUNT && sfx_l
 BOOL sfx_preload(int id) { return sfx_available(id) && cache_get(id) >= 0; }
 
 static BOOL music_check(void);
+static void cd_stop(void);
 void audio_poll(void);
 
 ULONG sfx_play(int id, int channel, int pri)
@@ -270,6 +272,9 @@ static ULONG mod_fast_len, mod_chip_len;
 static char mod_file[32];
 static int cur_track = MUS_UNUSED;
 static BOOL mod_on;
+static int cd_on;                 /* MUSIC_FROM_DISK / _DRIVE: the CD's music plays */
+static int cd_track = MUS_UNUSED; /* its track (GRASS for a terrain without its own) */
+static ULONG cd_resume[MUS_COUNT]; /* where the looped tracks were left */
 
 static int track_by_name(const char *s, int n)
 {
@@ -379,6 +384,13 @@ static void mod_free(void)
 /* A once-played song that ended: silence what still rings. */
 static BOOL music_check(void)
 {
+    if (cd_on) {
+        if (cd_on == MUSIC_FROM_DISK ? cdm_disk_ended() : cdm_drive_ended()) {
+            cd_stop();
+            return FALSE;
+        }
+        return TRUE;
+    }
     if (mod_on && !mt_Enable) {
         mt_end(CUSTOM);
         mod_on = FALSE;
@@ -447,18 +459,76 @@ static void save_pos(void)
 {
     if (mod_on && (cur_mode == PM_RESUME || cur_mode == PM_REWIND) && cur_track > MUS_UNUSED && cur_track < MUS_COUNT)
         resume_pos[cur_track] = mt_SongPos;
+    if (cd_on && (cur_mode == PM_RESUME || cur_mode == PM_REWIND) && cd_track > MUS_UNUSED && cd_track < MUS_COUNT)
+        cd_resume[cd_track] = cd_on == MUSIC_FROM_DISK ? cdm_disk_pos() : cdm_drive_pos();
+}
+
+/* ---- the CD's music (cdmusic.h): copied to the hard disk or played by the drive */
+
+static int mus_src = MUSIC_FROM_MOD; /* asked for (audio_set_music_source) */
+
+static BOOL cd_has(int t)
+{
+    if (mus_src == MUSIC_FROM_DISK)
+        return cdm_disk_has(t);
+    if (mus_src == MUSIC_FROM_DRIVE)
+        return cdm_drive_open() && cdm_drive_has(t);
+    return FALSE;
+}
+
+static void cd_stop(void)
+{
+    if (cd_on == MUSIC_FROM_DISK)
+        cdm_disk_stop();
+    else if (cd_on == MUSIC_FROM_DRIVE)
+        cdm_drive_stop();
+    cd_on = 0;
+    cd_track = MUS_UNUSED;
+}
+
+/* The track from the CD's music if the source has it (a terrain without it: GRASS); FALSE: the
+ * modules play it (or nothing). */
+static BOOL cd_play_track(int track, int mode, int prev)
+{
+    int t = track;
+    BOOL ok, loop = mode == PM_RESUME || mode == PM_REWIND;
+    ULONG from;
+    if (mus_src == MUSIC_FROM_MOD || track <= MUS_UNUSED || track >= MUS_COUNT)
+        return FALSE;
+    if (!cd_has(t) && MUS_IS_TERRAIN(t))
+        t = MUS_GRASS;
+    if (!cd_has(t))
+        return FALSE;
+    cur_track = track;
+    cur_mode = mode;
+    if (cd_on == mus_src && cd_track == t && mode == PM_RESUME)
+        return TRUE; /* the same track goes on */
+    cd_stop();
+    mod_free();
+    from = mode == PM_RESUME ? cd_resume[t] : 0;
+    ok = mus_src == MUSIC_FROM_DISK ? cdm_disk_play(t, from, loop, mus_vol) : cdm_drive_play(t, from, loop, mus_vol);
+    if (!ok)
+        return FALSE;
+    cd_on = mus_src;
+    cd_track = t;
+    if (mode == PM_EVENT)
+        restore_track = prev;
+    return TRUE;
 }
 
 static void play(int track, int mode)
 {
     const char *file;
-    int prev = mod_on && (cur_mode == PM_RESUME || cur_mode == PM_REWIND) ? cur_track : MUS_UNUSED;
+    int prev = (mod_on || cd_on) && (cur_mode == PM_RESUME || cur_mode == PM_REWIND) ? cur_track : MUS_UNUSED;
     UBYTE pos;
     if (!installed)
         return;
     music_check();
     restore_track = MUS_UNUSED;
     save_pos();
+    if (cd_play_track(track, mode, prev))
+        return;
+    cd_stop();
     file = track_file(track);
     if (!file && MUS_IS_TERRAIN(track))
         file = track_file(MUS_GRASS);
@@ -500,6 +570,7 @@ void music_stop(void)
 {
     if (installed) {
         save_pos();
+        cd_stop();
         mod_free();
     }
     restore_track = MUS_UNUSED;
@@ -508,9 +579,14 @@ void music_stop(void)
 
 void music_volume(int vol)
 {
+    int old = mus_vol;
     mus_vol = vol < 0 ? 0 : vol > 64 ? 64 : vol;
     if (installed)
         mt_mastervol(CUSTOM, (UWORD)mus_vol);
+    if (cd_on == MUSIC_FROM_DISK)
+        cdm_disk_volume(mus_vol);
+    else if (cd_on == MUSIC_FROM_DRIVE && old != mus_vol)
+        cdm_drive_volume(mus_vol);
 }
 
 void audio_poll(void)
@@ -531,7 +607,36 @@ int music_track(void) { return cur_track; }
 
 BOOL music_available(int track)
 {
+    if (installed && (cd_has(track) || (MUS_IS_TERRAIN(track) && cd_has(MUS_GRASS))))
+        return TRUE;
     return st.music && (track_file(track) || (MUS_IS_TERRAIN(track) && track_file(MUS_GRASS)));
+}
+
+void audio_set_music_source(int src)
+{
+    int t = cur_track, mode = cur_mode;
+    BOOL was = installed && (mod_on || cd_on);
+    if (src < MUSIC_FROM_MOD || src > MUSIC_FROM_DRIVE || src == mus_src)
+        return;
+    if (installed) {
+        save_pos();
+        cd_stop();
+        mod_free();
+    }
+    if (mus_src == MUSIC_FROM_DRIVE)
+        cdm_drive_close(); /* looked for again next time (the CD may have come) */
+    mus_src = src;
+    if (was && t != MUS_UNUSED)
+        play(t, mode == PM_ONCE || mode == PM_EVENT ? PM_RESUME : mode);
+}
+
+int audio_music_source(void)
+{
+    if (mus_src == MUSIC_FROM_DISK && !cdm_disk_has(MUS_MAINMENU) && !cdm_disk_has(MUS_GRASS))
+        return MUSIC_FROM_MOD;
+    if (mus_src == MUSIC_FROM_DRIVE && !(cdm_drive_open() && cdm_drive_has(MUS_GRASS)))
+        return MUSIC_FROM_MOD;
+    return mus_src;
 }
 
 /* ---------------------------------------------------------------- open / close */
@@ -546,8 +651,9 @@ BOOL audio_open(const char *dir)
     /* Paula's clock is 5 E-clock ticks: 3546895 Hz PAL, 3579545 NTSC */
     st.period = (UWORD)((SysBase->ex_EClockFrequency * 5 + 11025) / 22050);
     st.music = read_tracks();
+    st.cd_tracks = cdm_disk_open(data_dir); /* the CD's music copied (any source may play it later) */
     st.sfx = sfx_budget && sfx_open();
-    if (!st.music && !st.sfx)
+    if (!st.music && !st.sfx && !st.cd_tracks && mus_src != MUSIC_FROM_DRIVE)
         return FALSE;
     if (!mt_install()) {
         audio_close();
@@ -561,10 +667,15 @@ BOOL audio_open(const char *dir)
 void audio_close(void)
 {
     if (installed) {
+        cd_stop();
         mod_free();
         mt_end(CUSTOM);
         mt_remove();
     }
+    cdm_disk_close();
+    cdm_drive_close();
+    cd_on = 0;
+    memset(cd_resume, 0, sizeof cd_resume);
     installed = FALSE;
     if (cache_mem)
         FreeMem(cache_mem, cache_size);

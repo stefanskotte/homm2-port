@@ -5,6 +5,8 @@
  * several outcomes the code below numbers them (AV_*). */
 #include "action.h"
 
+#include "campaign.h"
+
 #include <string.h>
 
 #include "../common/mus.h"
@@ -1429,7 +1431,10 @@ static void dwelling_guards(unsigned type, Army *a) /* Army(tile) */
     static const uint8_t troll_m[5] = { MON_TROLL, MON_WAR_TROLL, MON_TROLL, MON_WAR_TROLL, MON_TROLL };
     static const uint16_t troll_c[5] = { 4, 4, 4, 4, 4 };
     static const uint8_t dragon_m[5] = { MON_GREEN_DRAGON, MON_GREEN_DRAGON, MON_GREEN_DRAGON, MON_RED_DRAGON, MON_BLACK_DRAGON };
-    static const uint16_t dragon_c[5] = { 1, 1, 1, 1, 1 }; /* 2 each in the campaign's "capture the Dragon City" (TODO) */
+    uint16_t dragon_c[5];
+    int i;
+    for (i = 0; i < 5; i++) /* 2 each in the campaign's "capture the Dragon City" */
+        dragon_c[i] = (uint16_t)campaign_dragon_city_count();
     if (type == OBJ_CITY_OF_DEAD)
         army_set(a, dead_m, dead_c);
     else if (type == OBJ_TROLL_BRIDGE)
@@ -1755,18 +1760,24 @@ static void monster_battle(World *w, ActionResult *r, int tile)
     start_battle(r, P_MON_BATTLE, &a, tile);
 }
 
-/* Army::GetJoinSolution (no campaign alliances / banes). */
+/* Army::GetJoinSolution, with the campaign alliances and banes of a human player's hero. */
 int action_join_solution(const World *w, int hero, int tile, uint32_t *count, uint32_t *gold)
 {
     const TileMeta *t = tilestate_get(w, tile);
     const Hero *h = &w->heroes[hero];
     unsigned mon = tilestate_monster(w, tile, OBJ_MONSTER);
     uint32_t n = t ? t->m0 : 0, hs, ts;
+    const char *jt, *ft;
     Army single;
     *count = n;
     *gold = 0;
     if (!monster_is_valid(mon) || !n)
         return AJ_FIGHT;
+    switch (campaign_join(w, hero, mon, &jt, &ft)) {
+    case CJ_ALLIANCE: return AJ_ALLIANCE;
+    case CJ_BANE: return AJ_BANE;
+    default: break;
+    }
     army_clear(&single);
     army_add(&single, mon, n);
     /* Neutral monsters ignore the hero's skills: plain troop strengths. */
@@ -1807,6 +1818,20 @@ static void visit_monster(World *w, ActionResult *r, int tile)
         return;
     }
     switch (action_join_solution(w, r->hero, tile, &join, &gold)) {
+    case AJ_ALLIANCE: /* the campaign's allies join, or let the hero pass when there is no room */
+    case AJ_BANE: {
+        const char *jt = "", *ft = "";
+        Hero *h = hero_of(w, r);
+        campaign_join(w, r->hero, mon, &jt, &ft);
+        if (army_can_join(&h->st.army, mon) && jt) {
+            msg(r, OBJ_MONSTER, 4, "", jt);
+            army_add(&h->st.army, mon, count);
+            r->hero_changed = 1;
+        } else
+            msg(r, OBJ_MONSTER, 5, "", ft);
+        destroy_monster(w, r, tile);
+        return;
+    }
     case AJ_FREE:
         scopy(text, sizeof text, "A group of %{monster} with a desire for greater glory wish to join you.\nDo you accept?");
         subst_lower(text, sizeof text, "%{monster}", monster_info(mon)->plural);
