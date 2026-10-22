@@ -315,6 +315,11 @@ void map_refresh_tiles(World *w, const int32_t *tiles, int n)
     pass_compute_ex(&sub, pass, types);
     for (k = 0; k < nr; k++) {
         int j = ring[k], l = (j / m->w - y0) * ww + (j % m->w - x0), h = w->hero_at ? w->hero_at[j] : 0;
+        /* Deviation from fheroes2: a hero's own tile keeps its exits. Removing an object can
+         * close a tile the hero stands on (Ludicrou.mx2: a chest picked up below-right of a
+         * jungle tree), and fheroes2 leaves the hero stranded there for good. */
+        if (h && !PASS_DIRS(pass[l]) && PASS_DIRS(w->pass[j]))
+            pass[l] = (uint16_t)((pass[l] & ~DIRECTION_ALL) | PASS_DIRS(w->pass[j]));
         w->pass[j] = pass[l];
         if (h)
             w->heroes[h - 1].under = types[l];
