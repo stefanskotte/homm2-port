@@ -1,0 +1,8 @@
+FailAt 1000
+CD HOMM2:
+Stack 65536
+Delete >NIL: HOMM2:saves/HotSeat_Test.sav
+scroll data HOTSEATTEST LABEL=hs- SETTINGS=HOMM2:out/none.txt >HOMM2:out/bench.txt
+scroll data HOTSEATTEST LABEL=hs2- SETTINGS=HOMM2:out/none.txt >HOMM2:out/bench2.txt
+Delete >NIL: HOMM2:saves/HotSeat_Test.sav
+Echo >HOMM2:out/done "ok"

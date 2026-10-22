@@ -12,9 +12,10 @@ static Battle battle;      /* 4.6 KB: not on the stack */
 static BattleEvents events;
 static HeroStats captain;  /* the defending castle's captain (BattleSide.hero points here) */
 
+/* Kingdom::isControlHuman: in a hot seat game the defending human commands its side too. */
 static int is_human(const World *w, uint8_t color)
 {
-    return color == w->human && color < 6 && w->kingdoms[color].control == CONTROL_HUMAN;
+    return color < 6 && w->kingdoms[color].control == CONTROL_HUMAN;
 }
 
 static void side_from_hero(const World *w, int i, BattleSide *s)

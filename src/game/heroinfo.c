@@ -108,7 +108,7 @@ void world_hero_add_experience(World *w, int hero, uint32_t amount)
     c.w = w;
     c.hero = hero;
     /* Heroes::IncreaseExperience(exp, autoselect = isControlAI()) */
-    if (level_hook && h->color == w->human && h->color < 6 && w->kingdoms[h->color].control == CONTROL_HUMAN)
+    if (level_hook && h->color < 6 && w->kingdoms[h->color].control == CONTROL_HUMAN)
         herostats_add_experience_choose(&h->st, amount, &w->seed, choose, &c);
     else
         herostats_add_experience(&h->st, amount, &w->seed);

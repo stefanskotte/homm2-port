@@ -491,6 +491,9 @@ int battle_command(Battle *b, const BattleCommand *cmd, BattleEvents *ev);
 /* The AI's command for the current unit (AI::BattlePlanner::BattleTurn). Deterministic, does
  * not change the battle. Returns BATTLE_OK or BATTLE_ERR_OVER. */
 int battle_ai_command(const Battle *b, BattleCommand *out);
+/* Settings::BattleAutoSpellcast: in auto combat the AI casts the human heroes' spells too
+ * (default on). The computer players' heroes always may. */
+void battle_set_auto_spellcast(int on);
 
 /* 1 if the battle is over, with r (may be NULL) filled in: winner, experience, survivors,
  * Necromancy (the raised Skeletons are added to the winner's army in r). */

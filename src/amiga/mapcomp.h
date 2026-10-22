@@ -56,6 +56,17 @@ void comp_set_fog(const UWORD *fog_dir);
 void comp_tile_changed(LONG tx, LONG ty);
 /* Compose (tx, ty) again the next time it is asked for. */
 void comp_dirty(LONG tx, LONG ty);
+/* The same for every tile (the fog's view changed: hot seat). */
+void comp_dirty_all(void);
+
+/* Tile (tx, ty) composed into the caller's c[8 * 32] (the composite layout) as the map shows it
+ * but without the movers and the route marks, and without animation (the parts' first frames):
+ * for the view world and the puzzle map. Only the rows set in rows are drawn (bit y: row y), the
+ * others keep what c held. CP_FOG: with the fog (a tile fogged all over is black); skip: leave
+ * out the parts it says yes to (the sprite id, the tile the part belongs to), may be NULL.
+ * Outside the map: black. The composite cache is not touched. */
+#define CP_FOG 1
+void comp_plain(ULONG *c, LONG tx, LONG ty, ULONG rows, UWORD flags, BOOL (*skip)(UWORD id, LONG tx, LONG ty));
 
 /* Copy the part of a composite at tile (tx, ty) that lies inside c into the ring. */
 void ring_put_comp(Ring *r, LONG tx, LONG ty, const ULONG *comp, const RClip *c);

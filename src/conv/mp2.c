@@ -35,6 +35,7 @@ static const char *const extra_names[BANK_COUNT - 64] = {
     "BUYBUILD", "SYSTEM", "RESOURCE", "ARTIFACT", "EXPMRL", "PRIMSKIL", "SECSKILL", "REQUESTS",
     "MINIPORT", "LOCATORS", "PORTXTRA", "MOBILITY", "MANA",
     "STONBACK", "HOURGLAS", "BRCREST", "XPRIMARY",
+    "VIEWDDOR", "LGNDXTRA",
 };
 
 const char *bank_icn_name(unsigned t)

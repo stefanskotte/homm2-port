@@ -102,3 +102,19 @@ int mapinfo_compare(const MapListEntry *a, const MapListEntry *b)
     int d = casecmp(a->mi.name, b->mi.name);
     return d ? d : casecmp(a->file, b->file);
 }
+
+int mapinfo_hot_seat_ok(const MapInfo *mi, int n)
+{
+    int only = mapinfo_count((uint8_t)(mi->humans & ~mi->computers & mi->kingdoms));
+    return n >= 2 && n <= 6 && only <= n && n <= only + mapinfo_count(mapinfo_comp_human(mi));
+}
+
+uint8_t mapinfo_hot_seat_humans(const MapInfo *mi, int n)
+{
+    uint8_t m = (uint8_t)(mi->humans & ~mi->computers & mi->kingdoms), both = mapinfo_comp_human(mi);
+    int c;
+    for (c = 0; c < 6 && mapinfo_count(m) < n; c++)
+        if (both & (1u << c))
+            m |= (uint8_t)(1u << c);
+    return m;
+}

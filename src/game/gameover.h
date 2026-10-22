@@ -18,7 +18,10 @@
  * When to check (fheroes2's places): after each action of a hero, after each player's turn
  * and at the beginning of each day, for the one human player (World.human). The caller shows
  * what gameover_check returns: first the vanquished computer players ("%{color} player has
- * been vanquished!"), then the defeat or victory, and ends the game. Plain C, no Amiga calls.
+ * been vanquished!"), then the defeat or victory, and ends the game. A hot seat game (several
+ * human players, World.human the one whose turn it is) uses gameover_check_hot_seat instead,
+ * the second half of checkGameOver: a human player who loses is out and the others play on.
+ * Plain C, no Amiga calls.
  *
  * Alliances: the rules elsewhere know none yet (TODO: fog, AI); WINS_SIDE and the computer
  * ally of a LOSS_HERO map use World.cond.friends here only. */
@@ -83,6 +86,21 @@ uint32_t gameover_kingdom_loss(const World *w, int c);
  * (bit per C_*) out of the game since the last check, to announce. Returns GO_NONE, a GO_LOSS_*
  * or a GO_WINS_* condition (loss before victory). */
 uint32_t gameover_check(World *w, uint8_t *vanquished, const GoHooks *hk);
+/* checkGameOver's multiplayer half (more than one human colour, world_hot_seat). current: the
+ * colour whose turn it is (C_NONE between the days, a computer player during its turn). The
+ * lost kingdoms go out as in gameover_check; vanquished gets the colours to announce (computer
+ * players and human players other than current). cond: GO_NONE; the current human player's
+ * victory (GO_WINS_*: the game ends, the dialog shown); its loss (GO_LOSS_*; LOSS_ALL alone
+ * ends the game only when no human player is left, else that player is out and the turn
+ * ends); or GO_LOSS_ALL when every human player is out. dialog: show DialogLoss / DialogWins
+ * (fheroes2 shows the loss once, to a player still active at the call, not when banished). */
+typedef struct {
+    uint32_t cond;
+    uint8_t vanquished;
+    uint8_t end;    /* the game is over */
+    uint8_t dialog; /* show the loss or victory dialog for World.human */
+} GoCheck;
+void gameover_check_hot_seat(World *w, int current, GoCheck *out, const GoHooks *hk);
 /* fheroes2 does not show the defeat dialog when the human player was banished after the days
  * without a town (the "banished" message came at the end of the turn): 1 if it is to be shown. */
 int gameover_show_loss_dialog(const World *w, uint32_t cond);

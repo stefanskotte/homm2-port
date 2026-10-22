@@ -1,5 +1,6 @@
 #include "heroview.h"
 
+#include "../game/ground.h"
 #include "assets.h"
 
 #define OBJ_CASTLE_TILE (35 + 128)
@@ -30,6 +31,21 @@ static UWORD shadow_base(UBYTE d)
     }
 }
 
+/* getShadowSpriteInfo on a boat: the left directions have shadows of their own */
+static UWORD boat_shadow_base(UBYTE d)
+{
+    switch (d) {
+    case D_TOP: return 0;
+    case D_TOP_RIGHT: return 9;
+    case D_RIGHT: return 18;
+    case D_BOTTOM_RIGHT: return 27;
+    case D_BOTTOM: return 36;
+    case D_BOTTOM_LEFT: return 45;
+    case D_LEFT: return 54;
+    default: return 63;
+    }
+}
+
 static BOOL is_left(UBYTE d)
 {
     return d == D_TOP_LEFT || d == D_LEFT || d == D_BOTTOM_LEFT;
@@ -51,8 +67,8 @@ void hero_mover(const World *w, const Hero *h, ULONG anim_index, Mover *m)
 {
     UWORD frame = h->sprite % 9, step = frame > 0 ? frame - 1 : 0;
     UWORD flag_frame = h->moving ? frame : (UWORD)(anim_index % 9);
-    WORD px = 0, py = 0, fdx = 0, fdy = 0;
-    BOOL flip = is_left(h->dir);
+    WORD px = 0, py = 0, fdx = 0, fdy = 0, lift = 1;
+    BOOL flip = is_left(h->dir), boat;
     const SpriteRec *r;
 
     m->tx = m->nx = h->x;
@@ -77,7 +93,15 @@ void hero_mover(const World *w, const Hero *h, ULONG anim_index, Mover *m)
         else if (h->dir & (D_BOTTOM_LEFT | D_BOTTOM | D_BOTTOM_RIGHT))
             py = (WORD)(4 * step);
     }
-    if (!h->moving) {
+    /* Heroes::isShipMaster: on the water the hero is drawn as its boat (fheroes2
+     * getHeroSpritesPerTile: BOAT32, the boat flags, BOATSHAD, 11 pixels up; the flag does not
+     * bob). TODO: the froth of a moving boat in deep water (FROTH). */
+    boat = tile_is_water(&w->map, world_index(w, h->x, h->y));
+    if (boat) {
+        flag_frame = h->moving ? frame : 0;
+        lift = 11;
+    }
+    if (!h->moving && !boat) {
         switch (h->dir) {
         case D_TOP: fdy = flag_dy_top[flag_frame]; break;
         case D_BOTTOM: fdy = flag_dy_bottom[flag_frame]; break;
@@ -89,25 +113,25 @@ void hero_mover(const World *w, const Hero *h, ULONG anim_index, Mover *m)
 
     m->flip = flip;
     m->in_castle = w->map.tiles[world_index(w, h->x, h->y)].object_type == OBJ_CASTLE_TILE;
-    m->body = id_or_none(sprite_id(BANK_HERO + (h->race < 6 ? h->race : 0), dir_base(h->dir) + frame));
-    m->flag = id_or_none(sprite_id(BANK_FLAG + (h->color < 6 ? h->color : 0), dir_base(h->dir) + flag_frame));
-    m->shadow = id_or_none(sprite_id(BANK_SHADOW, shadow_base(h->dir) + frame));
+    m->body = id_or_none(sprite_id(boat ? ICN_BOAT32 : BANK_HERO + (h->race < 6 ? h->race : 0), dir_base(h->dir) + frame));
+    m->flag = id_or_none(sprite_id((boat ? BANK_BOATFLAG : BANK_FLAG) + (h->color < 6 ? h->color : 0), dir_base(h->dir) + flag_frame));
+    m->shadow = id_or_none(boat ? sprite_id(BANK_BOATSHAD, boat_shadow_base(h->dir) + frame) : sprite_id(BANK_SHADOW, shadow_base(h->dir) + frame));
 
-    /* Placement as in fheroes2 getHeroSpritesPerTile: one pixel up, mirrored sprites one
-     * pixel right; shadows are not mirrored and not raised. */
+    /* Placement as in fheroes2 getHeroSpritesPerTile: one pixel up (a boat 11), mirrored
+     * sprites one pixel right; shadows are not mirrored and not raised (a boat's are). */
     if (m->body != MV_NONE) {
         r = &sprites[m->body];
         m->bx = (WORD)(px + (flip ? TILE + 1 - r->ox - (WORD)r->w : r->ox));
-        m->by = (WORD)(py - 1 + r->oy + TILE);
+        m->by = (WORD)(py - lift + r->oy + TILE);
     }
     if (m->flag != MV_NONE) {
         r = &sprites[m->flag];
         m->fx = (WORD)(px + (flip ? TILE + 1 - r->ox - fdx - (WORD)r->w : r->ox + fdx));
-        m->fy = (WORD)(py - 1 + r->oy + fdy + TILE);
+        m->fy = (WORD)(py - lift + r->oy + fdy + TILE);
     }
     if (m->shadow != MV_NONE) {
         r = &sprites[m->shadow];
         m->sx = (WORD)(px + r->ox);
-        m->sy = (WORD)(py + r->oy + TILE);
+        m->sy = (WORD)(py - (boat ? 11 : 0) + r->oy + TILE);
     }
 }

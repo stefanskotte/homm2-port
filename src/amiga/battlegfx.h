@@ -203,6 +203,11 @@ BOOL bgfx_unit_wide(int u);
 BOOL bgfx_cast_pos(int side, WORD *x, WORD *y);
 BOOL bgfx_hero_busy(int side); /* the hero animation has not reached its last frame */
 ULONG bgfx_time(void);         /* the battle clock, ms */
+/* The battle speed (fheroes2 Settings::BattleSpeed, 1..10, 4 the default: the times above):
+ * the battle clock runs faster or slower from now on. */
+void bgfx_set_speed(int speed);
+/* The hex grid on or off in the battle (BgfxScene.grid): the background is drawn again. */
+void bgfx_set_grid(BOOL on);
 int bgfx_random(int lo, int hi); /* lo..hi, the renderer's own generator (not the battle's) */
 /* fheroes2 getLinePoints: points from (x0, y0) to (x1, y1) step pixels apart (both ends
  * included); returns how many (at most max). */

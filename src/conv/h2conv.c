@@ -26,11 +26,14 @@
  *   town banks <ICN>.obj: the castle screen (see town.h)
  *   menu banks <ICN>.obj and menu.bin: the front end (see menu.h)
  *   hero banks <ICN>.obj: the hero screen, the meeting, the monster info (see hero.h)
+ *   adventure banks <ICN>.obj and tan.bin: the view world, the puzzle, the adventure options
+ *                (see adventure.h)
  * All multi-byte values in the .bin files are big-endian. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "adventure.h"
 #include "agg.h"
 #include "banks.h"
 #include "battle.h"
@@ -554,7 +557,7 @@ int main(int argc, char **argv)
     }
     /* -step NAME: one step of the conversion, for the installer's progress bar. "palette"
      * first (it writes pal.bin and remap.bin, which the other steps read back), then
-     * "ground", "objects K/N" for K = 1..N, "fog", "battle", "town", "menu", "hero", "ui". */
+     * "ground", "objects K/N" for K = 1..N, "fog", "battle", "town", "menu", "hero", "adventure", "ui". */
     if (argc > 2 && !strcmp(argv[1], "-step")) {
         step = argv[2];
         if (!strncmp(step, "objects", 7) && sscanf(step + 7, "%u/%u", &part, &parts) == 2 && part >= 1 && part <= parts)
@@ -565,7 +568,7 @@ int main(int argc, char **argv)
         argv += 2;
     }
     if (argc < 3) {
-        fprintf(stderr, "usage: h2conv [-s] [-step palette|ground|objectsK/N|fog|battle|town|menu|hero|ui] <game dir> <out dir> [map file]\n");
+        fprintf(stderr, "usage: h2conv [-s] [-step palette|ground|objectsK/N|fog|battle|town|menu|hero|adventure|ui] <game dir> <out dir> [map file]\n");
         return 10;
     }
     snprintf(outdir, sizeof outdir, "%s", argv[2]);
@@ -612,6 +615,8 @@ int main(int argc, char **argv)
             menu_write(aggs, naggs, &q, outpath);
         else if (!strcmp(step, "hero"))
             hero_write(aggs, naggs, &q, outpath);
+        else if (!strcmp(step, "adventure"))
+            adventure_write(aggs, naggs, pal6, &q, outpath);
         else if (!strcmp(step, "ui"))
             ui_build(aggs, naggs, &q, NULL, NULL, 0, 0, sprite_panel, outpath);
         else
@@ -671,6 +676,7 @@ int main(int argc, char **argv)
     town_write(aggs, naggs, &q, outpath);
     menu_write(aggs, naggs, &q, outpath);
     hero_write(aggs, naggs, &q, outpath);
+    adventure_write(aggs, naggs, pal6, &q, outpath);
     if (argc > 3)
         convert_map(argv[3], til, tillen);
     else

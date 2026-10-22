@@ -15,11 +15,12 @@
  *
  * File format (version SAVE_VERSION), all integers big-endian, "v" = variable-length unsigned
  * (7 bits per byte, most significant group first, bit 7 set on all but the last byte):
- *   "H2SV" u16 version  u8 flags (1 = fog, 2 = Price of Loyalty map)
+ *   "H2SV" u16 version  u8 flags (1 = fog, 2 = Price of Loyalty map, 4 = hot seat: several human
+ *   players)
  *   u8 name length, name bytes   u32 map CRC-32   u32 map length   u32 world_load seed
  *   u16 map width  u16 height  u32 day
  *   sections, each a tag byte: 'G' globals, 'K' kingdoms, 'C' castles, 'H' heroes,
- *   'T' tiles, 'M' tile metadata, 'V' visits, 'F' fog, 'E' end
+ *   'T' tiles, 'M' tile metadata, 'V' visits, 'F' fog, 'A' adventure map state, 'E' end
  *   u32 CRC-32 of everything before it.
  * See save.c for the section layouts.
  *
@@ -34,7 +35,10 @@
 #include "fog.h"
 #include "world.h"
 
-#define SAVE_VERSION 2 /* 2: the kingdoms' heroes for hire; version 1 saves are read too */
+/* 2: the kingdoms' heroes for hire; 3: their focus (hot seat: each player's selection);
+ * 4: the adventure map state of advmap.h ('A': puzzles, boats, the Ultimate Artifact, mine
+ * guardians). Versions 1 to 3 are read too. */
+#define SAVE_VERSION 4
 
 enum {
     SAVE_OK = 0,
@@ -61,6 +65,7 @@ typedef struct {
     uint32_t seed;       /* world_load seed */
     int expansion;
     int has_fog;
+    int hot_seat;        /* several human players (fheroes2 saves them as a game type of their own) */
     unsigned w, h;
     unsigned day;
 } SaveInfo;

@@ -1,6 +1,8 @@
 /* Fog of war (fog.h), ported from fheroes2 (GPL-2.0-or-later). */
 #include "fog.h"
 
+#include "ground.h"
+
 #include <stdlib.h>
 #include <string.h>
 
@@ -86,6 +88,23 @@ int fog_clear_mask(Fog *f, int x, int y, int radius, uint8_t mask)
     return revealed;
 }
 
+int fog_clear_water(Fog *f, const Map *m, uint8_t colour)
+{
+    int i, n = f->w * f->h, revealed = 0;
+    uint8_t bit = FOG_BIT(colour);
+    if (colour >= 6 || m->w != f->w || m->h != f->h)
+        return 0;
+    for (i = 0; i < n; i++)
+        if ((f->bits[i] & bit) && tile_is_water(m, i)) {
+            f->bits[i] &= (uint8_t)~bit;
+            revealed++;
+        }
+    /* Interface::GameArea::updateMapFogDirections */
+    if (revealed && (bit & f->view))
+        fog_update_all_dirs(f);
+    return revealed;
+}
+
 int fog_clear_radius(Fog *f, int x, int y, int radius, uint8_t colour)
 {
     if (colour >= 6)
@@ -140,6 +159,7 @@ uint16_t fog_direction(const Fog *f, int index, uint8_t colour)
 
 void fog_update_dirs(Fog *f, int x0, int y0, int x1, int y1)
 {
+    uint8_t m = f->view;
     int x, y;
     if (x0 < 0)
         x0 = 0;
@@ -149,18 +169,49 @@ void fog_update_dirs(Fog *f, int x0, int y0, int x1, int y1)
         x1 = f->w - 1;
     if (y1 > f->h - 1)
         y1 = f->h - 1;
-    if (!f->view)
-        return;
-    for (y = y0; y <= y1; y++)
-        for (x = x0; x <= x1; x++)
-            f->dir[y * f->w + x] = dir_of(f, x, y, f->view);
+    /* dir_of row by row (the whole map at a hot seat player's change): the rows above and
+     * below at hand, the map's edges fogged. No view colour: every tile fogged (all of no
+     * colours' bits are set). */
+    for (y = y0; y <= y1; y++) {
+        const uint8_t *row = f->bits + (size_t)y * f->w;
+        const uint8_t *up = y > 0 ? row - f->w : NULL, *dn = y < f->h - 1 ? row + f->w : NULL;
+        uint16_t *d = f->dir + (size_t)y * f->w;
+        if (!m) {
+            for (x = x0; x <= x1; x++)
+                d[x] = DIRECTION_ALL;
+            continue;
+        }
+        for (x = x0; x <= x1; x++) {
+            int l = x > 0, r = x < f->w - 1;
+            uint16_t v;
+            if (!fogged_all(row[x], m)) {
+                d[x] = 0;
+                continue;
+            }
+            v = D_CENTER;
+            if (!up || !l || fogged_all(up[x - 1], m)) v |= D_TOP_LEFT;
+            if (!up || fogged_all(up[x], m)) v |= D_TOP;
+            if (!up || !r || fogged_all(up[x + 1], m)) v |= D_TOP_RIGHT;
+            if (!l || fogged_all(row[x - 1], m)) v |= D_LEFT;
+            if (!r || fogged_all(row[x + 1], m)) v |= D_RIGHT;
+            if (!dn || !l || fogged_all(dn[x - 1], m)) v |= D_BOTTOM_LEFT;
+            if (!dn || fogged_all(dn[x], m)) v |= D_BOTTOM;
+            if (!dn || !r || fogged_all(dn[x + 1], m)) v |= D_BOTTOM_RIGHT;
+            d[x] = v;
+        }
+    }
 }
 
 void fog_update_all_dirs(Fog *f) { fog_update_dirs(f, 0, 0, f->w - 1, f->h - 1); }
 
 void fog_set_view(Fog *f, uint8_t view_colour)
 {
-    f->view = view_colour < 6 ? FOG_BIT(view_colour) : 0;
+    fog_set_view_mask(f, view_colour < 6 ? FOG_BIT(view_colour) : 0);
+}
+
+void fog_set_view_mask(Fog *f, uint8_t mask)
+{
+    f->view = (uint8_t)(mask & FOG_ALL_COLOURS);
     fog_update_all_dirs(f);
 }
 

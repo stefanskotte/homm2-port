@@ -1,0 +1,8 @@
+FailAt 1000
+CD HOMM2:
+Stack 65536
+Echo >HOMM2:out/fps-on.txt "[amiga]*Nfps = on"
+scroll data MAP=maps/BROKENA.MP2 X=20 Y=20 BENCH WAIT=1 LABEL=fpsoff- SETTINGS=HOMM2:out/none.txt >HOMM2:out/bench.txt
+scroll data MAP=maps/BROKENA.MP2 X=20 Y=20 BENCH WAIT=1 LABEL=fpson- SETTINGS=HOMM2:out/fps-on.txt >HOMM2:out/bench2.txt
+scroll data MAP=maps/BROKENA.MP2 MODE=FULL X=20 Y=20 BENCH LABEL=fpsfull- SETTINGS=HOMM2:out/fps-on.txt >HOMM2:out/bench3.txt
+Echo >HOMM2:out/done "ok"

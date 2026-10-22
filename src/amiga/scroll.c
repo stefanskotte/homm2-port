@@ -13,7 +13,7 @@
  * Quit). Each game builds its per-map state (game_open) and frees all of it (game_close).
  *
  * usage: scroll DIR,X/N,Y/N,MODE/K,BENCH/S,WAIT/N,TRACE/K,BLITSTRIPS/S,SPRITES/S,STILL/S,ANIMTEST/S,MAP/K,LABEL/K,HEROTEST/S,FIGHTTEST/S,CASTLETEST/S,MENUTEST/S,MAPS/K,SAVES/K,STARTTEST/S,LOADINGPIC/S,AITEST/K,AISPEED/N,
- *               SETTINGS/K,HISCORES/K,GAMEOVERTEST/K,KINGDOMTEST/S,OPTIONSTEST/S,HEROSCREENTEST/S
+ *               SETTINGS/K,HISCORES/K,GAMEOVERTEST/K,KINGDOMTEST/S,OPTIONSTEST/S,HEROSCREENTEST/S,HOTSEAT/N,HOTSEATTEST/S
  *   DIR    the installed data (h2conv output): pal.bin ground.bin *.obj panel.bin mini.bin ...
  *          (default PROGDIR:data)
  *   MAP    the original .MP2 map to play at once, without the front end
@@ -56,11 +56,24 @@
  *   HEROSCREENTEST  the hero screens by script with MAP (hero_screen_test): the hero screen from
  *          the panel and its dialogs, the meeting, a level-up, the Arena, a dwelling's recruit
  *          dialog, the castle screen's hero portrait; screenshots
+ *   HOTSEAT  with MAP: a hot seat game, the map's first n human colours play (2..6)
+ *   HOTSEATTEST  the front end to a hot seat game on BROKENA by script (Multi-Player, Hot Seat,
+ *          2 Players, two players swapped in the setup), the turn passed to the second player,
+ *          a save, the computer players and the next day, the save loaded; every dialog and
+ *          step a screenshot (hs_adventure)
+ *   ADVTEST  with MAP (adv_test): SPELLS the adventure spells from the panel's book (View All
+ *          zoomed, Dimension Door, View Mines, Visions, Identify Hero, Town Portal, Town Gate,
+ *          Summon Boat), the adventure options, the puzzle, digging; BOATS the nearest boat
+ *          boarded, a voyage, ashore, Summon Boat, a shipyard's boat; WORLD View All (zoomed);
+ *          screenshots
  * Started by the launcher (launch.c, the installed Heroes2) it signals the launcher once its
  * display shows the loading picture, so the launcher's screen with the same picture closes.
+ * Hot seat (several human players): see hot_seat_turn. The FPS counter (the Amiga settings):
+ * fpsmeter.h, a sprite in the copper lists.
  * Keys: cursors scroll, Space switches between the full panel and the mini panel (with
  * SPRITES: between the sprite panel and none), F toggles the panel off and on, E ends the
- * turn, Esc quits (after asking).
+ * turn, C casts a spell, A the adventure options, P the puzzle, D digs, V the view world, Esc
+ * quits (after asking).
  * Mouse: the arrow button at the panel's top right does what Space does; pushing the
  * pointer against a screen edge scrolls. */
 #include <devices/inputevent.h>
@@ -79,17 +92,21 @@
 #include "../game/path.h"
 #include "../game/route.h"
 #include "../game/world.h"
+#include "advscreen.h"
 #include "assets.h"
 #include "audio.h"
 #include "blit.h"
 #include "display.h"
 #include "../game/action.h"
+#include "../game/advmap.h"
+#include "../game/advspell.h"
 #include "../game/ai.h"
 #include "../game/fight.h"
 #include "../game/fog.h"
 #include "../game/townrules.h"
 #include "../game/gameover.h"
 #include "../game/heroinfo.h"
+#include "../game/mageguild.h"
 #include "../game/mapinfo.h"
 #include "../game/save.h"
 #include "battlegfx.h"
@@ -97,6 +114,7 @@
 #include "castlescreen.h"
 #include "dialog.h"
 #include "fogdraw.h"
+#include "fpsmeter.h"
 #include "fscreen.h"
 #include "gamefiles.h"
 #include "heroscreen.h"
@@ -114,6 +132,8 @@
 #include "ring.h"
 #include "settings.h"
 #include "sprpanel.h"
+
+unsigned monster_mons32_index(unsigned id); /* monster.h, whose RES_* clash with panelinfo.h's */
 
 /* libnix swaps to a stack this big at startup, whatever the shell gave us. */
 unsigned long __stack = 65536;
@@ -338,7 +358,9 @@ static void build(UWORD *list, int field, LONG vx, LONG vy, int mode)
     for (p = 1; p <= 17; p++)
         cop_move(&c, R_COLOR + 2 * p, cycle_lo[p]);
     cop_move(&c, R_BPLCON3, 0x0C80);
-    cop_move(&c, R_BPLCON4, 0x00FF); /* sprite colours from 240: pointer 249..251, sprite panel 241..255 */
+    /* sprite colours from 240: pointer 249..251, sprite panel 241..255; the FPS counter's bank
+     * for the odd sprites (fpsmeter.h) */
+    cop_move(&c, R_BPLCON4, sprites ? 0x00FF : fps_bplcon4());
     cop_move(&c, R_DIWSTRT, DISP_DIWSTRT);
     cop_move(&c, R_DIWSTOP, DISP_DIWSTOP);
     cop_move(&c, R_DIWHIGH, DISP_DIWHIGH);
@@ -351,7 +373,8 @@ static void build(UWORD *list, int field, LONG vx, LONG vy, int mode)
     for (n = 0; n < 8; n++)
         cop_ptr(&c, R_SPRPT + 4 * n,
                 sprites ? (n < SPR_PANEL_SPRITES ? sprpanel_sprite(n, field) : null_sprite)
-                        : (n == UI_POINTER_SPRITE && have_pointer ? pointer_sprite(field) : null_sprite));
+                        : n == UI_POINTER_SPRITE && have_pointer ? pointer_sprite(field)
+                        : n == FPS_SPRITE && fps_sprite(field) ? fps_sprite(field) : null_sprite);
     if (sprites)
         sprpanel_band_colours(&c, 0);
 
@@ -451,6 +474,8 @@ static World world;
 static LONG view_x, view_y; /* where the view is: dialogs sit on it */
 static int view_mode;
 static BOOL auto_dialogs;   /* test rig: dialogs answer themselves (Yes / OK) */
+static BOOL hide_map;       /* hot seat: between two players' turns the fog covers everything,
+                             * the radar and the panel's lists are empty */
 
 enum { RX = 64 + 16, RY = 16, RW = 144, RH = 144 };
 
@@ -468,15 +493,41 @@ static void draw_radar_area(Panel *pn, LONG tx0, LONG ty0, LONG tx1, LONG ty1)
     v1 = (int)(((ty1 + 1) * RH + map_h - 1) / map_h);
     if (u1 > RW) u1 = RW;
     if (v1 > RH) v1 = RH;
-    for (v = v0; v < v1; v++)
-        for (u = u0; u < u1; u++) {
-            const SceneTile *t = &scene[(v * map_h / RH) * map_w + u * map_w / RW];
-            LONG ti = (LONG)(v * map_h / RH) * map_w + u * map_w / RW;
-            UBYTE c = fog.bits && fog_radar_hidden(&fog, (int)ti, world.human) ? 0 : ground_colour[t->variant & TILE_INDEX], bit = (UBYTE)(0x80 >> ((RX + u) & 7));
-            ULONG o = (ULONG)(RY + v) * RING_W + ((RX + u) >> 3);
-            for (p = 0; p < 8; p++)
-                pn->plane[p][o] = (UBYTE)((c >> p) & 1 ? pn->plane[p][o] | bit : pn->plane[p][o] & ~bit);
+    {
+        /* the map column of each radar column, once (no divisions per pixel) */
+        static UWORD col[RW];
+        static LONG col_w;
+        if (col_w != map_w) {
+            for (u = 0; u < RW; u++)
+                col[u] = (UWORD)(u * map_w / RW);
+            col_w = map_w;
         }
+        /* whole bytes (RX is a multiple of 8): 8 pixels' plane bytes put together, one chip
+         * RAM write per plane and byte */
+        u0 &= ~7;
+        u1 = (u1 + 7) & ~7;
+        if (u1 > RW)
+            u1 = RW;
+        for (v = v0; v < v1; v++) {
+            LONG row = (LONG)(v * map_h / RH) * map_w;
+            ULONG o0 = (ULONG)(RY + v) * RING_W + (RX >> 3);
+            for (u = u0; u < u1; u += 8) {
+                UBYTE pb[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+                int k;
+                for (k = 0; k < 8 && u + k < RW; k++) {
+                    LONG ti = row + col[u + k];
+                    UBYTE c = hide_map || (fog.bits && fog_radar_hidden(&fog, (int)ti, world.human)) ? 0
+                                                                                                   : ground_colour[scene[ti].variant & TILE_INDEX],
+                          bit = (UBYTE)(0x80 >> k);
+                    for (p = 0; p < 8; p++, c >>= 1)
+                        if (c & 1)
+                            pb[p] |= bit;
+                }
+                for (p = 0; p < 8; p++)
+                    pn->plane[p][o0 + (u >> 3)] = pb[p];
+            }
+        }
+    }
 }
 
 static void draw_radar(Panel *pn)
@@ -525,6 +576,10 @@ static Mover *movers;  /* the heroes, then the monsters */
 static UWORD nmovers;
 static ULONG *mon_tile; /* per monster mover: its tile */
 static UBYTE *mon_id;   /* per monster mover: MONS32 / MINIMON sprite group (monster id - 1) */
+/* After the monsters: the boats and the mine guardians (extras_sync, in the boats section). */
+#define EXTRA_MOVERS 48
+static UWORD extra_base = HERO_MOVERS; /* the first of them */
+static void extra_mover(UWORD k, ULONG anim, Mover *m);
 static UWORD *marks;  /* per tile: route mark sprite id + 1 */
 static int sel = -1;  /* the selected hero */
 static int sel_castle = -1;
@@ -648,6 +703,8 @@ static void update_mover(UWORD i)
     comp_mover_tiles(&movers[i], &a0, &b0, &a1, &b1);
     if (i < HERO_MOVERS)
         put_hero_mover(i, anim_tick);
+    else if (i >= extra_base)
+        extra_mover((UWORD)(i - extra_base), anim_tick, &movers[i]);
     else
         monster_mover((UWORD)(i - HERO_MOVERS), anim_tick, &movers[i]);
     if (movers[i].tx != otx || movers[i].ty != oty)
@@ -868,6 +925,9 @@ static void turn_step(Hero *h, UBYTE target)
 
 static void reveal(LONG x, LONG y, unsigned radius, UBYTE colour);
 static void update_mover(UWORD i);
+static void adv_event(int i, ActionResult *r);
+static void extras_touch(const int32_t *tiles, int n);
+static void extras_sync(void);
 static int run_dialog(const DlgSpec *spec);
 static void message(const char *title, const char *body);
 static BOOL game_over_check(void);
@@ -893,6 +953,7 @@ static void reward_icons(const ActMessage *m, DlgSpec *s)
         case AR_SECONDARY: ic->bank = BANK_SECSKILL, ic->index = r->id; v = 0; break;
         case AR_LUCK: ic->bank = BANK_EXPMRL, ic->index = (UWORD)(r->value > 0 ? 0 : 1); v = 0; break;
         case AR_MORALE: ic->bank = BANK_EXPMRL, ic->index = (UWORD)(r->value > 0 ? 2 : 3); v = 0; break;
+        case AR_MONSTER: ic->bank = ICN_MONS32, ic->index = (UWORD)monster_mons32_index(r->id); break; /* Visions */
         default: continue; /* spells: no icons yet */
         }
         if (v) {
@@ -934,7 +995,7 @@ static void apply_changes(ActionResult *r)
         LONG t = r->changed[k], x = t % map_w, y = t / map_w;
         scene_update_tile(&world.map, (ULONG)t);
         comp_tile_changed(x, y);
-        for (m = HERO_MOVERS; m < nmovers; m++)
+        for (m = HERO_MOVERS; m < extra_base; m++)
             if (mon_tile[m - HERO_MOVERS] == (ULONG)t && world.types[t] != OBJ_MONSTER && mon_id[m - HERO_MOVERS] != 0xFF) {
                 mon_id[m - HERO_MOVERS] = 0xFF; /* defeated, joined or fled */
                 update_mover(m);
@@ -943,6 +1004,7 @@ static void apply_changes(ActionResult *r)
     }
     if (r->nchanged || r->object_gone)
         path_reset(&pf);
+    extras_touch(r->changed, r->nchanged); /* a boat came or went, a mine's guards */
     r->nchanged = 0;
 }
 
@@ -954,6 +1016,7 @@ static void battle_restore(void *u)
     (void)u;
     show(view_x, view_y, view_mode);
     display_palette(pal);
+    fps_reset();
 }
 
 /* The outcome of a battle fought without the screen (not enough chip RAM, a test). */
@@ -1030,6 +1093,7 @@ static void map_tiles_changed(const int32_t *tiles, int n)
     }
     if (n)
         path_reset(&pf);
+    extras_touch(tiles, n);
 }
 
 static FsHookFn hero_hook; /* the test rig's script for the hero screens, NULL normally */
@@ -1323,7 +1387,7 @@ static unsigned level_up_choice(void *user, const World *w, int hero, unsigned p
 static void act_sound(unsigned snd)
 {
     static const UWORD m82[ASND_COUNT] = { 0, M82_PICKUP01, M82_TREASURE, M82_EXPERNCE, M82_GOODLUCK, M82_BADLUCK,
-                                           M82_GOODMRLE, M82_BADMRLE, M82_KILLFADE, M82_RSBRYFZL };
+                                           M82_GOODMRLE, M82_BADMRLE, M82_KILLFADE, M82_RSBRYFZL, M82_DIGSOUND };
     if (snd == ASND_NONE || snd >= ASND_COUNT)
         return;
     sfx_play(snd == ASND_PICKUP ? M82_PICKUP01 + (int)(now() % 7) : m82[snd], SFX_ANY, SFX_PRI_NORMAL); /* not the game's seed */
@@ -1336,6 +1400,9 @@ static void msg_audio(const ActMessage *m)
     else
         act_sound(m->sound);
 }
+
+static BattleOpts *battle_opts_get(void);
+static void battle_opts_put(const BattleScreenCtx *c);
 
 /* Hero i visits tile (fheroes2 Heroes::Action), with all its dialogs. */
 static void visit(int i, LONG tile)
@@ -1358,8 +1425,7 @@ static void visit(int i, LONG tile)
         act_sound(r.sound);
         r.sound = ASND_NONE;
         apply_changes(&r);
-        if (r.event == AE_CLEAR_FOG)
-            reveal(r.event_arg % map_w, r.event_arg / map_w, 20, world.heroes[i].color);
+        adv_event(i, &r); /* the tower's fog, boats, the puzzle, the Eyes of the Magi, Magellan's Maps */
         if (r.event == AE_OPEN_CASTLE && world.heroes[i].color == world.human && !auto_dialogs)
             open_castle(r.event_arg, i);
         if (r.event == AE_MEET_HERO && world.heroes[i].color == world.human && !auto_dialogs)
@@ -1387,12 +1453,14 @@ static void visit(int i, LONG tile)
             bsc.palette = pal;
             bsc.pointer = have_pointer;
             bsc.grid = (UBYTE)settings_get(SET_BATTLE_GRID);
+            bsc.opts = battle_opts_get();
             bsc.restore = battle_restore;
             bsc.auto_combat = auto_dialogs; /* the test rig plays both sides */
             bsc.no_result_dialog = auto_dialogs;
             bsc.castle_race = (BYTE)(r.battle.castle >= 0 ? world.castles[r.battle.castle].race : -1);
             /* Battles: Auto Resolve (fheroes2 BattleAutoResolve): no battle screen, the result */
             won = fight(&world, i, &r, &br, settings_get(SET_BATTLES) ? NULL : battlescreen_fight, &bsc);
+            battle_opts_put(&bsc);
             if (won < 0)
                 break;
             if (!bsc.shown || bsc.no_result_dialog)
@@ -1590,6 +1658,7 @@ static int run_dialog(const DlgSpec *spec)
         put_region(&c);
     }
     dialog_free(&d);
+    fps_reset(); /* the counter measures the map, not the time the dialog waited */
     return result;
 }
 
@@ -1662,10 +1731,10 @@ static void update_lists(BOOL force)
     int k, sh = -1, sc = -1;
     ULONG key = 0;
     nhero_list = ncastle_list = 0;
-    for (k = 0; k < world.nheroes; k++)
+    for (k = 0; k < world.nheroes && !hide_map; k++)
         if (world.heroes[k].color == world.human)
             hero_list[nhero_list++] = k;
-    for (k = 0; k < world.ncastles; k++)
+    for (k = 0; k < world.ncastles && !hide_map; k++)
         if (world.castles[k].color == world.human)
             castle_list[ncastle_list++] = k;
     for (k = 0; k < LIST_SLOTS; k++) {
@@ -1726,6 +1795,8 @@ static void end_turn(void);
 static void file_menu(void);
 static void kingdom_menu(void);
 static void system_menu(void);
+static void adv_cast_spell(void);
+static void adv_options(void);
 
 /* The adventure buttons, in ADVBTNS order. */
 enum { B_NEXT_HERO, B_MOVE, B_KINGDOM, B_SPELL, B_END_TURN, B_ADVENTURE, B_FILE, B_SYSTEM };
@@ -1751,6 +1822,12 @@ static void button(int b)
         break;
     case B_SYSTEM: /* EventSystemDialog */
         system_menu();
+        break;
+    case B_SPELL: /* EventCastSpell */
+        adv_cast_spell();
+        break;
+    case B_ADVENTURE: /* EventAdventureDialog */
+        adv_options();
         break;
     default:
         message(NULL, "Not in this version yet.");
@@ -1828,7 +1905,9 @@ static void update_panel(void)
     pi.month = (UWORD)date_month(world.day);
     pi.week = (UWORD)date_week_of_month(world.day);
     pi.day = (UWORD)date_day_of_week(world.day);
-    if (world.human < 6) {
+    if (hide_map)
+        update_lists(FALSE); /* empty */
+    else if (world.human < 6) {
         int nc, nt;
         for (r = 0; r < RES_COUNT; r++)
             pi.res[r] = world.kingdoms[world.human].res[r]; /* both in fheroes2 resource order */
@@ -1838,6 +1917,961 @@ static void update_panel(void)
         pi.towns = (UWORD)nt;
     }
     panelinfo_draw(&pi);
+}
+
+/* ---------------------------------------------------------------- boats, the spells, the world view, the puzzle */
+
+/* The movers after the monsters: the boats without a hero on them (fheroes2 draws them as heroes
+ * are drawn: getBoatSpritesPerTile, 11 pixels up), the guardians of mines
+ * (getMineGuardianSpritesPerTile: OBJNXTRA) and the ghosts of haunted ones
+ * (redrawFlyingGhostsOnMap: OBJNHAUN, its 15 frames by the animation tick). */
+enum { EX_NONE, EX_BOAT, EX_GUARD, EX_GHOST };
+#define ICN_OBJNHAUN 10
+#define ICN_OBJNXTRA 39
+static LONG extra_tile[EXTRA_MOVERS];
+static UBYTE extra_kind[EXTRA_MOVERS], extra_index[EXTRA_MOVERS];
+
+static void extra_mover(UWORD k, ULONG anim, Mover *m)
+{
+    LONG t = extra_tile[k], id;
+    memset(m, 0, sizeof *m);
+    m->body = m->flag = m->shadow = MV_NONE;
+    if (extra_kind[k] == EX_NONE || t < 0)
+        return;
+    m->tx = m->nx = (WORD)(t % map_w);
+    m->ty = m->ny = (WORD)(t / map_w);
+    if (extra_kind[k] == EX_BOAT) {
+        UBYTE ix = extra_index[k];
+        m->kind = MK_HERO;
+        m->flip = ix >= 128; /* the left directions: index + 128, mirrored */
+        if ((id = sprite_id(ICN_BOAT32, ix % 128)) >= 0) {
+            const SpriteRec *r = &sprites[id];
+            m->body = (UWORD)id;
+            m->bx = (WORD)(m->flip ? TILE + 1 - r->ox - (WORD)r->w : r->ox);
+            m->by = (WORD)(r->oy + TILE - 11);
+        }
+        if ((id = sprite_id(BANK_BOATSHAD, ix % 128)) >= 0) {
+            m->shadow = (UWORD)id;
+            m->sx = sprites[id].ox;
+            m->sy = (WORD)(TILE + sprites[id].oy - 11);
+        }
+        return;
+    }
+    m->kind = MK_STATIC;
+    id = extra_kind[k] == EX_GUARD ? sprite_id(ICN_OBJNXTRA, extra_index[k]) : sprite_id(ICN_OBJNHAUN, anim % 15);
+    if (id >= 0) {
+        m->body = (UWORD)id;
+        m->bx = sprites[id].ox;
+        m->by = sprites[id].oy;
+    }
+}
+
+/* What the extras should show now: the map's boats, the guarded mines. */
+static int extras_wanted(LONG *t, UBYTE *kind, UBYTE *index)
+{
+    const AdvState *a = advmap_of(&world);
+    ULONG n = (ULONG)map_w * map_h, i;
+    int nw = 0, k;
+    for (i = 0; i < n && nw < EXTRA_MOVERS; i++)
+        if (world.types[i] == OBJ_BOAT) {
+            const MapPart *p = mp2_main_part(&world.map, &world.map.tiles[i]);
+            t[nw] = (LONG)i, kind[nw] = EX_BOAT;
+            index[nw++] = (UBYTE)(p && p->icn_type == ICN_BOAT32 ? p->index : 18); /* the map's own boats: BOAT32 18 */
+        }
+    for (k = 0; a && k < a->nguards && nw < EXTRA_MOVERS; k++)
+        if (a->guards[k].count) {
+            t[nw] = a->guards[k].tile;
+            kind[nw] = (UBYTE)(a->guards[k].spell == SPELL_HAUNT ? EX_GHOST : EX_GUARD);
+            index[nw++] = (UBYTE)(a->guards[k].spell == SPELL_HAUNT ? 0 : a->guards[k].spell - SPELL_SETEGUARDIAN);
+        }
+    return nw;
+}
+
+/* At the start of a game (heroes_init, before comp_set_movers): nothing is drawn yet. */
+static void extras_init(void)
+{
+    static LONG t[EXTRA_MOVERS];
+    static UBYTE kind[EXTRA_MOVERS], index[EXTRA_MOVERS];
+    int n = extras_wanted(t, kind, index), k;
+    for (k = 0; k < EXTRA_MOVERS; k++) {
+        extra_tile[k] = k < n ? t[k] : -1;
+        extra_kind[k] = (UBYTE)(k < n ? kind[k] : EX_NONE);
+        extra_index[k] = (UBYTE)(k < n ? index[k] : 0);
+        extra_mover((UWORD)k, 0, &movers[extra_base + k]);
+    }
+}
+
+/* The map changed: the extras that went go, the new ones come (each redrawn). */
+static void extras_sync(void)
+{
+    static LONG t[EXTRA_MOVERS];
+    static UBYTE kind[EXTRA_MOVERS], index[EXTRA_MOVERS], shown[EXTRA_MOVERS];
+    int n, k, j;
+    if (!movers)
+        return;
+    n = extras_wanted(t, kind, index);
+    memset(shown, 0, sizeof shown);
+    for (k = 0; k < EXTRA_MOVERS; k++) {
+        if (extra_kind[k] == EX_NONE)
+            continue;
+        for (j = 0; j < n && (shown[j] || t[j] != extra_tile[k] || kind[j] != extra_kind[k] || index[j] != extra_index[k]); j++)
+            ;
+        if (j < n)
+            shown[j] = 1;
+        else {
+            extra_kind[k] = EX_NONE;
+            extra_tile[k] = -1;
+            update_mover((UWORD)(extra_base + k));
+        }
+    }
+    for (j = 0; j < n; j++) {
+        if (shown[j])
+            continue;
+        for (k = 0; k < EXTRA_MOVERS && extra_kind[k] != EX_NONE; k++)
+            ;
+        if (k == EXTRA_MOVERS)
+            break;
+        extra_kind[k] = kind[j], extra_tile[k] = t[j], extra_index[k] = index[j];
+        update_mover((UWORD)(extra_base + k));
+    }
+}
+
+/* Tiles changed: if a boat or a guard is or was there, the extras again. */
+static void extras_touch(const int32_t *tiles, int n)
+{
+    int i, k;
+    for (i = 0; i < n; i++) {
+        BOOL hit = world.types[tiles[i]] == OBJ_BOAT || advmap_guard(&world, tiles[i]) != NULL;
+        for (k = 0; k < EXTRA_MOVERS && !hit; k++)
+            hit = extra_kind[k] != EX_NONE && extra_tile[k] == tiles[i];
+        if (hit) {
+            extras_sync();
+            return;
+        }
+    }
+}
+
+/* The rules moved hero i (boarding, going ashore, a spell): its mover, what it sees from there
+ * (Heroes::Scout), the view and the music when it is the focus. */
+static void hero_relocated(int i)
+{
+    Hero *h = &world.heroes[i];
+    extras_sync();
+    update_hero(i);
+    reveal(h->x, h->y, fog_hero_scout_radius(&h->st), h->color);
+    path_reset(&pf);
+    if (i == sel) {
+        set_marks(i);
+        center_on(h->x, h->y);
+        music_play(terrain_mus(world_index(&world, h->x, h->y)));
+    }
+}
+
+static BOOL adv_auto; /* the test rig: the choices on the map are made by script */
+static char at_prefix[24]; /* ADVTEST: before the screenshot labels (LABEL, the test's letter) */
+static const char *at_label_arg = "";
+
+static void at_shot(const char *label)
+{
+    char l[40];
+    snprintf(l, sizeof l, "%s%s", at_prefix, label);
+    shot(l);
+}
+static void fs_back_to_map(BOOL stopped);
+
+/* Frames with the map as it is; TRUE if a click or a key cut them short. */
+static BOOL adv_wait(int frames)
+{
+    struct Window *w = display_window();
+    BOOL cut = FALSE;
+    int f;
+    for (f = 0; f < frames && !cut; f++) {
+        struct IntuiMessage *m;
+        frame(view_x, view_y, view_mode);
+        while ((m = (struct IntuiMessage *)GetMsg(w->UserPort))) {
+            if ((m->Class == IDCMP_MOUSEBUTTONS && m->Code == SELECTDOWN) || (m->Class == IDCMP_RAWKEY && !(m->Code & IECODE_UP_PREFIX)))
+                cut = TRUE;
+            ReplyMsg((struct Message *)m);
+        }
+    }
+    return cut;
+}
+
+static void adv_ctx(AdvScreenCtx *c)
+{
+    memset(c, 0, sizeof *c);
+    c->dir = data_dir;
+    c->world = &world;
+    c->fog = fog.bits ? &fog : NULL;
+    c->colour = world.human;
+}
+
+/* ViewWorld::ViewWorldWindow over the map (the View spells, the adventure options). */
+static void adv_view_world(int mode)
+{
+    static AdvScreenCtx c;
+    BOOL stopped;
+    if (!hero_fs_open(&stopped))
+        return;
+    adv_ctx(&c);
+    viewworld_run(&c, mode);
+    fs_back_to_map(stopped);
+}
+
+/* Puzzle::ShowMapsDialog with its music (MUS::PUZZLE once, then the map's again). */
+static void adv_puzzle(void)
+{
+    static AdvScreenCtx c;
+    BOOL stopped;
+    if (!hero_fs_open(&stopped))
+        return;
+    adv_ctx(&c);
+    if (music_available(MUS_PUZZLE))
+        music_play_event(MUS_PUZZLE);
+    puzzle_run(&c);
+    fs_back_to_map(TRUE);
+}
+
+/* ActionToHutMagi: each Eye of the Magi clears the fog around it and is shown a moment (a
+ * click or a key skips the rest), then the view is back on the hero. */
+static void adv_magi_eyes(int i)
+{
+    static int32_t eyes[64];
+    const Hero *h = &world.heroes[i];
+    int n = advmap_eyes_of_magi(&world, eyes, 64), k;
+    BOOL skip = h->color != world.human || auto_dialogs;
+    LONG vx = view_x, vy = view_y;
+    for (k = 0; k < n; k++) {
+        LONG x = eyes[k] % map_w, y = eyes[k] / map_w;
+        reveal(x, y, FOG_DIST_MAGI_EYES, h->color);
+        if (skip)
+            continue;
+        vx = x * TILE + TILE / 2 - SCREEN_W / 2;
+        vy = y * TILE + TILE / 2 - band_px[view_mode] / 2;
+        clamp(&vx, &vy, view_mode);
+        frame(vx, vy, view_mode);
+        skip = adv_wait(7 * ANIM_FRAMES); /* maxDelay: 7 animation ticks */
+    }
+    if (n)
+        center_on(h->x, h->y);
+}
+
+/* World::ActionForMagellanMaps: every water tile seen; the whole map drawn again. */
+static void adv_magellan(UBYTE colour)
+{
+    if (!fog.bits || !fog_clear_water(&fog, &world.map, colour) || colour != world.human)
+        return;
+    comp_dirty_all();
+    redraw_tiles(floor_div(view_x, TILE) - 2, floor_div(view_y, TILE) - 2, floor_div(view_x + SCREEN_W, TILE) + 2,
+                 floor_div(view_y + band_px[view_mode], TILE) + 2);
+    draw_radar(&panel);
+}
+
+/* The events of a visit or a spell that are this section's. */
+static void adv_event(int i, ActionResult *r)
+{
+    const Hero *h = &world.heroes[i];
+    BOOL human = h->color == world.human && !h->gone;
+    switch (r->event) {
+    case AE_CLEAR_FOG: /* ActionToObservationTower */
+        reveal(r->event_arg % map_w, r->event_arg / map_w, FOG_DIST_OBS_TOWER, h->color);
+        break;
+    case AE_BOARD_BOAT:
+    case AE_DISEMBARK:
+    case AE_HERO_MOVED:
+        hero_relocated(i);
+        break;
+    case AE_MAGI_EYES:
+        adv_magi_eyes(i);
+        break;
+    case AE_MAGELLAN:
+        adv_magellan(h->color);
+        break;
+    case AE_PUZZLE: /* the obelisk's piece: the puzzle at once */
+        if (human && !auto_dialogs)
+            adv_puzzle();
+        break;
+    case AE_VIEW_WORLD:
+        if (human)
+            adv_view_world((int)r->event_arg);
+        break;
+    default:
+        break;
+    }
+}
+
+/* Interface::AdventureMap::GetDimensionDoorDestination: the radar's place shows VIEWDDOR with
+ * an exit button, the map outside the hero's 15 x 15 tiles is darkened; a click on a tile the
+ * hero may go to (advspell_dd_ok) picks it, Exit, Esc or the right button cancel. -1 if none. */
+static void dd_shade(const Hero *h, BOOL on)
+{
+    static ULONG c[8 * TILE];
+    RClip win = { (WORD)c0, (WORD)r0, (WORD)(c0 + RING_PX), (WORD)(r0 + RING_ROWS) };
+    LONG tx0 = floor_div(view_x, TILE), tx1 = floor_div(view_x + SCREEN_W - 1, TILE);
+    LONG ty0 = floor_div(view_y, TILE), ty1 = floor_div(view_y + band_px[view_mode] - 1, TILE), tx, ty;
+    int y;
+    if (!on) {
+        redraw_tiles(tx0, ty0, tx1, ty1);
+        return;
+    }
+    for (ty = ty0; ty <= ty1; ty++)
+        for (tx = tx0; tx <= tx1; tx++) {
+            if (tx < 0 || ty < 0 || tx >= map_w || ty >= map_h ||
+                (tx >= h->x - DD_DISTANCE / 2 && tx <= h->x + DD_DISTANCE / 2 && ty >= h->y - DD_DISTANCE / 2 && ty <= h->y + DD_DISTANCE / 2))
+                continue;
+            CopyMem((APTR)comp_get(tx, ty), c, sizeof c);
+            for (y = 0; y < TILE; y++)
+                c[7 * TILE + y] = 0xFFFFFFFFUL; /* the shadow half of the palette */
+            ring_put_comp(&ring, tx, ty, c, &win);
+        }
+}
+
+static void dd_panel(BOOL on)
+{
+    Canvas cv;
+    int p;
+    if (view_mode != M_PANEL)
+        return;
+    if (!on) {
+        draw_radar(&panel);
+        return;
+    }
+    for (p = 0; p < 8; p++)
+        cv.plane[p] = panel.plane[p];
+    cv.bpr = RING_W, cv.w = RING_W * 8, cv.h = panel.h, cv.mem = NULL;
+    canvas_sprite(&cv, BANK_VIEWDDOR, 0, RX, RY, FALSE);
+    canvas_sprite(&cv, BANK_LGNDXTRA, 4, RX + 32, RY + RH - 37, FALSE);
+}
+
+static LONG pick_dd_tile(int i)
+{
+    const Hero *h = &world.heroes[i];
+    struct Window *w = display_window();
+    LONG vx = h->x * TILE + TILE / 2 - SCREEN_W / 2, vy = h->y * TILE + TILE / 2 - band_px[view_mode] / 2, result = -2;
+    clamp(&vx, &vy, view_mode);
+    frame(vx, vy, view_mode);
+    frame(vx, vy, view_mode);
+    dd_shade(h, TRUE);
+    dd_panel(TRUE);
+    if (adv_auto) { /* the test rig: a tile 4 to 6 to the right or the left */
+        LONG t, best = -1;
+        for (t = 0; t < (LONG)map_w * map_h && best < 0; t++) {
+            LONG dx = t % map_w - h->x, dy = t / map_w - h->y;
+            if ((dx >= 4 || dx <= -4) && dy >= -2 && dy <= 2 && advspell_dd_ok(&world, i, (int)t))
+                best = t;
+        }
+        show(view_x, view_y, view_mode);
+        display_wait_frame();
+        at_shot("dd");
+        result = best;
+    }
+    while (result == -2) {
+        struct IntuiMessage *m;
+        show(view_x, view_y, view_mode);
+        display_wait_frame();
+        while (result == -2 && (m = (struct IntuiMessage *)GetMsg(w->UserPort))) {
+            ULONG cls = m->Class;
+            UWORD code = m->Code;
+            WORD px = m->MouseX, py = m->MouseY;
+            ReplyMsg((struct Message *)m);
+            if (have_pointer && (cls == IDCMP_MOUSEMOVE || cls == IDCMP_MOUSEBUTTONS))
+                pointer_move(px, py);
+            if (cls == IDCMP_MOUSEBUTTONS && code == SELECTDOWN) {
+                if (py < band_px[view_mode]) {
+                    LONG t = floor_div(view_x + px, TILE) + floor_div(view_y + py, TILE) * map_w;
+                    if (advspell_dd_ok(&world, i, (int)t))
+                        result = t;
+                } else if (view_mode == M_PANEL && px >= RX - UI_PANEL_PLANE_X + 32 && px < RX - UI_PANEL_PLANE_X + 112 &&
+                           py - UI_PANEL_Y >= RY + RH - 37 && py - UI_PANEL_Y < RY + RH - 12)
+                    result = -1; /* Exit */
+            } else if (cls == IDCMP_MOUSEBUTTONS && code == MENUDOWN)
+                result = -1;
+            else if (cls == IDCMP_RAWKEY && (code & 0x7F) == 0x45 && !(code & IECODE_UP_PREFIX))
+                result = -1;
+        }
+    }
+    dd_panel(FALSE);
+    dd_shade(h, FALSE);
+    return result;
+}
+
+/* Interface::AdventureMap::EventCastSpell: the focused hero's book (adventure spells), then the
+ * spell's own choice (a tile, a town), Heroes::ActionSpellCast and what it shows. */
+static void adv_cast_spell(void)
+{
+    static HeroScreenCtx hc;
+    static ActionResult r;
+    int i = sel, sp, k;
+    int32_t target = -1;
+    BOOL stopped;
+    Hero *h;
+    if (i < 0 || world.heroes[i].gone)
+        return;
+    h = &world.heroes[i];
+    {
+        LONG vx = h->x * TILE + TILE / 2 - SCREEN_W / 2, vy = h->y * TILE + TILE / 2 - band_px[view_mode] / 2;
+        clamp(&vx, &vy, view_mode);
+        frame(vx, vy, view_mode); /* centred on the hero before the book opens */
+    }
+    if (!hero_fs_open(&stopped))
+        return;
+    memset(&hc, 0, sizeof hc);
+    hc.dir = data_dir;
+    hc.palette = pal;
+    hc.pointer = have_pointer;
+    hc.world = &world;
+    hc.hero = i;
+    hc.restore = battle_restore;
+    hc.hook = hero_hook;
+    hc.hook_user = hero_hook_user;
+    sp = heroscreen_cast_book(&hc, fog.bits ? &fog : NULL);
+    if (sp < 0)
+        fs_close(battle_restore, NULL);
+    if (stopped)
+        focus_music();
+    Printf("cast spell: %s\n", (ULONG)(sp > 0 ? spell_info((unsigned)sp)->name : "none"));
+    if (sp <= 0)
+        return;
+    if (sp == SPELL_DIMENSIONDOOR && (target = pick_dd_tile(i)) < 0)
+        return;
+    if (sp == SPELL_TOWNPORTAL) {
+        static AdvScreenCtx c;
+        if (!hero_fs_open(&stopped))
+            return;
+        adv_ctx(&c);
+        target = townportal_run(&c, i);
+        fs_back_to_map(stopped);
+        if (target < 0)
+            return;
+    }
+    if (sp == SPELL_VISIONS) { /* a dialog for each monster near, nearest first */
+        static int32_t mon[32];
+        static ActMessage vm;
+        int n = advspell_visions(&world, fog.bits ? &fog : NULL, i, mon, 32);
+        for (k = 0; k < n; k++) {
+            advspell_vision_message(&world, i, mon[k], &vm);
+            act_dialog(&vm, DLG_OK);
+        }
+    }
+    if (!advspell_cast(&world, i, (unsigned)sp, target, &r))
+        return;
+    Printf("cast %s: hero at (%ld,%ld), %ld spell points, %ld move points left\n", (ULONG)spell_info((unsigned)sp)->name, (LONG)h->x,
+           (LONG)h->y, (LONG)h->st.spell_points, (LONG)h->move_points);
+    for (k = 0; k < r.nmsg; k++) {
+        msg_audio(&r.msg[k]);
+        act_dialog(&r.msg[k], DLG_OK);
+    }
+    act_sound(r.sound);
+    apply_changes(&r);
+    extras_sync();
+    adv_event(i, &r);
+    update_hero(i);
+    set_marks(i);
+    panelinfo_invalidate();
+    update_lists(TRUE);
+    update_panel();
+}
+
+/* Interface::AdventureMap::EventDigArtifact */
+static void adv_dig(void)
+{
+    static ActionResult r;
+    int res, k;
+    if (sel < 0 || world.heroes[sel].gone)
+        return;
+    res = advmap_dig(&world, sel, &r);
+    for (k = 0; k < r.nmsg; k++) {
+        msg_audio(&r.msg[k]);
+        act_dialog(&r.msg[k], DLG_OK);
+    }
+    if (res > 0)
+        focus_music(); /* after the Ultimate Artifact's music */
+    apply_changes(&r);
+    update_hero(sel);
+    set_marks(sel);
+    panelinfo_invalidate();
+    update_panel();
+    Printf("dig: %ld\n", (LONG)res);
+    if (res >= 0)
+        game_over_check(); /* the Ultimate Artifact may win the game */
+}
+
+/* Interface::AdventureMap::EventAdventureDialog */
+static void adv_options(void)
+{
+    static AdvScreenCtx c;
+    BOOL stopped;
+    int r;
+    if (!hero_fs_open(&stopped))
+        return;
+    adv_ctx(&c);
+    r = advopts_run(&c, sel >= 0);
+    if (r == AO_WORLD)
+        viewworld_run(&c, VW_ONLY_VISIBLE);
+    else if (r == AO_PUZZLE) {
+        if (music_available(MUS_PUZZLE))
+            music_play_event(MUS_PUZZLE);
+        puzzle_run(&c);
+        stopped = TRUE; /* the map's music again */
+    }
+    fs_back_to_map(stopped);
+    if (r == AO_INFO) /* TODO: Dialog::GameInfo */
+        message(NULL, "Not in this version yet.");
+    else if (r == AO_DIG)
+        adv_dig();
+}
+
+/* Game::HotKeyEvent WORLD_CAST_SPELL (C), WORLD_ADVENTURE_OPTIONS (A), WORLD_PUZZLE_MAP (P),
+ * WORLD_DIG_ARTIFACT (D), WORLD_VIEW_WORLD (V): raw key codes. */
+static void adv_hotkey(UWORD key)
+{
+    switch (key) {
+    case 0x33: adv_cast_spell(); break;
+    case 0x20: adv_options(); break;
+    case 0x19: adv_puzzle(); break;
+    case 0x22: adv_dig(); break;
+    case 0x34: adv_view_world(VW_ONLY_VISIBLE); break;
+    }
+}
+
+/* ---------------------------------------------------------------- ADVTEST */
+
+typedef struct {
+    UBYTE phase; /* the fscreen phase it waits for, 0 any */
+    char op;     /* 'S' screenshot, 'B' the book's spell a, 'A' advscreen_pos(a, b), 'O' the dialog's OK, 'E' Esc */
+    WORD a, b;
+    const char *label;
+} AdvStep;
+
+static const AdvStep *at_steps;
+static int at_i, at_wait, at_idle, at_nev, at_iev;
+static FsInput at_ev[4];
+static int at_book[12], at_nbook; /* the test hero's adventure spells in the book's order */
+static int at_refused;                /* the book's "cannot cast" messages so far */
+
+static void at_start(const AdvStep *s)
+{
+    at_steps = s;
+    at_i = at_wait = at_idle = at_nev = at_iev = 0;
+}
+
+static void at_click(WORD x, WORD y)
+{
+    if (have_pointer)
+        pointer_move(x, y);
+    memset(at_ev, 0, sizeof at_ev);
+    at_ev[0].kind = FS_IN_MOVE, at_ev[0].x = x, at_ev[0].y = y;
+    at_ev[1].kind = FS_IN_DOWN, at_ev[1].x = x, at_ev[1].y = y;
+    at_ev[2].kind = FS_IN_UP, at_ev[2].x = x, at_ev[2].y = y;
+    at_nev = 3, at_iev = 0;
+}
+
+static int at_hook(void *user, int phase, FsInput *in)
+{
+    const AdvStep *st;
+    WORD x = 0, y = 0;
+    (void)user;
+    if (at_iev < at_nev) {
+        *in = at_ev[at_iev++];
+        return 1;
+    }
+    at_nev = at_iev = 0;
+    if (!at_steps || !at_steps[at_i].op || (at_steps[at_i].phase && at_steps[at_i].phase != phase)) {
+        /* a message the script did not ask for (a spell refused): shot, OK; the script done
+         * and the book still open: closed */
+        if ((phase == HS_PHASE_DIALOG || phase == AS_PHASE_DIALOG || (phase == HS_PHASE_BOOK && (!at_steps || !at_steps[at_i].op))) &&
+            ++at_wait >= 25) {
+            at_wait = 0;
+            if (phase == HS_PHASE_BOOK) {
+                memset(in, 0, sizeof *in);
+                in->kind = FS_IN_KEY, in->code = FS_K_ESC;
+                return 1;
+            }
+            {
+                char l[16];
+                snprintf(l, sizeof l, "refused%d", ++at_refused);
+                display_wait_frame();
+                at_shot(l);
+            }
+            if (fs_dialog_button_pos(DLG_BUTTON_OK, &x, &y)) {
+                at_click(x, y);
+                *in = at_ev[at_iev++];
+                return 1;
+            }
+            return 0;
+        }
+        if (++at_idle > 1500) { /* stuck: out */
+            Printf("adv test: stuck at step %ld in phase %ld\n", (LONG)at_i, (LONG)phase);
+            memset(in, 0, sizeof *in);
+            in->kind = FS_IN_KEY, in->code = FS_K_ESC;
+            at_idle = 0;
+            return 1;
+        }
+        return 0;
+    }
+    at_idle = 0;
+    if (++at_wait < 25)
+        return 0;
+    at_wait = 0;
+    st = &at_steps[at_i++];
+    switch (st->op) {
+    case 'S':
+        display_wait_frame();
+        at_shot(st->label);
+        break;
+    case 'B': {
+        int k;
+        for (k = 0; k < at_nbook && at_book[k] != st->a; k++)
+            ;
+        if (k < at_nbook && heroscreen_pos(HP_BOOK_SPELL, k, &x, &y))
+            at_click(x, y);
+        else
+            Printf("adv test: spell %ld not in the book\n", (LONG)st->a);
+        break;
+    }
+    case 'A':
+        if (advscreen_pos(st->a, st->b, &x, &y))
+            at_click(x, y);
+        break;
+    case 'O':
+        if (fs_dialog_button_pos(DLG_BUTTON_OK, &x, &y))
+            at_click(x, y);
+        break;
+    case 'E':
+        memset(in, 0, sizeof *in);
+        in->kind = FS_IN_KEY, in->code = FS_K_ESC;
+        return 1;
+    }
+    if (at_iev < at_nev) {
+        *in = at_ev[at_iev++];
+        return 1;
+    }
+    return 0;
+}
+
+/* The test hero gets these spells (the book's order: by name, as heroscreen.c sorts). */
+static void at_spells(Hero *h, const int *sp, int n)
+{
+    int k, j;
+    if (!herostats_has_spell_book(&h->st))
+        herostats_add_artifact(&h->st, ART_MAGIC_BOOK);
+    for (k = 0; k < n; k++)
+        h->st.spells[sp[k] / 32] |= 1u << (sp[k] % 32);
+    h->st.knowledge = 30;
+    h->st.spell_points = 300;
+    at_nbook = 0;
+    for (k = SPELL_VIEWMINES; k <= SPELL_SETWGUARDIAN; k++)
+        if (herostats_knows_spell(&h->st, (unsigned)k) && at_nbook < 12)
+            at_book[at_nbook++] = k;
+    for (k = 1; k < at_nbook; k++) {
+        int v = at_book[k];
+        for (j = k; j > 0 && strcmp(spell_info((unsigned)at_book[j - 1])->name, spell_info((unsigned)v)->name) > 0; j--)
+            at_book[j] = at_book[j - 1];
+        at_book[j] = v;
+    }
+}
+
+static const char *at_label(const char *l) /* dialog_shot's label with the prefix */
+{
+    static char b[4][40];
+    static int k;
+    k = (k + 1) % 4;
+    snprintf(b[k], sizeof b[k], "%s%s", at_prefix, l);
+    return b[k];
+}
+
+static void at_frames(int n)
+{
+    while (n-- > 0) {
+        LONG vx = view_x, vy = view_y;
+        if (want_vx >= 0)
+            vx = want_vx, vy = want_vy, want_vx = -1;
+        clamp(&vx, &vy, view_mode);
+        frame(vx, vy, view_mode);
+    }
+}
+
+/* Walk hero i to tile t (two clicks, as the player does), new days on the way; FALSE if no route. */
+static BOOL at_walk(int i, LONG t, const char *mid)
+{
+    Hero *h = &world.heroes[i];
+    int f, days = 0;
+    map_click(t % map_w, t / map_w);
+    if (h->path.dest != t) {
+        Printf("adv test: no route to (%ld,%ld)\n", t % map_w, t / map_w);
+        return FALSE;
+    }
+    Printf("adv test: %s walks %ld steps to (%ld,%ld)\n", (ULONG)h->name, (LONG)h->path.len, t % map_w, t / map_w);
+    map_click(t % map_w, t / map_w);
+    for (f = 0; f < 8000; f++) {
+        LONG vx = movers[i].tx * TILE + movers[i].bx - SCREEN_W / 2, vy = movers[i].ty * TILE + movers[i].by - band_px[view_mode] / 2;
+        clamp(&vx, &vy, view_mode);
+        frame(vx, vy, view_mode);
+        if (mid && f == 40)
+            at_shot(mid);
+        if (!h->moving) {
+            if (h->gone || h->path.dest < 0 || h->path.done >= h->path.len || days > 6)
+                break;
+            end_turn();
+            days++;
+            h->moving = 1;
+        }
+    }
+    at_frames(4);
+    return TRUE;
+}
+
+/* ADVTEST=SPELLS: the book, View All (zoomed), Dimension Door, Town Portal, View Mines, Visions,
+ * Summon Boat, Identify Hero; the adventure options, the puzzle with pieces, digging.
+ * ADVTEST=BOATS: the nearest boat boarded, a voyage, ashore, Summon Boat; a shipyard's boat. */
+static void adv_test(const char *kind)
+{
+    static const int spells[] = { SPELL_VIEWALL, SPELL_VIEWMINES, SPELL_DIMENSIONDOOR, SPELL_TOWNPORTAL, SPELL_VISIONS,
+                                  SPELL_SUMMONBOAT, SPELL_IDENTIFYHERO, SPELL_TOWNGATE, SPELL_SETFGUARDIAN, SPELL_HAUNT };
+    static const AdvStep s_guard[] = { { HS_PHASE_BOOK, 'B', SPELL_SETFGUARDIAN, 0, NULL }, { 0, 0, 0, 0, NULL } };
+    static const AdvStep s_haunt[] = { { HS_PHASE_BOOK, 'B', SPELL_HAUNT, 0, NULL }, { 0, 0, 0, 0, NULL } };
+    static const AdvStep s_viewall[] = { { HS_PHASE_BOOK, 'S', 0, 0, "book" }, { HS_PHASE_BOOK, 'B', SPELL_VIEWALL, 0, NULL },
+                                         { AS_PHASE_WORLD, 'S', 0, 0, "viewall" }, { AS_PHASE_WORLD, 'A', AP_WORLD_ZOOM, 0, NULL },
+                                         { AS_PHASE_WORLD, 'S', 0, 0, "viewall-zoom" }, { AS_PHASE_WORLD, 'A', AP_WORLD_MAP, 4, NULL },
+                                         { AS_PHASE_WORLD, 'S', 0, 0, "viewall-moved" }, { AS_PHASE_WORLD, 'A', AP_WORLD_EXIT, 0, NULL },
+                                         { 0, 0, 0, 0, NULL } };
+    static const AdvStep s_dd[] = { { HS_PHASE_BOOK, 'B', SPELL_DIMENSIONDOOR, 0, NULL }, { 0, 0, 0, 0, NULL } };
+    static const AdvStep s_portal[] = { { HS_PHASE_BOOK, 'B', SPELL_TOWNPORTAL, 0, NULL }, { AS_PHASE_PORTAL, 'S', 0, 0, "portal" },
+                                        { AS_PHASE_PORTAL, 'A', AP_PORTAL_ROW, 0, NULL }, { AS_PHASE_PORTAL, 'O', 0, 0, NULL },
+                                        { 0, 0, 0, 0, NULL } };
+    static const AdvStep s_mines[] = { { HS_PHASE_BOOK, 'B', SPELL_VIEWMINES, 0, NULL }, { AS_PHASE_WORLD, 'S', 0, 0, "viewmines" },
+                                       { AS_PHASE_WORLD, 'A', AP_WORLD_EXIT, 0, NULL }, { 0, 0, 0, 0, NULL } };
+    static const AdvStep s_visions[] = { { HS_PHASE_BOOK, 'B', SPELL_VISIONS, 0, NULL }, { 0, 0, 0, 0, NULL } };
+    static const AdvStep s_identify[] = { { HS_PHASE_BOOK, 'B', SPELL_IDENTIFYHERO, 0, NULL }, { 0, 0, 0, 0, NULL } };
+    static const AdvStep s_summon[] = { { HS_PHASE_BOOK, 'B', SPELL_SUMMONBOAT, 0, NULL }, { 0, 0, 0, 0, NULL } };
+    static const AdvStep s_gate[] = { { HS_PHASE_BOOK, 'B', SPELL_TOWNGATE, 0, NULL }, { 0, 0, 0, 0, NULL } };
+    static const AdvStep s_puzzle[] = { { AS_PHASE_OPTIONS, 'S', 0, 0, "options" }, { AS_PHASE_OPTIONS, 'A', AP_OPTION, AO_PUZZLE, NULL },
+                                        { AS_PHASE_PUZZLE, 'S', 0, 0, "puzzle" }, { AS_PHASE_PUZZLE, 'A', AP_PUZZLE_EXIT, 0, NULL },
+                                        { 0, 0, 0, 0, NULL } };
+    static const AdvStep s_world[] = { { AS_PHASE_OPTIONS, 'A', AP_OPTION, AO_WORLD, NULL }, { AS_PHASE_WORLD, 'S', 0, 0, "world" },
+                                       { AS_PHASE_WORLD, 'A', AP_WORLD_EXIT, 0, NULL }, { 0, 0, 0, 0, NULL } };
+    static const AdvStep s_dig[] = { { AS_PHASE_OPTIONS, 'A', AP_OPTION, AO_DIG, NULL }, { 0, 0, 0, 0, NULL } };
+    Hero *h;
+    int i, k;
+    ULONG t0;
+    for (i = 0; i < world.nheroes && (world.heroes[i].gone || world.heroes[i].color != world.human); i++)
+        ;
+    if (i == world.nheroes) {
+        Printf("adv test: no hero\n");
+        return;
+    }
+    h = &world.heroes[i];
+    snprintf(at_prefix, sizeof at_prefix, "%s%c-", at_label_arg, (char)(kind[0] | 0x20));
+    select_hero(i);
+    at_frames(4);
+    hero_hook = at_hook;
+    hero_hook_user = NULL;
+    auto_dialogs = TRUE;
+    adv_auto = TRUE;
+    if (!gf_stricmp(kind, "WORLD")) { /* View All on this map, zoomed */
+        at_spells(h, spells, 10);
+        at_start(s_viewall);
+        adv_cast_spell();
+    } else if (!gf_stricmp(kind, "BOATS")) {
+        static Path p;
+        LONG b = -1, t, c = -1;
+        ULONG best = 0;
+        h->move_points = 3000;
+        path_update(&pf, &world, h);
+        for (t = 0; t < (LONG)map_w * map_h; t++)
+            if (world.types[t] == OBJ_BOAT && path_cost(&pf, (int32_t)t) && (b < 0 || path_cost(&pf, (int32_t)t) < best))
+                b = t, best = path_cost(&pf, (int32_t)t);
+        if (b < 0) {
+            Printf("adv test: no boat to reach\n");
+            goto done;
+        }
+        at_frames(2);
+        at_shot("before");
+        at_walk(i, b, NULL);
+        Printf("adv test: boarded %ld at (%ld,%ld), on the water %ld, %ld points\n", (LONG)(world_index(&world, h->x, h->y) == b),
+               (LONG)h->x, (LONG)h->y, (LONG)hero_on_boat(&world, h), (LONG)h->move_points);
+        at_shot("boarded");
+        /* a voyage: the water tile 5 to 8 steps away the route reaches first, then a coast */
+        end_turn();
+        at_frames(4);
+        path_update(&pf, &world, h);
+        for (t = 0, b = -1; t < (LONG)map_w * map_h && b < 0; t++)
+            if (world.types[t] == OBJ_NONE && tile_is_water(&world.map, (int)t) && path_build(&pf, &world, (int32_t)t, &p) >= 5 && p.len <= 8 &&
+                path_cost(&pf, (int32_t)t) <= h->move_points)
+                b = t;
+        if (b >= 0) {
+            at_walk(i, b, "sailing");
+            at_shot("sailed");
+            Printf("adv test: sailed to (%ld,%ld), %ld points left of %ld\n", (LONG)h->x, (LONG)h->y, (LONG)h->move_points,
+                   (LONG)world_max_move_points(&world, h));
+        }
+        end_turn();
+        at_frames(4);
+        path_update(&pf, &world, h);
+        for (t = 0, best = 0; t < (LONG)map_w * map_h; t++)
+            if (!tile_is_water(&world.map, (int)t) && world.types[t] < 128 && path_cost(&pf, (int32_t)t) && (c < 0 || path_cost(&pf, (int32_t)t) < best))
+                c = t, best = path_cost(&pf, (int32_t)t);
+        if (c >= 0) {
+            LONG from = -1, dx, dy;
+            at_walk(i, c, NULL);
+            for (dy = -1; dy <= 1; dy++) /* the boat it came in: next to it, its colour */
+                for (dx = -1; dx <= 1; dx++)
+                    if (h->x + dx >= 0 && h->y + dy >= 0 && h->x + dx < map_w && h->y + dy < map_h &&
+                        world.types[(h->y + dy) * map_w + h->x + dx] == OBJ_BOAT &&
+                        advmap_boat_color(&world, (int)((h->y + dy) * map_w + h->x + dx)) == h->color)
+                        from = (h->y + dy) * map_w + h->x + dx;
+            Printf("adv test: ashore at (%ld,%ld): on land %ld, its boat at (%ld,%ld)\n", (LONG)h->x, (LONG)h->y, (LONG)!hero_on_boat(&world, h),
+                   from % map_w, from / map_w);
+            at_shot("ashore");
+        }
+        /* Summon Boat from the shore, the next day */
+        end_turn();
+        at_frames(4);
+        at_spells(h, spells, 10);
+        at_start(s_summon);
+        adv_cast_spell();
+        at_frames(8);
+        at_shot("summoned");
+        /* the shipyard of the player's castle by the sea */
+        for (k = 0; k < world.ncastles; k++)
+            if (world.castles[k].color == world.human && castle_boat_tile(&world, k) >= 0 && !castle_has_boat(&world, k)) {
+                int32_t ch[4];
+                int n;
+                world.castles[k].buildings |= BUILD_SHIPYARD;
+                world.kingdoms[world.human].res[RS_GOLD] += BOAT_COST_GOLD;
+                world.kingdoms[world.human].res[RS_WOOD] += BOAT_COST_WOOD;
+                n = castle_buy_boat(&world, k, ch, 4);
+                map_tiles_changed(ch, n);
+                Printf("adv test: %s bought a boat: %ld at (%ld,%ld)\n", (ULONG)world.castles[k].name, (LONG)n, ch[0] % map_w, ch[0] / map_w);
+                center_on(ch[0] % map_w, ch[0] / map_w);
+                at_frames(4);
+                at_shot("shipyard");
+                break;
+            }
+    } else { /* SPELLS */
+        TileState *ts = tilestate_of(&world);
+        at_spells(h, spells, 10);
+        /* some obelisks visited: pieces for the puzzle */
+        for (k = 0, i = 0; ts && k < ts->n && i < 3; k++)
+            if (ts->meta[k].type == OBJ_OBELISK) {
+                visit_set(&world, sel, ts->meta[k].tile, OBJ_OBELISK, 1);
+                i++;
+            }
+        advmap_puzzle_update(&world, h->color);
+        i = sel;
+        t0 = now();
+        at_start(s_viewall);
+        adv_cast_spell();
+        Printf("adv test: View All done in %ld ms\n", us_since(t0) / 1000);
+        at_start(s_dd);
+        adv_cast_spell();
+        at_frames(8);
+        at_shot("dd-after");
+        at_start(s_mines);
+        adv_cast_spell();
+        dialog_shot = at_label("visions");
+        at_start(s_visions);
+        adv_cast_spell();
+        dialog_shot = at_label("identify");
+        at_start(s_identify);
+        adv_cast_spell();
+        at_start(s_portal);
+        adv_cast_spell();
+        at_frames(8);
+        at_shot("portal-after");
+        dialog_shot = at_label("gate");
+        at_start(s_gate);
+        adv_cast_spell(); /* in a town already: the book says why */
+        at_start(s_summon);
+        adv_cast_spell();
+        at_frames(8);
+        at_shot("summon-after");
+        /* the guardians and the ghosts on the nearest mine, made the player's */
+        {
+            LONG t, best = -1, bd = 0;
+            for (t = 0; t < (LONG)map_w * map_h; t++)
+                if (world.types[t] == OBJ_MINE && !world.hero_at[t]) {
+                    LONG dx = t % map_w - h->x, dy = t / map_w - h->y;
+                    if (best < 0 || dx * dx + dy * dy < bd)
+                        best = t, bd = dx * dx + dy * dy;
+                }
+            if (best >= 0) {
+                static ActionResult cr;
+                memset(&cr, 0, sizeof cr);
+                action_capture(&world, (int)best, world.human, &cr);
+                map_tiles_changed(cr.changed, cr.nchanged);
+                advmap_move_hero(&world, sel, (int)best);
+                hero_relocated(sel);
+                h->move_points = world_max_move_points(&world, h);
+                at_frames(8);
+                at_start(s_guard);
+                adv_cast_spell();
+                at_frames(8);
+                at_shot("guardian");
+                at_start(s_haunt);
+                adv_cast_spell();
+                at_frames(20);
+                at_shot("haunt");
+                Printf("adv test: mine at (%ld,%ld): owner %ld, guards %ld\n", best % map_w, best / map_w, (LONG)action_owner(&world, (int)best),
+                       (LONG)(advmap_guard(&world, (int)best) ? advmap_guard(&world, (int)best)->count : 0));
+            }
+        }
+        at_start(s_puzzle);
+        adv_options();
+        at_start(s_world);
+        adv_options();
+        dialog_shot = at_label("dig");
+        at_start(s_dig);
+        adv_options();
+        /* the next day: a hole on the first clear tile near the hero, then the Ultimate Artifact */
+        end_turn();
+        at_frames(4);
+        {
+            const AdvState *a = advmap_of(&world);
+            LONG t, best = -1, bd = 0;
+            for (t = 0; t < (LONG)map_w * map_h; t++)
+                if (advmap_tile_diggable(&world, (int)t) && !world.hero_at[t] && t != a->ultimate_tile &&
+                    !(fog.bits && fog_is(&fog, (int)t, world.human))) {
+                    LONG dx = t % map_w - h->x, dy = t / map_w - h->y;
+                    if (best < 0 || dx * dx + dy * dy < bd)
+                        best = t, bd = dx * dx + dy * dy;
+                }
+            if (best >= 0) {
+                advmap_move_hero(&world, sel, (int)best);
+                hero_relocated(sel);
+                h->move_points = world_max_move_points(&world, h);
+                dialog_shot = at_label("dig-nothing");
+                at_start(s_dig);
+                adv_options();
+                advmap_move_hero(&world, sel, (int)best + 1 < (LONG)map_w * map_h && !world.hero_at[best + 1] ? (int)best + 1 : (int)best);
+                hero_relocated(sel);
+                at_frames(8);
+                at_shot("hole");
+            }
+            if (a->ultimate_tile >= 0 && !world.hero_at[a->ultimate_tile]) {
+                end_turn();
+                at_frames(4);
+                advmap_move_hero(&world, sel, a->ultimate_tile);
+                hero_relocated(sel);
+                h->move_points = world_max_move_points(&world, h);
+                while (h->st.artifacts[HERO_ARTIFACTS - 1] != ART_UNKNOWN)
+                    h->st.artifacts[HERO_ARTIFACTS - 1] = ART_UNKNOWN;
+                dialog_shot = at_label("ultimate");
+                at_start(s_dig);
+                adv_options();
+                Printf("adv test: the Ultimate Artifact at (%ld,%ld) found %ld, the hero has it %ld\n", (LONG)(a->ultimate_tile % map_w),
+                       (LONG)(a->ultimate_tile / map_w), (LONG)a->ultimate_found, (LONG)herostats_has_artifact(&h->st, a->ultimate_art));
+            }
+        }
+        at_frames(4);
+        at_shot("map");
+    }
+done:
+    at_steps = NULL;
+    hero_hook = NULL;
+    auto_dialogs = FALSE;
+    adv_auto = FALSE;
+    dialog_shot = NULL;
 }
 
 /* ---------------------------------------------------------------- the computer players' turns */
@@ -2109,8 +3143,9 @@ static void ai_battle_message(const BattleResult *br, const char *name, BOOL her
 static void ai_battle(World *w, int hero, const ActBattle *b, AiBattleOutcome *out, void *user)
 {
     int enemy = b->enemy_hero, i;
-    BOOL vs_hero = enemy >= 0 && w->heroes[enemy].color == w->human;
-    BOOL vs_castle = b->castle >= 0 && w->castles[b->castle].color == w->human;
+    /* any human player's (hot seat: the defender commands its side) */
+    BOOL vs_hero = enemy >= 0 && w->heroes[enemy].color < 6 && w->kingdoms[w->heroes[enemy].color].control == CONTROL_HUMAN;
+    BOOL vs_castle = b->castle >= 0 && w->castles[b->castle].color < 6 && w->kingdoms[w->castles[b->castle].color].control == CONTROL_HUMAN;
     const BattleResult *br;
     const char *name;
     LONG t;
@@ -2131,6 +3166,7 @@ static void ai_battle(World *w, int hero, const ActBattle *b, AiBattleOutcome *o
     ai_bsc.palette = pal;
     ai_bsc.pointer = have_pointer;
     ai_bsc.grid = (UBYTE)settings_get(SET_BATTLE_GRID);
+    ai_bsc.opts = battle_opts_get();
     ai_bsc.restore = battle_restore;
     ai_bsc.castle_race = (BYTE)(b->castle >= 0 ? w->castles[b->castle].race : -1);
     if (auto_dialogs) { /* the test rig: both sides played by the AI, screenshots */
@@ -2142,6 +3178,7 @@ static void ai_battle(World *w, int hero, const ActBattle *b, AiBattleOutcome *o
     if (!battlescreen_chip_ok())
         music_stop(); /* the computer turn's module may be what is in the way */
     br = ai_battle_fight(w, hero, b, out, settings_get(SET_BATTLES) ? NULL : battlescreen_fight, &ai_bsc);
+    battle_opts_put(&ai_bsc);
     Printf("AI battle: %s; screen %s, %ld commands, %ld frames (%ld late); chip free %ld KB before, %ld KB after\n",
            (ULONG)(out->won ? "the attacker won" : "the defender won"), (ULONG)(ai_bsc.shown ? "shown" : "not shown"),
            ai_bsc.commands, ai_bsc.frames, ai_bsc.late, chip / 1024, AvailMem(MEMF_CHIP) / 1024);
@@ -2163,6 +3200,112 @@ static int ai_stop(World *w, void *user)
     return game_over_check();
 }
 
+/* ---------------------------------------------------------------- hot seat */
+
+/* fheroes2 Interface::AdventureMap::StartGame with several human players (Game::TYPE_HOTSEAT):
+ * the humans play in turn by colour, then the computer players. Between two humans the map is
+ * covered by fog (updateFogDirectionsInArea for no colour), the radar and the lists are empty,
+ * NEW_MONTH plays and "%{color} player's turn." waits for the next player; then the map shows
+ * that player's fog, focus (Player::Focus, kept per kingdom) and lists. The computer players'
+ * turns show what any human player sees (hotSeatAIFogColors without alliances). */
+static int go_current = -1; /* game_over_check: the colour whose turn it is, -1 World.human
+                             * (C_NONE between the days) */
+
+/* The selection into the current kingdom's focus. */
+static void focus_save(void)
+{
+    if (world.human < 6)
+        world.kingdoms[world.human].focus = (int16_t)(sel >= 0 ? sel + 1 : sel_castle >= 0 ? -(sel_castle + 1) : 0);
+}
+
+/* The kingdom's focus, if it is still its own, selected and in the middle of the view. */
+static BOOL focus_restore(LONG *vx, LONG *vy, int mode)
+{
+    int f = world.human < 6 ? world.kingdoms[world.human].focus : 0, k;
+    LONG tx, ty;
+    sel = sel_castle = -1;
+    if (f > 0 && (k = f - 1) < world.nheroes && !world.heroes[k].gone && world.heroes[k].color == world.human)
+        sel = k, tx = world.heroes[k].x, ty = world.heroes[k].y;
+    else if (f < 0 && (k = -f - 1) < world.ncastles && world.castles[k].color == world.human)
+        sel_castle = k, tx = world.castles[k].x, ty = world.castles[k].y;
+    else
+        return FALSE;
+    *vx = tx * TILE + TILE / 2 - SCREEN_W / 2;
+    *vy = ty * TILE + TILE / 2 - band_px[mode] / 2;
+    return TRUE;
+}
+
+/* The fog's view changed: every composite again, the ring at (vx, vy), the radar. */
+static void fog_view(uint8_t mask, LONG vx, LONG vy)
+{
+    ULONG t0 = now(), t1, t2;
+    if (!fog.bits)
+        return;
+    fog_set_view_mask(&fog, mask);
+    t1 = us_since(t0);
+    comp_dirty_all();
+    blit_begin(FALSE);
+    fill(vx, vy);
+    blit_end();
+    t2 = us_since(t0);
+    draw_radar(&panel);
+    Printf("hot seat: fog view %lx, the map again in %ld ms (fog %ld ms, composites %ld ms, radar %ld ms)\n", (ULONG)mask,
+           us_since(t0) / 1000, t1 / 1000, (t2 - t1) / 1000, (us_since(t0) - t2) / 1000);
+}
+
+/* The computer players' turns in a hot seat game: what the human players see together. */
+static void hot_seat_ai_view(void)
+{
+    uint8_t m = world_human_colors(&world), v = 0;
+    int c;
+    for (c = 0; c < 6; c++)
+        if (m & (1u << c))
+            v |= FOG_BIT(c);
+    sel = sel_castle = -1;
+    set_marks(-1);
+    fog_view(v, view_x, view_y);
+    update_lists(TRUE);
+    update_panel();
+}
+
+static void turn_start_warnings(void);
+
+/* The turn of human player colour in a hot seat game (see above). */
+static void hot_seat_turn(int colour)
+{
+    LONG vx = view_x, vy = view_y;
+    if (colour < 0 || colour >= 6)
+        return;
+    Printf("hot seat: %ld player's turn, day %ld\n", (LONG)colour, (LONG)world.day);
+    hide_map = TRUE;
+    sel = sel_castle = -1;
+    set_marks(-1);
+    world.human = (uint8_t)colour;
+    fog_view(0, vx, vy); /* everything fogged */
+    update_lists(TRUE);
+    update_panel();
+    frame(view_x, view_y, view_mode);
+    music_stop();
+    music_play_once(MUS_NEW_MONTH);
+    player_message(colour, NULL, "%s player's turn.");
+    music_stop();
+    hide_map = FALSE;
+    if (!focus_restore(&vx, &vy, view_mode))
+        game_focus(&vx, &vy, view_mode);
+    clamp(&vx, &vy, view_mode);
+    view_x = vx, view_y = vy;
+    want_vx = vx, want_vy = vy;
+    fog_view(FOG_BIT(colour), vx, vy);
+    path_reset(&pf);
+    if (sel >= 0)
+        set_marks(sel);
+    panelinfo_invalidate();
+    update_lists(TRUE);
+    update_panel();
+    focus_music();
+    fps_reset();
+}
+
 static void ai_turns(void)
 {
     static AiHooks hk;
@@ -2178,12 +3321,14 @@ static void ai_turns(void)
     hk.progress = ai_progress;
     hk.map_changed = ai_map_changed;
     hk.stop = ai_stop;
+    if (world_hot_seat(&world))
+        hot_seat_ai_view();
     in_ai_turn = TRUE;
     ai_moved_view = FALSE;
     for (i = 0; i < world.nheroes && i < MAX_HEROES; i++)
         ai_dir[i] = world.heroes[i].dir;
     for (c = 0; c < 6 && !game_over_done; c++)
-        if (c != world.human && world.kingdoms[c].playing && !go_test_no_ai) {
+        if (world.kingdoms[c].control == CONTROL_AI && world.kingdoms[c].playing && !go_test_no_ai) {
             static AiTurnStats st;
             ULONG t0 = now();
             memset(&st, 0, sizeof st);
@@ -2222,10 +3367,30 @@ static void ai_turns(void)
     update_panel();
 }
 
-/* End of the turn: the computer players move, then the next day, the heroes rested
- * (fheroes2 Heroes::ActionNewDay). */
+/* Interface::AdventureMap::HumanTurn at the start of a human player's turn:
+ * ShowWarningLostTownsDialog. */
+static void turn_start_warnings(void)
+{
+    static char body[128];
+    unsigned days;
+    int nc, nt;
+    if (world.human >= 6)
+        return;
+    days = world.kingdoms[world.human].lost_town_days;
+    world_count_castles(&world, world.human, &nc, &nt);
+    if (nc + nt == 0 && days == 1)
+        player_message(world.human, "Beware!", "%s player, this is your last day to capture a town, or you will be banished from this land.");
+    else if (nc + nt == 0 && days > 0 && days <= KINGDOM_LOST_TOWN_DAYS) {
+        snprintf(body, sizeof body, "%%s player, you only have %u days left to capture a town, or you will be banished from this land.", days);
+        player_message(world.human, "Beware!", body);
+    }
+}
+
+/* End of the turn: the next human player in a hot seat game, else the computer players move,
+ * then the next day, the heroes rested (fheroes2 Heroes::ActionNewDay). */
 static void end_turn(void)
 {
+    BOOL hot = world_hot_seat(&world);
     if (game_over_done)
         return;
     if (world.human < 6 && gameover_in_game(&world, world.human)) {
@@ -2239,34 +3404,44 @@ static void end_turn(void)
         else if (nc + nt == 0 && days == 1)
             player_message(world.human, "Defeat!", "%s player, your heroes abandon you, and you are banished from this land.");
     }
+    focus_save();
+    if (hot) {
+        int next;
+        if (game_over_check()) /* after each player's turn */
+            return;
+        if ((next = world_next_human(&world, world.human)) != C_NONE) {
+            hot_seat_turn(next);
+            if (!game_over_check()) /* the beginning of a human player's turn */
+                turn_start_warnings();
+            return;
+        }
+    }
     ai_turns();
     if (game_over_done)
         return;
     gameover_set_hooks(&go_hooks); /* a kingdom banished at the start of the day */
     world_new_day(&world);
     gameover_set_hooks(NULL);
-    if (game_over_check()) /* at the beginning of the new day */
+    go_current = C_NONE;
+    if (game_over_check()) { /* at the beginning of the new day */
+        go_current = -1;
         return;
+    }
+    go_current = -1;
     path_reset(&pf);
-    music_stop(); /* Game::StartGame: the human's turn starts with the focus's theme */
-    focus_music();
+    if (hot) {
+        hot_seat_turn(world_next_human(&world, C_NONE));
+        if (game_over_check())
+            return;
+    } else {
+        music_stop(); /* Game::StartGame: the human's turn starts with the focus's theme */
+        focus_music();
+    }
     if (date_begin_week(world.day) && date_week_count(world.day) > 1)
         music_play_event(date_begin_month(world.day) ? MUS_NEW_MONTH : MUS_NEW_WEEK);
     if (sel >= 0)
         set_marks(sel);
-    if (world.human < 6) {
-        /* Interface::AdventureMap::HumanTurn: ShowWarningLostTownsDialog */
-        static char body[128];
-        unsigned days = world.kingdoms[world.human].lost_town_days;
-        int nc, nt;
-        world_count_castles(&world, world.human, &nc, &nt);
-        if (nc + nt == 0 && days == 1)
-            player_message(world.human, "Beware!", "%s player, this is your last day to capture a town, or you will be banished from this land.");
-        else if (nc + nt == 0 && days > 0 && days <= KINGDOM_LOST_TOWN_DAYS) {
-            snprintf(body, sizeof body, "%%s player, you only have %u days left to capture a town, or you will be banished from this land.", days);
-            player_message(world.human, "Beware!", body);
-        }
-    }
+    turn_start_warnings();
 }
 
 /* Keep the view on the walking hero. */
@@ -2292,7 +3467,7 @@ static BOOL heroes_init(BOOL fresh)
         if (world.types[t] == OBJ_MONSTER)
             nmon++;
     nmovers = (UWORD)(HERO_MOVERS + nmon);
-    movers = AllocVec((nmovers + 1) * sizeof(Mover), MEMF_ANY | MEMF_CLEAR);
+    movers = AllocVec((nmovers + EXTRA_MOVERS + 1) * sizeof(Mover), MEMF_ANY | MEMF_CLEAR);
     mon_tile = AllocVec((nmon + 1) * sizeof(ULONG), MEMF_ANY);
     mon_id = AllocVec(nmon + 1, MEMF_ANY);
     if (!movers || !mon_tile || !mon_id)
@@ -2316,6 +3491,9 @@ static BOOL heroes_init(BOOL fresh)
         put_hero_mover(i, 0);
     for (i = 0; i < nmon; i++)
         monster_mover(i, 0, &movers[HERO_MOVERS + i]);
+    extra_base = nmovers; /* the boats and the guardians after the monsters */
+    nmovers = (UWORD)(nmovers + EXTRA_MOVERS);
+    extras_init();
     Printf("%ld monsters on the map\n", (LONG)nmon);
     if (world.human < 6 && fresh) {
         if (fog_init(&fog, map_w, map_h, world.human) != 0)
@@ -3415,6 +4593,7 @@ static void frame(LONG vx, LONG vy, int mode)
     show(vx, vy, mode);
     if (display_frames() != before)
         stats.late++; /* the work did not fit in the frame it started in */
+    fps_tick(display_frames() != before);
     stats.frames++;
     display_wait_frame();
 }
@@ -3426,6 +4605,8 @@ static char map_path[256];   /* the map file of the game being played */
 static int map_expansion;
 static BOOL have_pol;        /* the Price of Loyalty's data are installed (menu.bin) */
 static BOOL menu_test;
+static BOOL hs_test;         /* HOTSEATTEST */
+static void apply_settings(void);
 static BOOL fixed_seed;      /* the test rig: the same game every run */
 static BOOL game_is_open;
 static const char *front_msg; /* a message for the front end to show first */
@@ -3815,6 +4996,8 @@ static int front_end(WorldSetup *setup, char *path, ULONG size)
     MapListEntry *maps;
     SaveListEntry *saves;
     int result = -1, n, k;
+    if (hs_test && !last_map[0])
+        strcpy(last_map, "BROKENA.MP2"); /* HOTSEATTEST's map */
     if (!fs_open(data_dir, pal, have_pointer)) {
         PutStr("scroll: not enough memory for the menus\n");
         return F_QUIT;
@@ -3845,20 +5028,32 @@ static int front_end(WorldSetup *setup, char *path, ULONG size)
         front_msg = NULL;
     }
     while (result < 0) {
-        int r = menu_main();
+        int r = menu_main(), players;
         if (r == MM_QUIT)
             result = F_QUIT;
-        else if (r == MM_NEW_GAME) {
-            if (!menu_game_type(FALSE))
+        else if (r == MM_SETTINGS) { /* fheroes2::openGameSettings: the Amiga settings */
+            if (options_amiga(apply_settings))
+                Printf("settings written: %s\n", (ULONG)(settings_save() ? "ok" : "FAILED"));
+        } else if (r == MM_NEW_GAME) {
+            if (!(players = menu_game_type(FALSE)))
                 continue;
-            if (!(n = gf_scan_maps(maps_dir, have_pol, &maps))) {
+            n = gf_scan_maps(maps_dir, have_pol, &maps);
+            if (n && players >= 2) { /* Maps::getAllMapFileInfos(humanPlayerCount) */
+                int m = 0;
+                for (k = 0; k < n; k++)
+                    if (mapinfo_hot_seat_ok(&maps[k].mi, players))
+                        maps[m++] = maps[k];
+                if (!(n = m))
+                    gf_free(maps);
+            }
+            if (!n) {
                 menu_message("Warning", "No maps available!", DLG_OK);
                 continue;
             }
             for (k = 0; k < n && gf_stricmp(maps[k].file, last_map); k++)
                 ;
             mt_maps = maps, mt_nmaps = n;
-            if (menu_setup(maps, n, &k, setup)) {
+            if (menu_setup(maps, n, &k, players, setup)) {
                 strcpy(last_map, maps[k].file);
                 gf_join(path, size, maps_dir, maps[k].file);
                 result = F_START;
@@ -3866,9 +5061,18 @@ static int front_end(WorldSetup *setup, char *path, ULONG size)
             mt_maps = NULL;
             gf_free(maps);
         } else {
-            if (!menu_game_type(TRUE))
+            if (!(players = menu_game_type(TRUE)))
                 continue;
-            if (!(n = gf_scan_saves(saves_dir, maps_dir, &saves))) {
+            n = gf_scan_saves(saves_dir, maps_dir, &saves);
+            if (n) { /* the standard or the hot seat saves (fheroes2's extensions per game type) */
+                int m = 0;
+                for (k = 0; k < n; k++)
+                    if (saves[k].hot_seat == (players >= 2))
+                        saves[m++] = saves[k];
+                if (!(n = m))
+                    gf_free(saves);
+            }
+            if (!n) {
                 menu_message("Load Game", "No save files to load.", DLG_OK);
                 continue;
             }
@@ -3926,6 +5130,7 @@ static BOOL save_game(void)
             mf.mp2 = mp2;
             mf.len = mlen;
             mf.expansion = map_expansion;
+            focus_save(); /* Player::Focus is saved */
             e = gf_write_save(path, &world, fog.bits ? &fog : NULL, &mf);
             FreeVec(mp2);
         }
@@ -4018,6 +5223,7 @@ static void file_menu(void)
 
 static int ut_castle_hook(void *u, int phase, CsInput *in);
 static BOOL (*ut_pos)(int what, WORD *x, WORD *y);
+static BOOL opt_any_pos(int what, WORD *x, WORD *y);
 
 /* fs_open over the adventure map (as file_menu does it): the module that may block its chip
  * RAM is stopped first. FALSE (with a message) if the memory is not there. */
@@ -4046,6 +5252,7 @@ static BOOL fs_over_map(const char *what, BOOL *stopped)
 static void fs_back_to_map(BOOL stopped)
 {
     fs_close(battle_restore, NULL);
+    fps_reset();
     if (stopped == TRUE)
         focus_music();
     panelinfo_invalidate();
@@ -4076,7 +5283,7 @@ static void kingdom_menu(void)
     }
 }
 
-/* The settings into the game (settings.h): the volumes, the speeds. */
+/* The settings into the game (settings.h): the volumes, the speeds, the FPS counter. */
 static void apply_settings(void)
 {
     music_volume(settings_get(SET_MUSIC) * 64 / 10);
@@ -4084,6 +5291,33 @@ static void apply_settings(void)
     hero_speed = settings_get(SET_HERO_SPEED);
     ai_move_speed = settings_get(SET_ENEMY_SPEED);
     scroll_step = scroll_px[settings_get(SET_SCROLL_SPEED)];
+    fps_enable(settings_get(SET_FPS));
+}
+
+/* The battle options (battlescreen.h) of the settings, for a battle; after it, the changes the
+ * options dialog made go back and into the file. */
+static BattleOpts battle_opts;
+
+static BattleOpts *battle_opts_get(void)
+{
+    battle_opts.speed = (UBYTE)settings_get(SET_BATTLE_SPEED);
+    battle_opts.auto_spells = (UBYTE)settings_get(SET_BATTLE_AUTO_SPELLS);
+    battle_opts.grid = (UBYTE)settings_get(SET_BATTLE_GRID);
+    battle_opts.shadow_move = (UBYTE)settings_get(SET_BATTLE_SHADOW_MOVE);
+    battle_opts.shadow_cursor = (UBYTE)settings_get(SET_BATTLE_SHADOW_CURSOR);
+    return &battle_opts;
+}
+
+static void battle_opts_put(const BattleScreenCtx *c)
+{
+    if (!c->opts_changed)
+        return;
+    settings_set(SET_BATTLE_SPEED, battle_opts.speed);
+    settings_set(SET_BATTLE_AUTO_SPELLS, battle_opts.auto_spells);
+    settings_set(SET_BATTLE_GRID, battle_opts.grid);
+    settings_set(SET_BATTLE_SHADOW_MOVE, battle_opts.shadow_move);
+    settings_set(SET_BATTLE_SHADOW_CURSOR, battle_opts.shadow_cursor);
+    Printf("battle options written: %s\n", (ULONG)(settings_save() ? "ok" : "FAILED"));
 }
 
 /* fheroes2::showSystemOptionsDialog over the adventure map; written when changed. */
@@ -4093,7 +5327,8 @@ static void system_menu(void)
     if (!fs_over_map("system options", &stopped))
         return;
     map_snapshot();
-    ut_pos = options_pos;
+    if (ut_pos != opt_any_pos)
+        ut_pos = options_pos;
     if (options_system(apply_settings)) {
         BOOL ok = settings_save();
         Printf("settings written: %s\n", (ULONG)(ok ? "ok" : "FAILED"));
@@ -4104,8 +5339,8 @@ static void system_menu(void)
 /* ---------------------------------------------------------------- the end of the game */
 
 /* GameOver::Result::checkGameOver: DialogLoss / DialogWins with their music, the WIN.SMK
- * results (as a message: no videos here), then the game ends. */
-static void game_end(uint32_t res)
+ * results (as a message: no videos here), then the game ends. loss_dialog: show DialogLoss. */
+static void game_end(uint32_t res, BOOL loss_dialog)
 {
     static char body[300];
     MapInfo mi;
@@ -4114,7 +5349,7 @@ static void game_end(uint32_t res)
     pending = G_GAME_OVER;
     memset(&game_result, 0, sizeof game_result);
     if (res & GO_LOSS) {
-        if (gameover_show_loss_dialog(&world, res)) {
+        if (loss_dialog) {
             gameover_loss_message(&world, res, body, sizeof body);
             music_play_once(MUS_LOSTGAME);
             frame(view_x, view_y, view_mode);
@@ -4151,6 +5386,38 @@ static BOOL game_over_check(void)
         return TRUE;
     if (!game_is_open || world.human >= 6)
         return FALSE;
+    if (world_hot_seat(&world)) {
+        /* the multiplayer half of checkGameOver: who loses is out, the others play on */
+        GoCheck g;
+        int cur = in_ai_turn ? ai_colour : go_current >= 0 ? go_current : world.human;
+        gameover_check_hot_seat(&world, cur, &g, &go_hooks);
+        for (c = 0; c < 6; c++)
+            if (g.vanquished & (1u << c)) {
+                Printf("game over check: colour %ld vanquished on day %ld\n", (LONG)c, (LONG)world.day);
+                player_message(c, "Major Event!", "%s player has been vanquished!");
+            }
+        if (g.vanquished || g.cond != GO_NONE) {
+            update_lists(TRUE);
+            update_panel();
+        }
+        if (g.cond == GO_NONE)
+            return FALSE;
+        Printf("game over check (hot seat): colour %ld, condition %lx, %s\n", (LONG)cur, (ULONG)g.cond,
+               (ULONG)(g.end ? "the game is over" : "the others play on"));
+        if ((g.cond & GO_LOSS) && !g.end) {
+            if (g.dialog) { /* DialogLoss for that player alone */
+                static char body[300];
+                gameover_loss_message(&world, g.cond, body, sizeof body);
+                music_play_once(MUS_LOSTGAME);
+                frame(view_x, view_y, view_mode);
+                message("Defeat!", body);
+                focus_music();
+            }
+            return FALSE; /* its turn ends (the adventure loop) */
+        }
+        game_end(g.cond, g.dialog);
+        return TRUE;
+    }
     res = gameover_check(&world, &van, &go_hooks);
     for (c = 0; c < 6; c++)
         if (van & (1u << c)) {
@@ -4163,13 +5430,15 @@ static BOOL game_over_check(void)
     }
     if (res == GO_NONE)
         return FALSE;
-    game_end(res);
+    game_end(res, gameover_show_loss_dialog(&world, res));
     return TRUE;
 }
 
 /* ---------------------------------------------------------------- the adventure screen */
 
 static void mt_adventure(LONG *vx, LONG *vy, int mode);
+static void hs_adventure(LONG *vx, LONG *vy, int mode);
+static void ut_shot(const char *label);
 
 /* The adventure map, played until File Options (or Esc) ends it: G_QUIT, G_NEW_GAME, G_LOAD. */
 static int adventure(LONG *pvx, LONG *pvy, int *pmode)
@@ -4220,6 +5489,15 @@ static int adventure(LONG *pvx, LONG *pvy, int *pmode)
                     if (!up)
                         end_turn();
                     break;
+                case 0x33: /* C, A, P, D, V: fheroes2's hotkeys for the spell book, the adventure
+                            * options, the puzzle, digging and the view world */
+                case 0x20:
+                case 0x19:
+                case 0x22:
+                case 0x34:
+                    if (!up)
+                        adv_hotkey(code & 0x7F);
+                    break;
                 case 0x4C: ky = up ? 0 : -1; break;
                 case 0x4D: ky = up ? 0 : 1; break;
                 case 0x4F: kx = up ? 0 : -1; break;
@@ -4246,11 +5524,108 @@ static int adventure(LONG *pvx, LONG *pvy, int *pmode)
         }
         clamp(&vx, &vy, mode);
         frame(vx, vy, mode);
+        if (pending == G_PLAY && !game_over_done && world_hot_seat(&world) && !gameover_in_game(&world, world.human))
+            end_turn(); /* HumanTurn: the kingdom is vanquished, the turn is over */
         if (menu_test && pending == G_PLAY)
             mt_adventure(&vx, &vy, mode);
+        if (hs_test && pending == G_PLAY)
+            hs_adventure(&vx, &vy, mode);
     }
     *pvx = vx, *pvy = vy, *pmode = mode;
     return pending;
+}
+
+/* ---------------------------------------------------------------- HOTSEATTEST */
+
+/* The front end's steps: New Game, Multi-Player, Hot Seat, 2 Players, the setup on BROKENA
+ * (Green clicked, then Orange: swapped, Blue and Orange play), Okay. Arguments of 'C': what *
+ * 8 + arg of menu_pos. */
+#define HS_POS(what, arg) ((BYTE)((what) * 8 + (arg)))
+static const UtStep hs_steps[] = {
+    { 'S', 0, "menu" }, { 'C', HS_POS(MP_MAIN_BUTTON, MM_NEW_GAME), NULL }, { 'S', 0, "type" },
+    { 'C', HS_POS(MP_TYPE_BUTTON, 2), NULL }, { 'S', 0, "multi" }, { 'C', HS_POS(MP_TYPE_BUTTON, 0), NULL },
+    { 'S', 0, "players" }, { 'C', HS_POS(MP_TYPE_BUTTON, 0), NULL }, { 'S', 0, "setup" },
+    { 'C', HS_POS(MP_SETUP_OPPONENT, C_GREEN), NULL }, { 'S', 0, "setup-selected" },
+    { 'C', HS_POS(MP_SETUP_OPPONENT, C_ORANGE), NULL }, { 'S', 0, "setup-swapped" },
+    { 'C', HS_POS(MP_SETUP_OK, 0), NULL }, { 0, 0, NULL }
+};
+
+static BOOL hs_pos(int a, WORD *x, WORD *y)
+{
+    return menu_pos(a >> 3, a & 7, x, y);
+}
+
+static struct {
+    int step, frames;
+    char save[64];
+} hs;
+
+/* The state a check needs: who plays, the humans, the day. */
+static void hs_report(const char *what)
+{
+    int c;
+    Printf("hot seat test %s: day %ld, World.human %ld, humans %lx, hot seat %ld, sel %ld, castle %ld; focus", (ULONG)what,
+           (LONG)world.day, (LONG)world.human, (ULONG)world_human_colors(&world), (LONG)world_hot_seat(&world), (LONG)sel,
+           (LONG)sel_castle);
+    for (c = 0; c < 6; c++)
+        Printf(" %ld", (LONG)world.kingdoms[c].focus);
+    Printf("; gold %ld; chip %ld KB fast %ld KB free\n", world.human < 6 ? world.kingdoms[world.human].res[RS_GOLD] : 0L,
+           AvailMem(MEMF_CHIP) / 1024, AvailMem(MEMF_FAST) / 1024);
+}
+
+/* A save of the game as it is, without the file dialogs. */
+static BOOL hs_save(void)
+{
+    ULONG mlen;
+    UBYTE *mp2 = gf_read(map_path, &mlen);
+    SaveMapFile mf;
+    int e = SAVE_ERR_MAP;
+    gf_make_dir(saves_dir);
+    gf_join(hs.save, sizeof hs.save, saves_dir, "HotSeat_Test.sav");
+    if (mp2) {
+        mf.name = FilePart(map_path), mf.mp2 = mp2, mf.len = mlen, mf.expansion = map_expansion;
+        focus_save();
+        e = gf_write_save(hs.save, &world, fog.bits ? &fog : NULL, &mf);
+        FreeVec(mp2);
+    }
+    Printf("hot seat test: save %s: %ld\n", (ULONG)hs.save, (LONG)e);
+    return e == SAVE_OK;
+}
+
+/* The adventure part, once per frame: the first player's map, its turn ended (the hidden map
+ * and the next player's dialog are screenshots of run_dialog), the second player's map, a
+ * save, the second turn ended (the computer players, the next day: the first player again),
+ * the save loaded (that player's dialog again), quit. */
+static void hs_adventure(LONG *vx, LONG *vy, int mode)
+{
+    (void)vx, (void)vy, (void)mode;
+    if (++hs.frames < 40)
+        return;
+    hs.frames = 0;
+    switch (hs.step++) {
+    case 0:
+        hs_report("first player");
+        ut_shot("first");
+        end_turn();
+        break;
+    case 1:
+        hs_report("second player");
+        ut_shot("second");
+        hs_save();
+        end_turn(); /* the computer players, the next day, the first player */
+        break;
+    case 2:
+        hs_report("next day");
+        ut_shot("nextday");
+        strcpy(pending_save, hs.save);
+        pending = G_LOAD; /* the second player's turn of day 1 again */
+        break;
+    case 3:
+        hs_report("loaded");
+        ut_shot("loaded");
+        pending = G_QUIT;
+        break;
+    }
 }
 
 /* ---------------------------------------------------------------- the menu test's script */
@@ -4913,23 +6288,39 @@ static void kingdom_test(void)
     ut_shot("map");
 }
 
-/* OPTIONSTEST: every option clicked once, a right-click, Okay; the file is printed by the
- * autorun script. */
+/* OPTIONSTEST positions: System Options' slots, or the Amiga settings' rows when they are open. */
+static BOOL opt_any_pos(int what, WORD *x, WORD *y)
+{
+    return fs_phase() == OPT_AMIGA_PHASE ? options_amiga_pos(what, x, y) : options_pos(what, x, y);
+}
+
+/* OPTIONSTEST: every option clicked once, a right-click, then the Amiga settings (every entry
+ * clicked: the FPS counter on, the mini panel, the music source's message, the effects' memory;
+ * a right-click; Okay), Okay; the file is printed by the autorun script; the map with the FPS
+ * counter after two seconds. */
 static void options_test(void)
 {
     static const UtStep steps[] = { { 'S', 0, "options" }, { 'C', 0, NULL }, { 'C', 1, NULL }, { 'C', 2, NULL }, { 'C', 3, NULL },
-                                    { 'C', 4, NULL }, { 'C', 5, NULL }, { 'C', 6, NULL }, { 'C', 7, NULL }, { 'C', 8, NULL },
-                                    { 'S', 0, "changed" }, { 'R', 4, NULL }, { 'S', 0, "tip" }, { 'U', 0, NULL }, { 'C', 9, NULL },
-                                    { 0, 0, NULL } };
+                                    { 'C', 4, NULL }, { 'C', 5, NULL }, { 'C', 7, NULL }, { 'C', 8, NULL },
+                                    { 'S', 0, "changed" }, { 'R', 4, NULL }, { 'S', 0, "tip" }, { 'U', 0, NULL },
+                                    { 'C', 6, NULL }, { 'S', 0, "amiga" }, { 'C', 0, NULL }, { 'C', 1, NULL }, { 'C', 2, NULL },
+                                    { 'S', 0, "amiga-only" }, { 'Y', 0, NULL }, { 'C', 3, NULL }, { 'Y', 0, NULL },
+                                    { 'C', 4, NULL }, { 'C', 4, NULL }, { 'S', 0, "amiga-changed" }, { 'R', 0, NULL },
+                                    { 'S', 0, "amiga-tip" }, { 'U', 0, NULL }, { 'C', OPT_AMIGA_OK, NULL },
+                                    { 'S', 0, "options-back" }, { 'C', 9, NULL }, { 0, 0, NULL } };
     int k;
     test_view();
     ut_start(steps);
+    ut_pos = opt_any_pos;
     system_menu();
     Printf("options test: settings now");
     for (k = 0; k < SET_COUNT; k++)
         Printf(" %s=%ld", (ULONG)settings_key(k), (LONG)settings_get(k));
     PutStr("\n");
-    frame(view_x, view_y, view_mode);
+    for (k = 0; k < 130; k++) /* two seconds: the counter has figures */
+        frame(view_x, view_y, view_mode);
+    Printf("options test: fps counter %s: %ld fps, %ld late, drawn in %ld us\n", (ULONG)(fps_enabled() ? "on" : "off"),
+           (LONG)fps_value(), (LONG)fps_late(), fps_render_us());
     ut_shot("map");
 }
 
@@ -4937,8 +6328,9 @@ int main(void)
 {
     static const char tmpl[] = "DIR,X/N,Y/N,MODE/K,BENCH/S,WAIT/N,TRACE/K,BLITSTRIPS/S,SPRITES/S,STILL/S,ANIMTEST/S,MAP/K,LABEL/K,"
                                "HEROTEST/S,FIGHTTEST/S,CASTLETEST/S,MENUTEST/S,MAPS/K,SAVES/K,STARTTEST/S,LOADINGPIC/S,AITEST/K,AISPEED/N,"
-                               "SETTINGS/K,GAMEOVERTEST/K,KINGDOMTEST/S,OPTIONSTEST/S,HISCORES/K,HEROSCREENTEST/S";
-    LONG args[29] = { 0 };
+                               "SETTINGS/K,GAMEOVERTEST/K,KINGDOMTEST/S,OPTIONSTEST/S,HISCORES/K,HEROSCREENTEST/S,HOTSEAT/N,HOTSEATTEST/S,"
+                               "ADVTEST/K";
+    LONG args[32] = { 0 };
     struct RDArgs *rda = ReadArgs(tmpl, args, NULL);
     LONG vx = 0, vy = 0;
     ULONG chip0 = AvailMem(MEMF_CHIP), fast0 = AvailMem(MEMF_FAST);
@@ -4971,9 +6363,18 @@ int main(void)
         PutStr("\n");
     }
     hiscore_set_file((const char *)args[27]);
-    fixed_seed = fixed_seed || args[24] || args[25] || args[26];
-    if (args[24] || args[25] || args[26])
+    hs_test = args[30] != 0;
+    fixed_seed = fixed_seed || args[24] || args[25] || args[26] || hs_test || args[31];
+    if (args[24] || args[25] || args[26] || hs_test)
         ut_prefix = args[12] ? (const char *)args[12] : "";
+    if (hs_test) {
+        static char prefix[24];
+        snprintf(prefix, sizeof prefix, "%sdlg", ut_prefix);
+        dialog_shot_prefix = prefix; /* every dialog a screenshot (and answered) */
+        ai_move_speed = 0;           /* the computer players' turns at once */
+        ut_pos = hs_pos;
+        ut_start(hs_steps);
+    }
     if (args[22])
         ai_move_speed = (int)*(LONG *)args[22];
     if (args[1])
@@ -5037,7 +6438,10 @@ int main(void)
         loading_show(); /* no loading.bin: the message box itself */
     if (!load_install(data_dir))
         goto out;
+    audio_set_sfx_budget((ULONG)settings_get(SET_SFX_CACHE) * SFX_CACHE_STEP); /* the Amiga settings' effects memory */
     audio_open(data_dir); /* no sound if it fails */
+    if (fps_init(pal))
+        fps_enable(settings_get(SET_FPS));
     {
         ULONG len;
         UBYTE *mb = load_data(data_dir, "menu.bin", &len, MEMF_ANY);
@@ -5104,7 +6508,19 @@ int main(void)
                 front_msg = "The saved game could not be loaded.";
         }
         if (from_args) {
-            if (!(ok = start_world((const char *)args[11], NULL)))
+            /* HOTSEAT n: the map's first n human colours play (a hot seat game) */
+            static WorldSetup hs_setup;
+            ULONG len;
+            UBYTE *hdr = args[29] ? gf_read((const char *)args[11], &len) : NULL;
+            MapInfo mi;
+            const WorldSetup *su = NULL;
+            if (hdr && mapinfo_read(hdr, len, &mi) == 0 && mapinfo_hot_seat_ok(&mi, (int)*(LONG *)args[29])) {
+                menu_setup_default(&mi, &hs_setup);
+                hs_setup.humans = mapinfo_hot_seat_humans(&mi, (int)*(LONG *)args[29]);
+                su = &hs_setup;
+            }
+            FreeVec(hdr);
+            if (!(ok = start_world((const char *)args[11], su)))
                 goto out;
         }
         if (!ok) {
@@ -5113,7 +6529,8 @@ int main(void)
         }
         if (!from_args) {
             vx = vy = 0;
-            game_focus(&vx, &vy, mode);
+            if (!focus_restore(&vx, &vy, mode)) /* a saved game: the player's focus */
+                game_focus(&vx, &vy, mode);
         }
         if (!game_open(fresh, &vx, &vy, mode))
             goto out;
@@ -5131,9 +6548,21 @@ int main(void)
             focus_music();
             update_panel();
         }
+        if (world_hot_seat(&world) && !args[21] && !args[24] && !args[25] && !args[26]) {
+            view_x = vx, view_y = vy, view_mode = mode;
+            hot_seat_turn(world.human); /* a new or loaded game: that player's dialog first */
+            vx = view_x, vy = view_y;
+            want_vx = -1;
+            turn_start_warnings();
+        }
 
         if (from_args && args[21]) {
             ai_test((const char *)args[21], vx, vy, mode);
+            next = G_QUIT;
+        } else if (from_args && args[31]) { /* ADVTEST */
+            view_x = vx, view_y = vy, view_mode = mode;
+            at_label_arg = args[12] ? (const char *)args[12] : "";
+            adv_test((const char *)args[31]);
             next = G_QUIT;
         } else if (from_args && args[28]) {
             hero_screen_test(vx, vy, mode);
@@ -5195,6 +6624,8 @@ int main(void)
                    stats.ticks ? (stats.anim_us / stats.ticks / 100) % 10 : 0, stats.anim_worst_us / 1000,
                    (stats.anim_worst_us / 100) % 10);
             Printf("  frames %ld, of which arrived long %ld\n", display_frames(), display_long_frames_seen());
+            Printf("  fps counter %s: %ld fps, %ld late in the last second, drawn in %ld us\n",
+                   (ULONG)(fps_enabled() ? "on" : "off"), (LONG)fps_value(), (LONG)fps_late(), fps_render_us());
             for (f = 0; f < (args[5] ? *(LONG *)args[5] : 0) * 50; f++)
                 display_wait_frame();
             next = G_QUIT;
@@ -5254,6 +6685,7 @@ out:
     world_free(&world);
     sprpanel_free();
     pointer_free();
+    fps_free();
     assets_free();
     FreeVec(mt.saved);
     {

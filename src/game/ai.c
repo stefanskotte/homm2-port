@@ -40,6 +40,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "advmap.h"
 #include "aipath.h"
 #include "castle.h"
 #include "ground.h"
@@ -2646,6 +2647,17 @@ static void apply_result(AiCtx *c, int hero, ActionResult *r)
     r->nchanged = 0;
     if (r->event == AE_CLEAR_FOG)
         reveal(c, -1, r->event_arg, FOG_DIST_OBS_TOWER);
+    if (r->event == AE_MAGI_EYES) { /* ActionToHutMagi */
+        int32_t eyes[64];
+        int n = advmap_eyes_of_magi(c->w, eyes, 64);
+        for (i = 0; i < n; i++)
+            reveal(c, -1, eyes[i], FOG_DIST_MAGI_EYES);
+    }
+    if (r->event == AE_MAGELLAN && c->hk->fog && fog_clear_water(c->hk->fog, &c->w->map, c->color) > 0) {
+        /* SIMPLIFIED: revealFog's new objects join the lists on the next scan */
+        aipath_fog_changed(c->pf, 0, 0, c->w->map.w - 1, c->w->map.h - 1);
+        c->version++;
+    }
 }
 
 /* AISelectSkillFromArena */

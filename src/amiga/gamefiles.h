@@ -22,6 +22,7 @@ typedef struct {
     char map[17];      /* the map's name (from its header, when the map is there) */
     unsigned day;      /* the game's day */
     UWORD year, month, mday, hour, minute; /* the file's date */
+    UBYTE hot_seat;    /* several human players (fheroes2 lists those under Multi-Player) */
 } SaveListEntry;
 
 /* The playable maps in dir (.MP2, and .MX2 with expansion), sorted by name (mapinfo_compare).

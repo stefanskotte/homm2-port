@@ -19,6 +19,7 @@ static const char *const battles[2] = { "manual", "auto" };
 static const char *const music_src[1] = { "mod" };
 static const char *const panel[2] = { "full", "mini" };
 static const char *const screen[1] = { "aga" };
+static const char *const cache[5] = { "off", "100k", "200k", "300k", "400k" };
 
 static const Entry table[SET_COUNT] = {
     { "game", "music", "music volume, 0 (off) .. 10", 0, 10, 10, NULL },
@@ -28,9 +29,15 @@ static const Entry table[SET_COUNT] = {
     { "game", "scroll_speed", "1 (slow) .. 4 (very fast)", 1, 4, 2, NULL },
     { "game", "battles", "manual | auto (the computer fights your battles)", 0, 1, 0, battles },
     { "game", "battle_grid", "on | off", 0, 1, 1, on_off },
+    { "game", "battle_speed", "1 (slow) .. 10 (fast)", 1, 10, 4, NULL },
+    { "game", "battle_auto_spells", "auto combat casts your heroes' spells: on | off", 0, 1, 1, on_off },
+    { "game", "battle_shadow_move", "the cells the unit can reach shaded: on | off", 0, 1, 1, on_off },
+    { "game", "battle_shadow_cursor", "the cell under the pointer shaded: on | off", 0, 1, 1, on_off },
     { "amiga", "music_source", "mod (Protracker modules; CD and MIDI to come)", 0, 0, 0, music_src },
     { "amiga", "panel", "the adventure screen at the start: full | mini", 0, 1, 0, panel },
     { "amiga", "screen", "aga (OCS and RTG to come)", 0, 0, 0, screen },
+    { "amiga", "fps", "frames per second over the adventure map: off | on", 0, 1, 0, on_off },
+    { "amiga", "sfx_cache", "chip RAM for the sound effects: off | 100k .. 400k (at the next start)", 0, 4, 2, cache },
 };
 
 static BYTE value[SET_COUNT];
@@ -152,8 +159,9 @@ BOOL settings_save(void)
         else
             snprintf(v, sizeof v, "%d", value[i]);
         n = snprintf(line, sizeof line, "%s = %s", e->key, v);
-        while (n < 20 && n < (int)sizeof line - 1)
+        do /* the comments in a column, at least a blank before them */
             line[n++] = ' ';
+        while (n < 20 && n < (int)sizeof line - 1);
         snprintf(line + n, sizeof line - (size_t)n, "# %s\n", e->comment);
         ok = ok && FPuts(f, (STRPTR)line) == 0;
     }

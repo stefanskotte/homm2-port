@@ -4,7 +4,7 @@
  *   'G'  u32 seed, u32 world_seed, u8 race[6], u8 human, u8 difficulty, u32 day,
  *        u8 week name, u8 week monster, u8 HERO_COUNT, u8 taken[HERO_COUNT]
  *   'K'  6 x kingdom: u8 color race control difficulty playing lost_town_days visited_tents,
- *        (version 2:) u8 recruit[2], u32 res[7]
+ *        (version 2:) u8 recruit[2], u32 res[7], (version 3:) i16 focus
  *   'C'  u8 ncastles, per castle: i16 x y, u8 color race flags, u32 buildings disabled,
  *        u32 dwelling[6], army, 14 name bytes
  *   'H'  u8 nheroes, per hero: i16 x y, u8 color race portrait dir sprite moving gone,
@@ -27,6 +27,9 @@
  *   'V'  RT_ARTIFACTS as u8 then art_status bytes, then HERO_COUNT hero lists and 6 kingdom
  *        lists: v n, n x (v tile, v type)
  *   'F'  (only with flag 1) u16 w h, u8 view, runs (v length, u8 bits) covering w * h tiles
+ *   'A'  (version 4:) the advmap.h state: 6 x (u8 modes, 6 puzzle bytes), i32 ultimate tile,
+ *        u8 ultimate artifact found, i8 dx dy, v nboats, per boat v tile u8 color, v nguards,
+ *        per guard v tile u8 spell v count
  *   'E'  end. */
 #include "save.h"
 
@@ -46,10 +49,12 @@
 #define TAG_META 'M'
 #define TAG_VISITS 'V'
 #define TAG_FOG 'F'
+#define TAG_ADV 'A'
 #define TAG_END 'E'
 
 #define FLAG_FOG 1
 #define FLAG_EXPANSION 2
+#define FLAG_HOT_SEAT 4
 
 #define T_MAP 1
 #define T_PASS 2
@@ -265,6 +270,7 @@ static void w_kingdom(Wr *o, const Kingdom *k)
     w8(o, k->recruit[0]), w8(o, k->recruit[1]);
     for (i = 0; i < RS_COUNT; i++)
         w32(o, (uint32_t)k->res[i]);
+    w16(o, (uint16_t)k->focus);
 }
 
 static void r_kingdom(Rd *r, Kingdom *k)
@@ -278,6 +284,7 @@ static void r_kingdom(Rd *r, Kingdom *k)
         k->recruit[0] = k->recruit[1] = 0; /* chosen again when asked */
     for (i = 0; i < RS_COUNT; i++)
         k->res[i] = (int32_t)r32(r);
+    k->focus = r->version >= 3 ? (int16_t)r16(r) : 0; /* before: the first hero or castle */
 }
 
 static void w_castle(Wr *o, const Castle *c)
@@ -667,6 +674,65 @@ static int r_visits(Rd *r, TileState *s)
 
 /* ------------------------------------------------------------------ fog */
 
+/* ------------------------------------------------------------------ the adventure map state */
+
+static void w_adv(Wr *o, const AdvState *a)
+{
+    int i;
+    w8(o, TAG_ADV);
+    for (i = 0; i < 6; i++) {
+        w8(o, a->modes[i]);
+        wbytes(o, a->puzzle[i], PUZZLE_PIECES / 8);
+    }
+    w32(o, (uint32_t)a->ultimate_tile);
+    w8(o, a->ultimate_art);
+    w8(o, a->ultimate_found);
+    w8(o, (uint8_t)a->ultimate_dx), w8(o, (uint8_t)a->ultimate_dy);
+    wv(o, (uint32_t)a->nboats);
+    for (i = 0; i < a->nboats; i++) {
+        wv(o, (uint32_t)a->boats[i].tile);
+        w8(o, a->boats[i].color);
+    }
+    wv(o, (uint32_t)a->nguards);
+    for (i = 0; i < a->nguards; i++) {
+        wv(o, (uint32_t)a->guards[i].tile);
+        w8(o, a->guards[i].spell);
+        wv(o, a->guards[i].count);
+    }
+}
+
+static int r_adv(Rd *r, AdvState *a, const World *w)
+{
+    int i, n = w->map.w * w->map.h;
+    uint32_t k;
+    for (i = 0; i < 6; i++) {
+        a->modes[i] = (uint8_t)r8(r);
+        rbytes(r, a->puzzle[i], PUZZLE_PIECES / 8);
+    }
+    a->ultimate_tile = (int32_t)r32(r);
+    a->ultimate_art = (uint8_t)r8(r);
+    a->ultimate_found = (uint8_t)r8(r);
+    a->ultimate_dx = (int8_t)r8(r), a->ultimate_dy = (int8_t)r8(r);
+    k = rv(r);
+    if (k > ADV_BOATS || a->ultimate_tile < -1 || a->ultimate_tile >= n)
+        return SAVE_ERR_FORMAT;
+    a->nboats = (int)k;
+    for (i = 0; i < a->nboats; i++) {
+        a->boats[i].tile = (int32_t)rv(r);
+        a->boats[i].color = (uint8_t)r8(r);
+    }
+    k = rv(r);
+    if (k > ADV_GUARDS)
+        return SAVE_ERR_FORMAT;
+    a->nguards = (int)k;
+    for (i = 0; i < a->nguards; i++) {
+        a->guards[i].tile = (int32_t)rv(r);
+        a->guards[i].spell = (uint8_t)r8(r);
+        a->guards[i].count = (uint16_t)rv(r);
+    }
+    return r->err ? SAVE_ERR_FORMAT : SAVE_OK;
+}
+
 static void w_fog(Wr *o, const Fog *f)
 {
     uint32_t n = (uint32_t)f->w * (uint32_t)f->h, i = 0;
@@ -743,7 +809,7 @@ int save_write_ref(const World *w, const Fog *fog, const SaveMapFile *map, const
 
     wbytes(o, "H2SV", 4);
     w16(o, SAVE_VERSION);
-    w8(o, (fog ? FLAG_FOG : 0) | (map->expansion ? FLAG_EXPANSION : 0));
+    w8(o, (fog ? FLAG_FOG : 0) | (map->expansion ? FLAG_EXPANSION : 0) | (world_hot_seat(w) ? FLAG_HOT_SEAT : 0));
     w8(o, (unsigned)namelen);
     wbytes(o, map->name, (unsigned)namelen);
     w32(o, save_crc32(0, map->mp2, map->len));
@@ -784,6 +850,7 @@ int save_write_ref(const World *w, const Fog *fog, const SaveMapFile *map, const
     w_visits(o, s);
     if (fog)
         w_fog(o, fog);
+    w_adv(o, &s->adv);
     w8(o, TAG_END);
 
     wr_flush(o);
@@ -883,6 +950,7 @@ static int read_header(Rd *r, const uint8_t *data, uint32_t len, SaveInfo *info)
     info->day = r32(r);
     info->has_fog = (flags & FLAG_FOG) != 0;
     info->expansion = (flags & FLAG_EXPANSION) != 0;
+    info->hot_seat = (flags & FLAG_HOT_SEAT) != 0;
     return r->err ? SAVE_ERR_FORMAT : SAVE_OK;
 }
 
@@ -965,6 +1033,12 @@ static int read_body(Rd *r, World *w, Fog *fog, const SaveInfo *info, int *fog_i
         if ((e = r_fog(r, fog, w)) != SAVE_OK)
             return e;
     }
+    if (r->version >= 4) {
+        if (!expect(r, TAG_ADV))
+            return SAVE_ERR_FORMAT;
+        if ((e = r_adv(r, &s->adv, w)) != SAVE_OK)
+            return e;
+    } /* before: the state world_load set up (no puzzle pieces, neutral boats, no guardians) */
     if (!expect(r, TAG_END) || r->p != r->end)
         return SAVE_ERR_FORMAT;
     /* Sanity: heroes stand where hero_at says. */

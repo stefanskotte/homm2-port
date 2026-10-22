@@ -77,6 +77,8 @@ enum {
     BANK_STONBACK, BANK_HOURGLAS, BANK_BRCREST,
     /* The Arena's choice of a primary skill (Dialog::SelectSkillFromArena). */
     BANK_XPRIMARY,
+    /* Dimension Door's radar panel and its exit button (also the view world's and puzzle's buttons). */
+    BANK_VIEWDDOR, BANK_LGNDXTRA,
     BANK_COUNT
 };
 /* A hero's portrait (Hero.portrait, the fheroes2 hero id: 0 is UNKNOWN) as the frame of

@@ -19,6 +19,7 @@
 
 #include <exec/types.h>
 
+#include "../game/fog.h"
 #include "../game/world.h"
 #include "fscreen.h"
 
@@ -54,6 +55,12 @@ typedef struct {
 
 /* The hero screen (Game::OpenHeroesDialog: previous / next through the kingdom's heroes). */
 int heroscreen_run(HeroScreenCtx *ctx);
+/* Interface::AdventureMap::EventCastSpell's book: SpellBook::Open(hero, Filter::ADVN,
+ * canCastSpell = true) for ctx->hero over what the screen shows (the caller opens the fscreen
+ * with its picture first, or it starts black). The spells the hero cannot cast now are grey; a
+ * click on one says why (advspell_can_cast, fog for Visions). The screen is closed again
+ * (ctx->restore). Returns the spell picked (SPELL_*), 0 if none, -1 without the memory. */
+int heroscreen_cast_book(HeroScreenCtx *ctx, const Fog *fog);
 /* Heroes::MeetingDialog of ctx->hero and other (both the human player's). */
 int heroscreen_meeting(HeroScreenCtx *ctx, int other);
 

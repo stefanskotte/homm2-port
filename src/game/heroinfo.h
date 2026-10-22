@@ -20,9 +20,9 @@
 
 /* --- experience and level-ups --- */
 
-/* The level-up choice of the human player's heroes (Dialog::LevelUpSelectSkill): called for
- * each level a hero of colour w->human gains, after its primary skill went up, with the
- * secondary skills offered (SK_*, SK_NONE where none; see herostats_add_experience_choose).
+/* The level-up choice of the human players' heroes (Dialog::LevelUpSelectSkill): called for
+ * each level a hero of a human player (CONTROL_HUMAN, any of them in a hot seat game) gains,
+ * after its primary skill went up, with the secondary skills offered (SK_*, SK_NONE where none; see herostats_add_experience_choose).
  * Returns the skill to learn. Without a hook (the host tools) every hero autoselects. */
 typedef unsigned (*LevelUpFn)(void *user, const World *w, int hero, unsigned primary, unsigned sec1, unsigned sec2);
 void world_set_level_up_hook(LevelUpFn fn, void *user);

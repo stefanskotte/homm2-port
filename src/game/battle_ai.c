@@ -18,7 +18,9 @@
 #include "castle.h" /* DIFF_* */
 
 #define BV_LOWEST INT64_MIN
-#define AI_HUMAN_AUTOCAST 1 /* Settings::BattleAutoSpellcast for human heroes in auto combat */
+static int human_autocast = 1; /* Settings::BattleAutoSpellcast for human heroes in auto combat */
+
+void battle_set_auto_spellcast(int on) { human_autocast = on != 0; }
 
 typedef struct {
     Battle *b;
@@ -1477,7 +1479,7 @@ static int commander_can_cast(const Ai *ai)
 {
     const Battle *b = ai->b;
 
-    return ai->hero && (!b->f[ai->my].human || AI_HUMAN_AUTOCAST) && herostats_has_spell_book(ai->hero)
+    return ai->hero && (!b->f[ai->my].human || human_autocast) && herostats_has_spell_book(ai->hero)
            && !b->f[ai->my].cast_this_round && !spellcast_disabled(b);
 }
 

@@ -1088,3 +1088,186 @@ BOOL bs_surrender_dialog(int enemy, ULONG cost)
     bgfx_freeze(FALSE);
     return result;
 }
+
+/* ---------------------------------------------------------------- the battle options */
+
+/* Battle::DialogBattleSettings as the original game's dialog has it (fheroes2's older
+ * releases): CSPANBKG with its shadow, six CSPANEL options in two rows of three at (36, 47) of
+ * the window, 92 and 110 pixels apart, each with its name and value under it, the Okay button
+ * CSPANBTN at (113, 252). A click takes the option's next value (the speed: % 10 + 1), a
+ * right-click explains it. Info (the turn order / damage info of fheroes2) is not here. */
+#define OD_SLOT_X 36
+#define OD_SLOT_Y 47
+#define OD_SLOT_W 65
+#define OD_OK_X 113
+#define OD_OK_Y 252
+
+static WORD od_x, od_y; /* the window (without its shadow) on screen */
+static BOOL od_shown;
+
+static void od_place(void)
+{
+    const SpriteRec *bg = spr("CSPANBKG", 0);
+    WORD w = bg ? (WORD)bg->w : 321, h = bg ? (WORD)bg->h : 304;
+    od_x = (WORD)((BGFX_W - w - 16) / 2 + 16);
+    od_y = (WORD)((BGFX_H - h - 16) / 2);
+}
+
+static void od_slot_pos(int i, WORD *x, WORD *y)
+{
+    *x = (WORD)(od_x + OD_SLOT_X + (i % 3) * 92);
+    *y = (WORD)(od_y + OD_SLOT_Y + (i / 3) * 110);
+}
+
+static int od_hit(WORD px, WORD py)
+{
+    int i;
+    for (i = 0; i < 6; i++) {
+        WORD x, y;
+        od_slot_pos(i, &x, &y);
+        if (in(px, py, x, y, OD_SLOT_W, OD_SLOT_W))
+            return i;
+    }
+    return in(px, py, (WORD)(od_x + OD_OK_X), (WORD)(od_y + OD_OK_Y), 96, 25) ? 6 : -1;
+}
+
+BOOL battlescreen_options_point(int what, WORD *x, WORD *y)
+{
+    if (!od_shown || what < 0 || what > 6)
+        return FALSE;
+    if (what == 6)
+        *x = (WORD)(od_x + OD_OK_X + 48), *y = (WORD)(od_y + OD_OK_Y + 12);
+    else {
+        od_slot_pos(what, x, y);
+        *x += OD_SLOT_W / 2, *y += OD_SLOT_W / 2;
+    }
+    return TRUE;
+}
+
+static const char *const od_name[6] = { "Speed", "Info", "Auto Spell Casting", "Grid", "Move Shadow", "Cursor Shadow" }; /* fheroes2: Shadow Movement, Shadow Cursor (too wide here) */
+
+static void od_draw(Canvas *cv, WORD cx, WORD cy, const BattleOpts *o, BOOL ok_pressed)
+{
+    int i;
+    char v[24];
+    cv_under(cv);
+    put(cv, spr("CSPANBKG", 1), (WORD)(od_x - 16 - cx), (WORD)(od_y + 16 - cy), FALSE); /* the shadow */
+    put(cv, spr("CSPANBKG", 0), (WORD)(od_x - cx), (WORD)(od_y - cy), FALSE);
+    for (i = 0; i < 6; i++) {
+        unsigned icon;
+        WORD x, y;
+        BOOL on = TRUE;
+        od_slot_pos(i, &x, &y);
+        x = (WORD)(x - cx), y = (WORD)(y - cy);
+        switch (i) {
+        case 0: /* drawSpeed */
+            icon = o->speed >= 8 ? 2 : o->speed >= 5 ? 1 : 0;
+            bs_fmt(v, sizeof v, "Speed: %ld", (LONG)o->speed);
+            break;
+        case 1: icon = 3, strcpy(v, "Not available"); break;
+        case 2: on = o->auto_spells, icon = on ? 7 : 6; break;
+        case 3: on = o->grid, icon = on ? 9 : 8; break;
+        case 4: on = o->shadow_move, icon = on ? 11 : 10; break;
+        default: on = o->shadow_cursor, icon = on ? 13 : 12; break;
+        }
+        if (i >= 2)
+            strcpy(v, on ? "On" : "Off");
+        put(cv, spr("CSPANEL", icon), x, y, FALSE);
+        text_c(cv, (WORD)(x + OD_SLOT_W / 2 - 46), 92, (WORD)(y + OD_SLOT_W + 4), od_name[i], UI_FONT_SMALL, UI_TEXT_YELLOW);
+        text_c(cv, (WORD)(x + OD_SLOT_W / 2 - 46), 92, (WORD)(y + OD_SLOT_W + 16), v, UI_FONT_SMALL, UI_TEXT_WHITE);
+    }
+    if (ok_pressed)
+        put(cv, spr("CSPANBTN", 1), (WORD)(od_x + OD_OK_X - cx), (WORD)(od_y + OD_OK_Y - cy), FALSE);
+    cv_show(cv, cx, cy);
+}
+
+BOOL bs_options_dialog(BattleOpts *o)
+{
+    static const char *const tips[7] = {
+        "Set the speed of combat actions and animations.",
+        "Amiga: the turn order and damage information of fheroes2 are not in this version yet.",
+        "Toggle whether or not the computer will cast spells for you when auto combat is on. (Note: This does not affect "
+        "spell casting for computer players in any way, nor does it affect quick combat.)",
+        "Toggle the hex grid on or off.",
+        "Toggle on or off shadows showing where your creatures can move and attack.",
+        "Toggle on or off a shadow showing the current hex location of the mouse cursor.",
+        "Exit this menu.",
+    };
+    static Canvas cv;
+    const SpriteRec *bg = spr("CSPANBKG", 0);
+    WORD cx, cy;
+    int was, down = -1;
+    BOOL done = FALSE, changed = FALSE;
+    BsInput inp;
+    if (!bg || !spr("CSPANEL", 0)) {
+        bs_ask("Battle Options", "The battle options' pictures are missing (run the converter's menu step).", DLG_OK);
+        return FALSE;
+    }
+    od_place();
+    cx = (WORD)((od_x - 16) & ~7);
+    cy = od_y;
+    if (!cv_alloc(&cv, (UWORD)(od_x + bg->w - cx), (UWORD)(bg->h + 16)))
+        return FALSE;
+    bgfx_freeze(TRUE);
+    bgfx_cursor(-1);
+    was = bs_set_phase(BS_PHASE_OPTIONS);
+    bs_flush();
+    cv_grab(&cv, cx, cy);
+    od_shown = TRUE;
+    od_draw(&cv, cx, cy, o, FALSE);
+    bs_status_bottom("Battle Options");
+    while (!done) {
+        BOOL redraw = FALSE;
+        bs_frame();
+        while (!done && bs_pop(&inp)) {
+            int h = od_hit(inp.x, inp.y);
+            if (inp.kind == BS_IN_KEY) {
+                UWORD k = inp.code & 0x7F;
+                if (k == BS_K_ESC || k == BS_K_RETURN || k == BS_K_ENTER)
+                    done = TRUE;
+            } else if (inp.kind == BS_IN_DOWN) {
+                down = h;
+                redraw = h == 6;
+            } else if (inp.kind == BS_IN_UP) {
+                if (h == down && h == 6)
+                    done = TRUE;
+                else if (h == down && h >= 0) {
+                    switch (h) {
+                    case 0:
+                        o->speed = (UBYTE)(o->speed % 10 + 1);
+                        bgfx_set_speed(o->speed);
+                        break;
+                    case 1:
+                        bs_ask("Info", tips[1], DLG_OK);
+                        break;
+                    case 2:
+                        o->auto_spells ^= 1;
+                        battle_set_auto_spellcast(o->auto_spells);
+                        break;
+                    case 3:
+                        o->grid ^= 1;
+                        bgfx_set_grid(o->grid);
+                        break;
+                    case 4: o->shadow_move ^= 1; break;
+                    default: o->shadow_cursor ^= 1; break;
+                    }
+                    changed = changed || h != 1;
+                }
+                redraw = TRUE;
+                down = -1;
+            } else if (inp.kind == BS_IN_RIGHT && h >= 0)
+                bs_ask(h == 6 ? "Okay" : od_name[h], tips[h], DLG_NO_BUTTONS);
+        }
+        if (redraw && !done)
+            od_draw(&cv, cx, cy, o, down == 6);
+    }
+    od_shown = FALSE;
+    bs_overlay_off();
+    cv_free(&cv);
+    bs_set_phase(was);
+    bs_status_bottom("");
+    bs_status_reset();
+    bs_frame();
+    bgfx_freeze(FALSE);
+    return changed;
+}

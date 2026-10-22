@@ -56,6 +56,39 @@ typedef struct {
     int n, cap;
 } VisitList;
 
+/* The adventure map state of advmap.h (boats, the puzzle, the Ultimate Artifact, mine guardians). */
+#define ADV_BOATS 64      /* boats with an owner colour (the rest are neutral) */
+#define ADV_GUARDS 64     /* mines with guardians */
+#define PUZZLE_PIECES 48  /* numOfPuzzleTiles */
+#define ULTIMATE_EDGE 9   /* ultimateArtifactOffset: no Ultimate Artifact this close to the edge */
+
+/* Kingdom::modes kept here. */
+enum { KM_IDENTIFYHERO = 0x02 };
+
+typedef struct {
+    int32_t tile;
+    uint8_t color; /* C_* of Tile::_boatOwnerColor */
+} AdvBoat;
+
+typedef struct {
+    int32_t tile;   /* the mine's action tile */
+    uint8_t spell;  /* SPELL_HAUNT or SPELL_SET?GUARDIAN (Maps::getMineSpellIdFromTile) */
+    uint16_t count; /* the guardians (the captured object's troop: monster by the spell) */
+} AdvGuard;
+
+typedef struct {
+    uint8_t modes[6];                 /* KM_* by colour */
+    uint8_t puzzle[6][PUZZLE_PIECES / 8]; /* by colour: piece i open = bit (i & 7) of byte i / 8 */
+    int32_t ultimate_tile;            /* UltimateArtifact::_index, -1 if the map has none */
+    uint8_t ultimate_art;             /* ART_* */
+    uint8_t ultimate_found;
+    int8_t ultimate_dx, ultimate_dy;  /* UltimateArtifact::_offset: the puzzle's centre from the tile */
+    int nboats;
+    AdvBoat boats[ADV_BOATS];
+    int nguards;
+    AdvGuard guards[ADV_GUARDS];
+} AdvState;
+
 typedef struct TileState {
     int n;
     TileMeta *meta;                       /* sorted by tile */
@@ -63,6 +96,7 @@ typedef struct TileState {
     VisitList kingdom_visits[6];          /* Visit::GLOBAL, by colour */
     uint8_t art_status[RT_ARTIFACTS];       /* Artifact::Rand status, see randobj.h */
     uint8_t pol;                          /* Price of Loyalty map */
+    AdvState adv;                         /* advmap.h */
 } TileState;
 
 /* Set up the object state of a freshly loaded World (after world_load): every action tile gets

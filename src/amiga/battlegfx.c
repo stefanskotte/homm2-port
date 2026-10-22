@@ -12,6 +12,7 @@
 #include "../common/layout.h"
 #include "assets.h"
 #include "display.h"
+#include "fpsmeter.h"
 #include "pointer.h"
 #include "text.h"
 
@@ -240,7 +241,28 @@ static ULONG frozen_frames, freeze_start;
 static BOOL frozen;
 
 /* The battle clock: display frames (PAL, 20 ms), less the time spent frozen. */
-static ULONG now_ms(void) { return ((frozen ? freeze_start : display_frames()) - frozen_frames) * 20; }
+/* The battle clock runs at the battle speed (fheroes2 Game::UpdateGameSpeed: the animation
+ * delays times (10 - speed) / (10 - 4), a third of a step at 10): clk_num / clk_den times the
+ * frames since the last change of speed, from clk_ms on. */
+static ULONG clk_frames, clk_ms;
+static UWORD clk_num = 6, clk_den = 6;
+
+static ULONG now_ms(void)
+{
+    ULONG f = (frozen ? freeze_start : display_frames()) - frozen_frames;
+    return clk_ms + (f - clk_frames) * 20 * clk_num / clk_den;
+}
+
+void bgfx_set_speed(int speed)
+{
+    ULONG t = now_ms();
+    clk_frames = (frozen ? freeze_start : display_frames()) - frozen_frames;
+    clk_ms = t;
+    if (speed < 1)
+        speed = 1;
+    clk_num = (UWORD)(speed >= 10 ? 18 : 6);
+    clk_den = (UWORD)(speed >= 10 ? 1 : 10 - speed);
+}
 
 void bgfx_freeze(BOOL on)
 {
@@ -2165,7 +2187,7 @@ static void build_list(UWORD *list, UBYTE *buf, int field)
         }
     }
     cop_move(&c, R_BPLCON3, 0x0C80);
-    cop_move(&c, R_BPLCON4, 0x00FF);
+    cop_move(&c, R_BPLCON4, fps_bplcon4()); /* the pointer's bank, the FPS counter's */
     cop_move(&c, R_DIWSTRT, (UWORD)(DISP_DIWSTRT + ((down / 2) << 8)));
     cop_move(&c, R_DIWSTOP, (UWORD)(DISP_DIWSTOP - ((up / 2) << 8)));
     cop_move(&c, R_DIWHIGH, DISP_DIWHIGH);
@@ -2177,7 +2199,8 @@ static void build_list(UWORD *list, UBYTE *buf, int field)
     for (p = 0; p < 8; p++)
         cop_ptr(&c, R_BPLPT + 4 * p, buf + (field + up) * LINE + p * PROW + q / 8);
     for (n = 0; n < 8; n++)
-        cop_ptr(&c, R_SPRPT + 4 * n, n == UI_POINTER_SPRITE && use_pointer ? pointer_sprite(field) : null_sprite);
+        cop_ptr(&c, R_SPRPT + 4 * n, n == UI_POINTER_SPRITE && use_pointer ? pointer_sprite(field)
+                                     : n == FPS_SPRITE && fps_sprite(field) ? fps_sprite(field) : null_sprite);
     cop_end(&c);
 }
 
@@ -2424,6 +2447,16 @@ BOOL bgfx_set_scene(const BgfxScene *s, const BgfxUnitDesc *ud, int n)
     return ok;
 }
 
+void bgfx_set_grid(BOOL on)
+{
+    if (bscene.grid == (on != 0))
+        return;
+    bscene.grid = (UBYTE)(on != 0);
+    make_hex_shadow(shade_mask, bscene.grid ? 1 : 2);
+    build_background();
+    mark(&screen_rect);
+}
+
 void bgfx_show(void)
 {
     display_palette(palette);
@@ -2532,8 +2565,11 @@ void bgfx_frame(UWORD budget_ms)
     stats.us += us;
     if (us > stats.worst_us)
         stats.worst_us = us;
-    if (us > budget_ms * 1000UL || display_frames() - f0 > (ULONG)(budget_ms / 20))
+    if (us > budget_ms * 1000UL || display_frames() - f0 > (ULONG)(budget_ms / 20)) {
         stats.late++;
+        fps_tick(TRUE);
+    } else
+        fps_tick(FALSE);
 }
 
 /* ---------------------------------------------------------------- controls, overlay */

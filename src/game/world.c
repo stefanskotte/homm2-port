@@ -7,6 +7,8 @@
 #include "objinfo.h"
 #include "pass.h"
 #include "action.h"
+#include "advmap.h"
+#include "advspell.h"
 #include "randobj.h"
 #include "tilestate.h"
 #include "mageguild.h"
@@ -34,13 +36,23 @@ static uint8_t kingdom_race(const World *w, uint8_t color)
 /* The players: map info bytes 8..13 kingdoms present, 14..19 humans allowed, 38..43 races
  * (6 multiple, 7 random). Without a setup the first colour humans may play is the human and
  * random races are drawn here; with one (the game setup screen) its human colour, races and
- * difficulty. The random draws happen in the same order either way for colours left random. */
+ * difficulty, or for a hot seat game its human colours (the map's human colours among them;
+ * World.human the first). The random draws happen in the same order either way for colours
+ * left random. */
 static void setup_kingdoms(World *w, const WorldSetup *setup)
 {
+    uint8_t humans = 0;
     int c;
     w->human = C_NONE;
     w->difficulty = setup && setup->difficulty <= DIFF_IMPOSSIBLE ? setup->difficulty : DIFF_NORMAL;
-    if (setup && setup->human < 6 && w->map.info[14 + setup->human])
+    if (setup && setup->humans) {
+        for (c = 0; c < 6; c++)
+            if ((setup->humans & (1u << c)) && w->map.info[14 + c] && w->map.info[8 + c])
+                humans |= (uint8_t)(1u << c);
+        for (c = 5; c >= 0; c--)
+            if (humans & (1u << c))
+                w->human = (uint8_t)c;
+    } else if (setup && setup->human < 6 && w->map.info[14 + setup->human])
         w->human = setup->human;
     for (c = 0; c < 6; c++) {
         uint8_t r = w->map.info[38 + c];
@@ -51,13 +63,15 @@ static void setup_kingdoms(World *w, const WorldSetup *setup)
         if (w->human == C_NONE && w->map.info[14 + c])
             w->human = (uint8_t)c;
     }
+    if (!humans && w->human < 6)
+        humans = (uint8_t)(1u << w->human);
     for (c = 0; c < 6; c++) {
         Kingdom *k = &w->kingdoms[c];
-        int present = w->map.info[8 + c] != 0;
-        kingdom_init(k, c, w->race[c], !present ? CONTROL_NONE : c == w->human ? CONTROL_HUMAN : CONTROL_AI);
+        int present = w->map.info[8 + c] != 0, human = (humans >> c) & 1;
+        kingdom_init(k, c, w->race[c], !present ? CONTROL_NONE : human ? CONTROL_HUMAN : CONTROL_AI);
         k->playing = (uint8_t)present; /* Players::GetPlayerInGame: the map's players only */
         if (present)
-            kingdom_start_resources(k, w->difficulty, c != w->human);
+            kingdom_start_resources(k, w->difficulty, !human);
     }
 }
 
@@ -152,9 +166,9 @@ static void find_rumours(World *w)
 
 void world_ultimate(const World *w, int *tile, unsigned *artifact)
 {
-    (void)w;
-    *tile = randinfo.ultimate_tile;
-    *artifact = randinfo.ultimate_artifact;
+    const AdvState *a = advmap_of(w);
+    *tile = a ? a->ultimate_tile : -1;
+    *artifact = a ? a->ultimate_art : 0;
 }
 
 uint32_t world_max_move_points(const World *w, const Hero *h)
@@ -229,6 +243,7 @@ int world_load_setup(World *w, const uint8_t *mp2, size_t len, int expansion, ui
             world_free(w);
             return -1;
         }
+        advmap_init(w, randinfo.ultimate_tile, randinfo.ultimate_radius, randinfo.ultimate_artifact);
     }
     for (i = 0; i < w->nheroes; i++)
         w->heroes[i].move_points = world_max_move_points(w, &w->heroes[i]);
@@ -305,6 +320,7 @@ void world_new_day(World *w)
         if (kingdom_lost_town_tick(kd, w->day, nc + nt) || gameover_kingdom_is_loss(w, c))
             gameover_kingdom_lost(w, c, gameover_hooks());
     }
+    advspell_new_day(w); /* Identify Hero ends, spell points come back */
     for (i = 0; i < w->nheroes; i++) {
         Hero *h = &w->heroes[i];
         if (h->gone)
@@ -312,6 +328,15 @@ void world_new_day(World *w)
         h->move_points = world_max_move_points(w, h);
         h->moving = 0;
     }
+}
+
+int world_next_human(const World *w, int after)
+{
+    int c;
+    for (c = after < 6 ? after + 1 : 0; c < 6; c++)
+        if (w->kingdoms[c].control == CONTROL_HUMAN && w->kingdoms[c].playing)
+            return c;
+    return C_NONE;
 }
 
 void world_remove_hero(World *w, int i)

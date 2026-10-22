@@ -16,13 +16,20 @@
  *   scroll_speed = 2    # 1 (slow) .. 4 (very fast)
  *   battles = manual    # manual | auto (the computer fights your battles)
  *   battle_grid = on    # on | off
+ *   battle_speed = 4    # 1 (slow) .. 10 (fast)
+ *   battle_auto_spells = on  # auto combat casts your heroes' spells: on | off
+ *   battle_shadow_move = on  # the cells the unit can reach shaded: on | off
+ *   battle_shadow_cursor = on # the cell under the pointer shaded: on | off
  *   [amiga]
  *   music_source = mod  # mod (Protracker modules; CD and MIDI to come)
  *   panel = full        # the adventure screen at the start: full | mini
  *   screen = aga        # aga (OCS and RTG to come)
+ *   fps = off           # frames per second over the adventure map: off | on
+ *   sfx_cache = 200k    # chip RAM for the sound effects: off | 100k .. 400k (at the next start)
  *
  * New entries are one line in the table of settings.c (section, key, comment, range or names,
- * default, the field); System Options shows a field by its entry. */
+ * default, the field); System Options and the Amiga settings screen (optionscreen.h) show a
+ * field by its entry, the battle options (battlescreen.h) the battle ones. */
 #ifndef H2_SETTINGS_H
 #define H2_SETTINGS_H
 
@@ -33,11 +40,13 @@
 enum { MUSIC_SRC_MOD };          /* SET_MUSIC_SOURCE values */
 enum { PANEL_FULL, PANEL_MINI }; /* SET_PANEL */
 enum { SCREEN_AGA };             /* SET_SCREEN */
+#define SFX_CACHE_STEP (100UL * 1024) /* SET_SFX_CACHE: 0 off, n x 100 KB */
 
 /* The entries, in the file's order. */
 enum {
     SET_MUSIC, SET_EFFECTS, SET_HERO_SPEED, SET_ENEMY_SPEED, SET_SCROLL_SPEED, SET_BATTLES, SET_BATTLE_GRID,
-    SET_MUSIC_SOURCE, SET_PANEL, SET_SCREEN,
+    SET_BATTLE_SPEED, SET_BATTLE_AUTO_SPELLS, SET_BATTLE_SHADOW_MOVE, SET_BATTLE_SHADOW_CURSOR,
+    SET_MUSIC_SOURCE, SET_PANEL, SET_SCREEN, SET_FPS, SET_SFX_CACHE,
     SET_COUNT
 };
 

@@ -71,6 +71,8 @@ void scene_free(void);
 void scene_update_tile(const Map *m, ULONG i);
 /* Sprite id of image index of a bank (BANK_* or a map ObjectIcnType), -1 if none. */
 LONG sprite_id(unsigned bank, unsigned index);
+/* Where sprite id came from: bank << 8 | image index. */
+UWORD sprite_source(UWORD id);
 BOOL pools_init(ULONG sprite_bytes, ULONG tile_bytes);
 void assets_free(void);
 

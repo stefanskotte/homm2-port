@@ -62,13 +62,25 @@ enum {
     BS_PHASE_RESULT, /* the battle result dialog is open */
     BS_PHASE_BOOK,   /* the spell book is open */
     BS_PHASE_HERO,   /* the hero dialog (or the surrender offer) is open */
-    BS_PHASE_SPELL   /* a human turn, choosing the target of a spell */
+    BS_PHASE_SPELL,  /* a human turn, choosing the target of a spell */
+    BS_PHASE_OPTIONS /* the battle options dialog is open */
 };
 
 /* Test hook: called every frame; may fill *in with one input event and return 1 (it is
  * handled as if it came from the mouse or keyboard). The hook may also take screenshots
  * (bgfx_freeze stops the battle clock meanwhile). */
 typedef int (*BsHookFn)(void *user, const Battle *b, int phase, BsInput *in);
+
+/* The battle options (fheroes2 Dialog::BattleOptions / Battle::DialogBattleSettings: speed,
+ * auto spell casting, grid, shadow movement, shadow cursor), changed by the options dialog
+ * (the SETTINGS button, O). */
+typedef struct {
+    UBYTE speed;         /* 1..10, 4 normal (bgfx_set_speed) */
+    UBYTE auto_spells;   /* auto combat casts the human heroes' spells (battle_set_auto_spellcast) */
+    UBYTE grid;          /* the hex grid */
+    UBYTE shadow_move;   /* the cells the current unit can reach shaded */
+    UBYTE shadow_cursor; /* the cell under the pointer shaded */
+} BattleOpts;
 
 typedef struct {
     /* in */
@@ -84,7 +96,10 @@ typedef struct {
     void *restore_user;
     BsHookFn hook;          /* NULL normally */
     void *hook_user;
+    BattleOpts *opts;       /* in and out: the options (grid then replaces .grid); NULL: the
+                             * defaults (speed 4, everything on but .grid's), not kept */
     /* out */
+    UBYTE opts_changed;     /* the options dialog changed *opts */
     UBYTE shown;            /* the battle was shown (else resolved by battle_auto) */
     ULONG commands;         /* commands applied */
     ULONG frames, late;     /* bgfx frames drawn, frames over the 40 ms budget */
@@ -109,6 +124,9 @@ void battlescreen_free(void);
 /* For tests: the animation running now ("Fireball", "morale+", "luck-", "lichcloud"...) and
  * the battle clock's ms since it began; NULL when none. */
 const char *battlescreen_anim(ULONG *ms);
+/* For tests, while the options dialog is open: the centre of option slot 0..5 (rows of three:
+ * speed, info, auto spells; grid, shadow movement, shadow cursor) or of Okay (6). */
+BOOL battlescreen_options_point(int what, WORD *x, WORD *y);
 /* For tests, while the spell book is open: where to click for spell. 1: its picture on the
  * pages shown, 2: the page button towards it, 0: it is not in the book. */
 int battlescreen_book_point(int spell, WORD *x, WORD *y);

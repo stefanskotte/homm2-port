@@ -379,6 +379,13 @@ void comp_dirty(LONG tx, LONG ty)
         made_tick[s - 1] = tick + 1;
 }
 
+void comp_dirty_all(void)
+{
+    UWORD k;
+    for (k = 0; k < SLOTS; k++)
+        made_tick[k] = tick + 1;
+}
+
 static BOOL in_pass(UWORD layer, int pass)
 {
     switch (pass) {
@@ -517,5 +524,82 @@ void ring_put_comp(Ring *r, LONG tx, LONG ty, const ULONG *comp, const RClip *c)
                     a -= RING_N;
             }
         }
+    }
+}
+
+/* ---------------------------------------------------------------- plain tiles (comp_plain) */
+
+/* compose_part for the rows in rows only */
+static void compose_part_rows(ULONG *c, UWORD id, WORD ox, WORD oy, ULONG rows)
+{
+    const SpriteRec *r = &sprites[id];
+    const UBYTE *base = r->fast;
+    UWORD srow = r->srow;
+    WORD y0 = oy < 0 ? -oy : 0, y1 = oy + (WORD)r->h > TILE ? TILE - oy : (WORD)r->h, y;
+    int p;
+
+    if (r->img != NO_DATA) {
+        const UBYTE *img = base + r->img, *mask = base + r->mask;
+        for (y = y0; y < y1; y++) {
+            ULONG m;
+            const UBYTE *s;
+            ULONG *d;
+            if (!(rows >> (oy + y) & 1))
+                continue;
+            m = row32(mask + (ULONG)y * srow, srow) >> ox;
+            s = img + (ULONG)y * srow * 8;
+            d = c + oy + y;
+            for (p = 0; p < 8; p++, s += srow, d += TILE)
+                *d = (*d & ~m) | ((row32(s, srow) >> ox) & m);
+        }
+    }
+    if (r->shadow != NO_DATA) {
+        const UBYTE *sh = base + r->shadow;
+        for (y = y0; y < y1; y++)
+            if (rows >> (oy + y) & 1)
+                c[7 * TILE + oy + y] |= row32(sh + (ULONG)y * srow, srow) >> ox;
+    }
+}
+
+void comp_plain(ULONG *c, LONG tx, LONG ty, ULONG rows, UWORD flags, BOOL (*skip)(UWORD id, LONG tx, LONG ty))
+{
+    const SceneTile *t;
+    ULONG g[COMP_LONGS];
+    int pass, k, y, p;
+    UWORD n;
+
+    if (tx < 0 || ty < 0 || tx >= map_w || ty >= map_h) {
+        memset(c, 0, COMP_LONGS * 4);
+        return;
+    }
+    t = &scene[ty * map_w + tx];
+    if ((flags & CP_FOG) && fog_dir && fog_dir[ty * map_w + tx] == DIRECTION_ALL) {
+        memset(c, 0, COMP_LONGS * 4); /* fully fogged: black (the clouds would be all but black at this size) */
+        return;
+    }
+    ground_tile(t->variant, g);
+    for (y = 0; y < TILE; y++)
+        if (rows >> y & 1)
+            for (p = 0; p < 8; p++)
+                c[p * TILE + y] = g[p * TILE + y];
+    for (pass = 0; pass < 4; pass++)
+        for (k = (ty > 0 ? -1 : 0); k <= 0; k++) {
+            const SceneTile *s = &scene[(ty + k) * map_w + tx];
+            const UWORD *pp = parts + s->first;
+            for (n = 0; n < s->nparts; n++)
+                if (in_pass(pp[n] >> 13, pass)) {
+                    UWORD id = pp[n] & 0x1FFF;
+                    const SpriteRec *r = &sprites[id];
+                    WORD oy = (WORD)(r->oy + k * TILE);
+                    if (skip && skip(id, tx, ty + k))
+                        continue;
+                    if (oy + (WORD)r->h > 0)
+                        compose_part_rows(c, id, r->ox, oy, rows);
+                }
+        }
+    if ((flags & CP_FOG) && fog_dir && fog_dir[ty * map_w + tx]) {
+        int flip, f = fog_tile_for(fog_dir[ty * map_w + tx], (int)tx, (int)ty, &flip);
+        if (f >= 0)
+            fogdraw_tile(c, f, flip);
     }
 }

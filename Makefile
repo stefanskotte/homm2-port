@@ -26,7 +26,7 @@ CONV_SRC := $(filter-out src/conv/h2sound.c src/conv/mkicon.c,$(wildcard src/con
 # Frank Wille's ptplayer (third_party/ptplayer), assembled OS-friendly (see src/amiga/ptplayer_os.asm).
 PTPLAYER_O := build/obj/ptplayer_os.o
 # The game rules linked into the engine (an explicit list: work in progress stays out).
-GAME_SRC := src/game/action.c src/game/acttext.c src/game/ai.c src/game/aibattle.c src/game/aipath.c src/game/army.c src/game/castle.c src/game/fight.c src/game/fog.c src/game/fogtile.c src/game/gameover.c \
+GAME_SRC := src/game/action.c src/game/acttext.c src/game/advmap.c src/game/advspell.c src/game/ai.c src/game/aibattle.c src/game/aipath.c src/game/army.c src/game/castle.c src/game/fight.c src/game/fog.c src/game/fogtile.c src/game/gameover.c \
             src/game/ground.c src/game/herodata.c src/game/heroinfo.c src/game/kingdom.c src/game/mageguild.c src/game/mapedit.c src/game/mapinfo.c src/game/monster.c src/game/objinfo.c \
             src/game/objtab.c src/game/pass.c src/game/path.c src/game/randobj.c src/game/randtab.c src/game/rnd.c src/game/save.c \
             src/game/battle.c src/game/battle_ai.c src/game/battle_board.c src/game/battle_path.c src/game/battle_siege.c src/game/battle_spell.c \
@@ -36,7 +36,7 @@ SCROLL_SRC := src/amiga/scroll.c src/amiga/assets.c src/conv/mp2.c src/conv/io.c
               src/amiga/text.c src/amiga/panelinfo.c src/amiga/dialog.c src/amiga/fogdraw.c src/amiga/panellist.c \
               src/amiga/battlegfx.c src/amiga/battlescreen.c src/amiga/battlespell.c src/amiga/battlebook.c src/amiga/castlescreen.c src/amiga/castleinfo.c src/conv/battledef.c \
               src/amiga/audio.c src/amiga/fscreen.c src/amiga/gamefiles.c src/amiga/menuscreen.c src/amiga/recruitdlg.c src/amiga/heroscreen.c \
-              src/amiga/kingdomscreen.c src/amiga/optionscreen.c src/amiga/settings.c src/amiga/hiscore.c \
+              src/amiga/kingdomscreen.c src/amiga/optionscreen.c src/amiga/settings.c src/amiga/hiscore.c src/amiga/fpsmeter.c src/amiga/advscreen.c \
               $(PTPLAYER_O) $(GAME_SRC)
 AMIGA_H  := $(wildcard src/amiga/*.h) $(wildcard src/game/*.h) src/common/layout.h
 
@@ -73,7 +73,7 @@ build/hd/disptest: src/probe/disptest.c src/amiga/display.c src/amiga/display.h
 
 # Battle screen test (src/amiga/battlegfx.c).
 BATTLEVIEW_SRC := src/probe/battleview.c src/amiga/battlegfx.c src/amiga/assets.c src/amiga/display.c src/amiga/text.c \
-                  src/amiga/pointer.c src/amiga/blit.c src/conv/battledef.c src/conv/mp2.c src/conv/io.c
+                  src/amiga/fpsmeter.c src/amiga/pointer.c src/amiga/blit.c src/conv/battledef.c src/conv/mp2.c src/conv/io.c
 build/hd/battleview: $(BATTLEVIEW_SRC) $(AMIGA_H) src/conv/battledef.h
 	@mkdir -p $(dir $@)
 	$(CC68) $(CFLAGS68) -o $@ $(BATTLEVIEW_SRC)
@@ -83,7 +83,7 @@ battletest: build/hd/battleview
 
 # Battle screen (src/amiga/battlescreen.c): whole battles, AI and scripted human, with screenshots.
 BATTLEPLAY_SRC := src/probe/battleplay.c src/amiga/battlescreen.c src/amiga/battlespell.c src/amiga/battlebook.c \
-                  src/amiga/battlegfx.c src/amiga/assets.c src/amiga/display.c \
+                  src/amiga/battlegfx.c src/amiga/assets.c src/amiga/display.c src/amiga/fpsmeter.c \
                   src/amiga/text.c src/amiga/pointer.c src/amiga/blit.c src/amiga/dialog.c src/conv/battledef.c src/conv/mp2.c \
                   src/conv/io.c src/amiga/audio.c $(PTPLAYER_O) $(GAME_SRC)
 build/hd/battleplay: $(BATTLEPLAY_SRC) $(AMIGA_H) src/conv/battledef.h
@@ -183,8 +183,32 @@ castletest: all
 heroscreentest: all
 	emu/run.sh tests/heroscreen.autorun 900 hs
 
+# Hot seat (fheroes2 Multi-Player -> Hot Seat): the menus, the setup with two humans swapped, the
+# turn passing between them under fog, the computer players, a save loaded; twice (memory at exit
+# 0 the second time). Screenshots in emu/shots/hotseat-*.png.
+hotseattest: all
+	emu/run.sh tests/hotseat.autorun 900 hotseat
+
+# System Options and the Amiga settings by script (emu/shots/opt-*.png), the FPS counter: the
+# scripted pan with it off and on (its cost per frame in bench.txt / bench2.txt).
+optionstest: all
+	emu/run.sh tests/options.autorun 600 opt
+fpstest: all
+	emu/run.sh tests/fps.autorun 600 fps
+
+# The adventure map's spells, world view, puzzle, digging and boats by script on Alteris
+# (ADVTEST=SPELLS, BOATS; screenshots in emu/shots/adv-s-*.png, adv-b-*.png), then the view world
+# on a small and an extra large map (emu/shots/advw-*.png).
+advtest: all
+	emu/run.sh tests/advmap.autorun 1200 adv
+	emu/run.sh tests/advworld.autorun 600 advw
+
+# The battle options dialog (O) in a human battle (emu/shots/bo-options-*.png).
+battleopts: build/hd/battleplay
+	emu/run.sh tests/battleopts.autorun 600 bo
+
 clean:
 	rm -rf build/host build/hd/scroll build/hd/Heroes2 build/hd/Heroes2.game build/hd/h2conv build/hd/copdump build/hd/disptest build/hd/battleview build/hd/battleplay build/hd/data build/hd/data-spr \
 	       build/hd/maps build/conv-out build/host/h2sound build/hd/h2sound build/hd/soundtest build/obj
 
-.PHONY: heroscreentest battletest battleplay battlespells battlesiege soundtest all convert scrolltest herotest castletest menutest launchtest package installtest clean
+.PHONY: advtest hotseattest optionstest fpstest battleopts heroscreentest battletest battleplay battlespells battlesiege soundtest all convert scrolltest herotest castletest menutest launchtest package installtest clean

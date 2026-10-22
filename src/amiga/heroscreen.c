@@ -15,6 +15,7 @@
 
 #include "../common/layout.h"
 #include "../conv/battledef.h"
+#include "../game/advspell.h"
 #include "../game/battle.h"
 #include "../game/heroinfo.h"
 #include "../game/mageguild.h"
@@ -1023,7 +1024,7 @@ static void artifact_popup(unsigned a, BOOL ok)
     fs_dialog(&s, HS_PHASE_DIALOG);
 }
 
-static void spell_book(const HeroStats *h);
+static int spell_book(const HeroStats *h);
 
 /* ArtifactsBar's clicks: TRUE if the bags changed. */
 static BOOL abar_input(ArtBar *b, int i, const FsInput *in)
@@ -1169,9 +1170,19 @@ static void indicator_draw(WORD x, WORD y, int hero, BOOL luck)
     fs_mark(x, y, 35, 26);
 }
 
-/* ---------------------------------------------------------------- the spell book (read only) */
+/* ---------------------------------------------------------------- the spell book */
 
 static BOOL hs_open; /* the hero screen is up (its status bar shows the book's texts) */
+/* Casting from the adventure map (heroscreen_cast_book): the hero (-1: the read-only book of the
+ * hero screen) and the fog for Visions. Only the adventure spells are shown, those the hero
+ * cannot cast now in grey. */
+static int cast_hero = -1;
+static const Fog *cast_fog;
+
+static BOOL castable(unsigned sp)
+{
+    return advspell_can_cast(W, cast_fog, cast_hero, sp, NULL, 0);
+}
 static void hs_status(const char *t);
 
 #define PER_PAGE 6
@@ -1236,6 +1247,7 @@ static void book_spells(Book *b, const HeroStats *h, int index, WORD px, BOOL ri
         WORD iw = ic ? (WORD)ic->w : 0, ih = ic ? (WORD)ic->h : 0, vo = (WORD)(49 - ih < 6 ? 49 - ih : 6);
         WORD x = (WORD)(b->px + px + ox - (iw + iw % 2) / 2), y = (WORD)(b->py + oy - ih - vo + 2);
         unsigned cost = spell_cost((unsigned)sp, h);
+        BOOL avail = cast_hero >= 0 ? castable((unsigned)sp) : h->spell_points >= cost; /* isAvailable */
         char text[64], c[12];
         if (ic)
             fs_put(C, ic, x, y, FALSE);
@@ -1275,7 +1287,7 @@ static void book_spells(Book *b, const HeroStats *h, int index, WORD px, BOOL ri
             }
             for (k = 0; k < n; k++)
                 fs_text_centre(C, (WORD)(b->px + px + ox - 40), 80, (WORD)(b->py + oy + 2 + k * SMALL_LINE), lines[k], UI_FONT_SMALL,
-                               h->spell_points >= cost ? UI_TEXT_WHITE : UI_TEXT_GREY);
+                               avail ? UI_TEXT_WHITE : UI_TEXT_GREY);
         }
         if (b->nr < 12) {
             b->rx[b->nr] = x, b->ry[b->nr] = y, b->rw[b->nr] = iw, b->rh[b->nr] = (WORD)(ih + 10);
@@ -1303,7 +1315,8 @@ static void book_draw(Book *b, const HeroStats *h, Under *u)
         fs_put(C, corner, (WORD)(b->px + pw + corner->ox), (WORD)(b->py + corner->oy), FALSE);
     fs_put(C, fs_sprite("BOOK", 6), (WORD)(b->px + 123), (WORD)(b->py + 273), FALSE);
     fs_put(C, fs_sprite("BOOK", 3), (WORD)(b->px + 266), (WORD)(b->py + 269), FALSE);
-    fs_put(C, fs_sprite("BOOK", 4), (WORD)(b->px + 299), (WORD)(b->py + 276), FALSE);
+    if (cast_hero < 0) /* Filter::ADVN: no combat bookmark */
+        fs_put(C, fs_sprite("BOOK", 4), (WORD)(b->px + 299), (WORD)(b->py + 276), FALSE);
     fs_put(C, fs_sprite("BOOK", 5), (WORD)(b->px + 416), (WORD)(b->py + 280), FALSE);
     /* SpellBookRedrawManaPoints: the three digits one under the other */
     for (k = 0; k < 3; k++) {
@@ -1376,8 +1389,10 @@ static void spell_popup(unsigned sp, const HeroStats *h, BOOL ok)
 }
 
 /* SpellBook::Open(hero, Filter::ALL, canCastSpell = false): the adventure spells first, the
- * bookmarks switch; a click on a spell shows its description. */
-static void spell_book(const HeroStats *h)
+ * bookmarks switch; a click on a spell shows its description. With cast_hero set:
+ * SpellBook::Open(hero, Filter::ADVN, canCastSpell = true), a click on a spell picks it if the
+ * hero can cast it, else says why. Returns the spell picked, SPELL_NONE if none. */
+static int spell_book(const HeroStats *h)
 {
     Book *b = &book;
     const SpriteRec *page = fs_sprite("BOOK", 0);
@@ -1385,18 +1400,25 @@ static void spell_book(const HeroStats *h)
     Under u;
     FsInput in;
     BOOL done = FALSE, redraw = FALSE;
-    int was = fs_phase();
+    int was = fs_phase(), picked = SPELL_NONE;
     char msg[100];
-    if (!herostats_has_spell_book(h))
-        return;
+    if (!herostats_has_spell_book(h)) {
+        if (cast_hero >= 0)
+            message(NULL, "You have no Magic Book, so you cannot cast a spell.", DLG_OK);
+        return SPELL_NONE;
+    }
     memset(b, 0, sizeof *b);
     book_filter(b, h);
+    if (cast_hero >= 0 && !b->n) {
+        message(NULL, "No spell to cast.", DLG_OK);
+        return SPELL_NONE;
+    }
     b->px = (WORD)((FS_W - pw * 2) / 2);
     b->py = (WORD)((FS_H - ph) / 2);
     b->w = (WORD)(pw * 2);
     b->h = (WORD)(280 + spr_h("BOOK", 5));
     if (!under_keep(&u, b->px, b->py, b->w, b->h))
-        return;
+        return SPELL_NONE;
     book_draw(b, h, &u);
     book_shown = TRUE;
     fs_set_phase(HS_PHASE_BOOK);
@@ -1415,7 +1437,7 @@ static void spell_book(const HeroStats *h)
             strcat(msg, ".");
         } else if (in_box(mx, my, (WORD)(b->px + 266), (WORD)(b->py + 269), spr_w("BOOK", 3), spr_h("BOOK", 3)))
             strcpy(msg, "View Adventure Spells");
-        else if (in_box(mx, my, (WORD)(b->px + 299), (WORD)(b->py + 276), spr_w("BOOK", 4), spr_h("BOOK", 4)))
+        else if (cast_hero < 0 && in_box(mx, my, (WORD)(b->px + 299), (WORD)(b->py + 276), spr_w("BOOK", 4), spr_h("BOOK", 4)))
             strcpy(msg, "View Combat Spells");
         else if (b->index > 0 && in_box(mx, my, (WORD)(b->px + 30), (WORD)(b->py + 8), 30, 25))
             strcpy(msg, "View previous page");
@@ -1455,13 +1477,20 @@ static void spell_book(const HeroStats *h)
                     b->combat = FALSE, b->index = 0;
                     book_filter(b, h);
                     redraw = TRUE;
-                } else if (!b->combat && in_box(x, y, (WORD)(b->px + 299), (WORD)(b->py + 276), spr_w("BOOK", 4), spr_h("BOOK", 4))) {
+                } else if (!b->combat && cast_hero < 0 && in_box(x, y, (WORD)(b->px + 299), (WORD)(b->py + 276), spr_w("BOOK", 4), spr_h("BOOK", 4))) {
                     b->combat = TRUE, b->index = 0;
                     book_filter(b, h);
                     redraw = TRUE;
                 } else if (in_box(x, y, (WORD)(b->px + 416), (WORD)(b->py + 280), spr_w("BOOK", 5), spr_h("BOOK", 5)))
                     done = TRUE;
-                else if ((k = book_spell_at(b, x, y)) >= 0)
+                else if ((k = book_spell_at(b, x, y)) >= 0 && cast_hero >= 0) {
+                    char why[400];
+                    if (advspell_can_cast(W, cast_fog, cast_hero, (unsigned)b->spells[k], why, sizeof why)) {
+                        picked = b->spells[k];
+                        done = TRUE;
+                    } else
+                        message(spell_info((unsigned)b->spells[k])->name, why, DLG_OK);
+                } else if (k >= 0)
                     spell_popup((unsigned)b->spells[k], h, TRUE);
             } else if (in.kind == FS_IN_RIGHT) {
                 int k = book_spell_at(b, x, y);
@@ -1469,7 +1498,7 @@ static void spell_book(const HeroStats *h)
                     spell_popup((unsigned)b->spells[k], h, FALSE);
                 else if (in_box(x, y, (WORD)(b->px + 266), (WORD)(b->py + 269), spr_w("BOOK", 3), spr_h("BOOK", 3)))
                     tip(NULL, "View Adventure Spells");
-                else if (in_box(x, y, (WORD)(b->px + 299), (WORD)(b->py + 276), spr_w("BOOK", 4), spr_h("BOOK", 4)))
+                else if (cast_hero < 0 && in_box(x, y, (WORD)(b->px + 299), (WORD)(b->py + 276), spr_w("BOOK", 4), spr_h("BOOK", 4)))
                     tip(NULL, "View Combat Spells");
                 else if (in_box(x, y, (WORD)(b->px + 123), (WORD)(b->py + 273), spr_w("BOOK", 6), spr_h("BOOK", 6)))
                     tip(NULL, msg);
@@ -1490,6 +1519,7 @@ static void spell_book(const HeroStats *h)
     memset(&corner_left, 0, sizeof corner_left);
     fs_set_phase(was);
     fs_flush_input();
+    return picked;
 }
 
 /* ---------------------------------------------------------------- the hero screen (Heroes::OpenDialog) */
@@ -2222,6 +2252,23 @@ int heroscreen_run(HeroScreenCtx *c)
     c->hero = hs_hero;
     screen_close(c, f0);
     return 0;
+}
+
+int heroscreen_cast_book(HeroScreenCtx *c, const Fog *fog)
+{
+    ULONG t0 = now(), f0 = AvailMem(MEMF_FAST);
+    int sp;
+    if (c->hero < 0 || c->hero >= c->world->nheroes || c->world->heroes[c->hero].gone || !screen_open(c))
+        return -1;
+    c->open_us = us_since(t0);
+    cast_hero = c->hero;
+    cast_fog = fog;
+    fs_set_phase(HS_PHASE_BOOK);
+    sp = spell_book(&W->heroes[c->hero].st);
+    cast_hero = -1;
+    cast_fog = NULL;
+    screen_close(c, f0);
+    return sp;
 }
 
 int heroscreen_meeting(HeroScreenCtx *c, int other)

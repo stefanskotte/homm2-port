@@ -11,6 +11,9 @@
  *                 morale and luck animations (+3 / -3 bonuses), the surrender offer (declined).
  *   7.    "spells2": (ONLY 7) the same, from the 10th spell of the list on (one spell a round: a
  *                 battle is too short for the whole list).
+ *   8.    "options": (ONLY 8) the human battle of 2 with the battle options dialog (O) on the second
+ *                 turn: the speed, grid, shadow movement and shadow cursor clicked, a right-click
+ *                 tip, Okay; screenshots of the dialog and of the battlefield after it.
  *   5, 6. "siege": (ONLY 5 / 6) both sides by the AI at a Knight castle (Fortifications, moat,
  *                 turrets, captain) and at a Warlock castle: the castle, the catapult, the towers,
  *                 the bridge, Earthquake, with screenshots; battle_auto's time for the same battle.
@@ -94,7 +97,46 @@ typedef struct {
     int tag_shots, anim_shots;
     char seen[16][16];
     int nseen;
+    int ostep, oframes, after_shot; /* options */
 } Script;
+
+/* Mode 8: the battle options dialog by script: screenshot, speed, grid, shadow movement, shadow
+ * cursor, screenshot, a right-click on auto spells, Okay. */
+static int hook_options(Script *s, int phase, BsInput *in)
+{
+    static const signed char what[] = { -1, 0, 3, 4, 5, -2, -3, 6 };
+    WORD x, y;
+    if (phase != BS_PHASE_OPTIONS)
+        return -1;
+    if (++s->oframes < 12 || s->ostep >= (int)sizeof what)
+        return 0;
+    s->oframes = 0;
+    switch (what[s->ostep]) {
+    case -1: shot("dialog"); break;
+    case -2: shot("changed"); break;
+    case -3: /* the tip of auto spell casting (the dialog phase answers it) */
+        if (battlescreen_options_point(2, &x, &y))
+            in->kind = BS_IN_RIGHT, in->x = x, in->y = y;
+        s->ostep++;
+        return in->kind != BS_IN_NONE;
+    default:
+        if (!battlescreen_options_point(what[s->ostep], &x, &y))
+            break;
+        /* press and release on the slot: two inputs, one per call */
+        if (!s->step) {
+            in->kind = BS_IN_DOWN, in->x = x, in->y = y;
+            s->step = 1;
+            s->oframes = 11;
+            return 1;
+        }
+        in->kind = BS_IN_UP, in->x = x, in->y = y;
+        s->step = 0;
+        s->ostep++;
+        return 1;
+    }
+    s->ostep++;
+    return 0;
+}
 
 static void cell_point(int cell, unsigned ba, WORD *x, WORD *y)
 {
@@ -195,7 +237,20 @@ static int hook(void *user, const Battle *b, int phase, BsInput *in)
             s->turns++;
     }
     s->turn_frames++;
-    if (s->mode >= 4) {
+    if (s->mode == 8) {
+        int r = hook_options(s, phase, in);
+        if (r >= 0)
+            return r;
+        if (phase == BS_PHASE_TURN && s->turns == 2 && !s->ostep && s->turn_frames == 2) {
+            in->kind = BS_IN_KEY;
+            in->code = 0x18; /* O: the battle options */
+            return 1;
+        }
+        if (phase == BS_PHASE_TURN && s->ostep && !s->after_shot && s->turn_frames == 2) {
+            s->after_shot = 1;
+            shot("after"); /* no grid, no shading */
+        }
+    } else if (s->mode >= 4 && s->mode != 8) {
         int r = hook_spells(s, b, phase, in);
         if (r >= 0)
             return r;
@@ -626,6 +681,8 @@ static int run(int mode, const char *dir)
     setup.side[0].color = C_BLUE;
     setup.side[0].spread = 1;
     setup.side[0].human = mode != 1;
+    if (mode == 8)
+        mode = 2, sc.mode = 8; /* the human battle, with the options */
     setup.side[0].gold = 5000;
     setup.side[0].can_rehire = 1;
     army_clear(&setup.side[0].army);
@@ -692,8 +749,11 @@ static int run(int mode, const char *dir)
         return 0;
     }
     memset(&c, 0, sizeof c);
-    memset(&sc, 0, sizeof sc);
-    sc.mode = mode;
+    {
+        int was = sc.mode;
+        memset(&sc, 0, sizeof sc);
+        sc.mode = was == 8 ? 8 : mode;
+    }
     sc.last_phase = -1;
     c.dir = dir;
     c.palette = pal;
@@ -702,8 +762,15 @@ static int run(int mode, const char *dir)
     c.trees = mode == 3;
     c.hook = hook;
     c.hook_user = &sc;
-    prefix = mode == 1 ? "ai-" : mode == 2 ? "human-" : mode == 3 ? "retreat-" : mode == 4 ? "spells-" : mode == 5 ? "siegek-"
-                                                                          : mode == 6 ? "siegew-" : "spells2-";
+    if (sc.mode == 8) {
+        static BattleOpts o;
+        o.speed = 4, o.auto_spells = o.grid = o.shadow_move = o.shadow_cursor = 1;
+        c.opts = &o;
+        prefix = "options-";
+    }
+    else
+        prefix = mode == 1 ? "ai-" : mode == 2 ? "human-" : mode == 3 ? "retreat-" : mode == 4 ? "spells-" : mode == 5 ? "siegek-"
+                                                                              : mode == 6 ? "siegew-" : "spells2-";
     c.castle_race = (BYTE)(mode == 5 || mode == 6 ? setup.castle_race : -1);
     if (mode == 7) {
         sc.plan = 9;
@@ -726,6 +793,10 @@ static int run(int mode, const char *dir)
     report(mode == 1 ? "ai" : mode == 2 ? "human" : mode == 3 ? "retreat" : mode == 4 || mode == 7 ? "spells" : "siege", &c, &result,
            us_since(t0) / 1000);
     Printf("         human turns %ld, dialogs %ld\n", (LONG)sc.turns, (LONG)sc.dialogs);
+    if (sc.mode == 8)
+        Printf("         options: changed %ld, speed %ld, auto spells %ld, grid %ld, shadow movement %ld, shadow cursor %ld; dialog steps %ld\n",
+               (LONG)c.opts_changed, (LONG)c.opts->speed, (LONG)c.opts->auto_spells, (LONG)c.opts->grid, (LONG)c.opts->shadow_move,
+               (LONG)c.opts->shadow_cursor, (LONG)sc.ostep);
     if (mode >= 4) {
         int k;
         Printf("         spells cast by the human: %ld, animations seen:", (LONG)sc.casts);
@@ -786,7 +857,7 @@ int main(void)
         PutStr("battleplay: cannot take over the display\n");
         goto out;
     }
-    for (m = 1; m <= 7; m++)
+    for (m = 1; m <= 8; m++)
         if ((!only && m <= 3) || only == m)
             run(m, dir);
     rc = RETURN_OK;

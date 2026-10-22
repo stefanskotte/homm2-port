@@ -263,7 +263,7 @@ static int is_wins(const World *w, int c, uint32_t cond)
 {
     const GameCond *g = &w->cond;
     const Kingdom *k = &w->kingdoms[c];
-    int human = c == w->human, i;
+    int human = k->control == CONTROL_HUMAN, i; /* Kingdom::isControlHuman */
     switch (cond) {
     case GO_WINS_ALL: { /* the kingdoms not lost (Kingdoms::GetNotLossColors) are this one */
         uint8_t m = 0;
@@ -281,9 +281,9 @@ static int is_wins(const World *w, int c, uint32_t cond)
         int hi;
         if (g->win_hero == HERO_UNKNOWN)
             return 0;
-        /* available for hire, or hired by the human player */
+        /* available for hire, or hired by a human player */
         hi = hero_by_id(w, g->win_hero);
-        return hi < 0 || w->heroes[hi].color == w->human;
+        return hi < 0 || (w->heroes[hi].color < 6 && w->kingdoms[w->heroes[hi].color].control == CONTROL_HUMAN);
     }
     case GO_WINS_ARTIFACT:
         for (i = 0; i < w->nheroes; i++) {
@@ -327,7 +327,8 @@ static int is_loss(const World *w, int c, uint32_t cond)
          * an allied computer player to its campaigns; here it holds for the scenarios too
          * (RdHome's hero belongs to the human player's computer ally from the start). */
         hi = hero_by_id(w, g->loss_hero);
-        return hi < 0 || (w->heroes[hi].color < 6 && w->heroes[hi].color != w->human && !(g->friends[c] & (1u << w->heroes[hi].color)));
+        return hi < 0 || (w->heroes[hi].color < 6 && w->kingdoms[w->heroes[hi].color].control == CONTROL_AI &&
+                          !(g->friends[c] & (1u << w->heroes[hi].color)));
     }
     case GO_LOSS_TIME:
         return w->day > g->lparam[0];
@@ -372,21 +373,35 @@ uint32_t gameover_kingdom_loss(const World *w, int c)
     return GO_NONE;
 }
 
-uint32_t gameover_check(World *w, uint8_t *vanquished, const GoHooks *hk)
+/* The lost kingdoms out of the game (Kingdom::RemoveHero / RemoveCastle: a kingdom left with
+ * nothing is out at once), then the colours no longer in the game since the last check: the
+ * ones to announce (not those in skip) into *van. Returns the human colours still in the game. */
+static uint8_t check_colors(World *w, uint8_t skip, uint8_t *van, const GoHooks *hk)
 {
-    uint8_t van = 0;
-    uint32_t res = GO_NONE;
-    int c, h = w->human;
-    /* Kingdom::RemoveHero / RemoveCastle: a kingdom left with nothing is out at once */
+    uint8_t humans = world_human_colors(w), active = 0;
+    int c;
+    *van = 0;
     for (c = 0; c < 6; c++)
         if (gameover_kingdom_is_loss(w, c))
             gameover_kingdom_lost(w, c, hk);
     for (c = 0; c < 6; c++)
-        if ((w->cond.colors & (1u << c)) && !gameover_in_game(w, c)) {
-            if (c != h)
-                van |= (uint8_t)(1u << c);
-            w->cond.colors &= (uint8_t)~(1u << c);
+        if (w->cond.colors & (1u << c)) {
+            if (!gameover_in_game(w, c)) {
+                if (!(skip & (1u << c)))
+                    *van |= (uint8_t)(1u << c);
+                w->cond.colors &= (uint8_t)~(1u << c);
+            } else if (humans & (1u << c))
+                active |= (uint8_t)(1u << c);
         }
+    return active;
+}
+
+uint32_t gameover_check(World *w, uint8_t *vanquished, const GoHooks *hk)
+{
+    uint8_t van;
+    uint32_t res = GO_NONE;
+    int h = w->human;
+    check_colors(w, h < 6 ? (uint8_t)(1u << h) : 0, &van, hk);
     if (vanquished)
         *vanquished = van;
     if (h < 6 && w->kingdoms[h].control != CONTROL_NONE) {
@@ -395,6 +410,39 @@ uint32_t gameover_check(World *w, uint8_t *vanquished, const GoHooks *hk)
             res = gameover_kingdom_wins(w, h);
     }
     return res;
+}
+
+void gameover_check_hot_seat(World *w, int current, GoCheck *out, const GoHooks *hk)
+{
+    uint8_t active;
+    int was_active = current >= 0 && current < 6 && (w->cond.colors & (1u << current));
+    uint32_t res = GO_NONE;
+    memset(out, 0, sizeof *out);
+    /* human players other than the one whose turn it is are announced like computer players;
+     * the current one gets the loss dialog instead */
+    active = check_colors(w, current >= 0 && current < 6 ? (uint8_t)(1u << current) : 0, &out->vanquished, hk);
+    if (!active)
+        res = GO_LOSS_ALL; /* every human player is vanquished: the game is over */
+    else if (current >= 0 && current < 6 && w->kingdoms[current].control == CONTROL_HUMAN) {
+        /* the win and loss conditions of the current player only, wins first */
+        if (!gameover_in_game(w, current))
+            res = GO_LOSS_ALL;
+        else if ((res = gameover_kingdom_wins(w, current)) == GO_NONE) {
+            res = gameover_kingdom_loss(w, current);
+            /* LOSS_TOWN is not supported in multiplayer (fheroes2) */
+            if (res != GO_LOSS_HERO && res != GO_LOSS_TIME && !(res & (GO_LOSS_ENEMY_WINS_TOWN | GO_LOSS_ENEMY_WINS_ARTIFACT |
+                                                                       GO_LOSS_ENEMY_WINS_GOLD)))
+                res = GO_NONE;
+        }
+    }
+    out->cond = res;
+    if (res & GO_LOSS) {
+        /* LOSS_ALL by itself ends the game only when no human player is left */
+        out->end = res != GO_LOSS_ALL || !active;
+        out->dialog = current >= 0 && current < 6 && w->kingdoms[current].control == CONTROL_HUMAN && was_active &&
+                      (res != GO_LOSS_ALL || castles_of(w, current) > 0 || w->kingdoms[current].lost_town_days != 0);
+    } else if (res & GO_WINS)
+        out->end = out->dialog = 1;
 }
 
 int gameover_show_loss_dialog(const World *w, uint32_t cond)

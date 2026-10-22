@@ -237,6 +237,12 @@ static BOOL confirm_quit(void)
     return menu_message(NULL, "Are you sure you want to quit?", DLG_YES_NO) == DLG_BUTTON_YES;
 }
 
+/* fheroes2 Game::MainMenu's settingsArea: the door on the left of the picture. */
+#define DOOR_X 63
+#define DOOR_Y 202
+#define DOOR_W 108
+#define DOOR_H 160
+
 int menu_main(void)
 {
     int state[5] = { 0, 0, 0, 0, 0 }, down = -1, i, result = -1;
@@ -265,13 +271,18 @@ int menu_main(void)
             for (i = 0; i < 5; i++)
                 if (shingle_hit(i, in.x, in.y))
                     hit = i;
+            if (hit < 0 && in_box(in.x, in.y, DOOR_X, DOOR_Y, DOOR_W, DOOR_H))
+                hit = 5; /* the settings */
             if (in.kind == FS_IN_DOWN)
                 down = hit;
             else if (in.kind == FS_IN_UP) {
                 if (hit >= 0 && hit == down)
                     result = hit;
                 down = -1;
-            } else if (in.kind == FS_IN_RIGHT && hit >= 0) {
+            } else if (in.kind == FS_IN_RIGHT && hit == 5)
+                tip("Game Settings", "Change the Amiga settings of the game: the FPS counter, the panel, the music source, the "
+                                     "screen mode, the sound effects' memory.");
+            else if (in.kind == FS_IN_RIGHT && hit >= 0) {
                 static const char *const t[5][2] = {
                     { "New Game", "Start a single or multi-player game." },
                     { "Load Game", "Load a previously saved game." },
@@ -286,6 +297,8 @@ int menu_main(void)
                 for (i = 0; i < 5; i++)
                     if (key_is(&in, shingle_key[i]))
                         result = i;
+                if (key_is(&in, 't'))
+                    result = 5;
             }
             if (result == 2) { /* Game::DisplayHighScores, then the main menu again */
                 hiscore_show(NULL);
@@ -307,7 +320,7 @@ int menu_main(void)
         }
     }
     fs_bank_drop("SHNGANIM"); /* 1.1 MB: only the main menu shows it */
-    return result == 0 ? MM_NEW_GAME : result == 1 ? MM_LOAD_GAME : MM_QUIT;
+    return result == 0 ? MM_NEW_GAME : result == 1 ? MM_LOAD_GAME : result == 5 ? MM_SETTINGS : MM_QUIT;
 }
 
 /* ---------------------------------------------------------------- new game / load game */
@@ -319,14 +332,34 @@ static const Button type_buttons[4] = {
     { "BTNNEWGM", 6, 7, 455, 375 }, /* Cancel */
 };
 
-BOOL menu_game_type(BOOL load)
+/* Game::NewMulti (BTNMP, the original's buttons: Hot Seat, Network; Cancel) and
+ * Game::SelectCountPlayers (BTNHOTST: 2..6 players; Cancel), in the new game menu's place. */
+static const Button multi_buttons[3] = {
+    { "BTNMP", 0, 1, 455, 45 },  /* Hot Seat */
+    { "BTNMP", 2, 3, 455, 110 }, /* Network */
+    { "BTNMP", 8, 9, 455, 375 }, /* Cancel */
+};
+static const Button count_buttons[6] = {
+    { "BTNHOTST", 0, 1, 455, 45 },   /* 2 Players */
+    { "BTNHOTST", 2, 3, 455, 110 },  /* 3 */
+    { "BTNHOTST", 4, 5, 455, 175 },  /* 4 */
+    { "BTNHOTST", 6, 7, 455, 240 },  /* 5 */
+    { "BTNHOTST", 8, 9, 455, 305 },  /* 6 */
+    { "BTNHOTST", 10, 11, 455, 375 }, /* Cancel */
+};
+static const Button *menu_buttons = type_buttons; /* the column shown (menu_pos) */
+static int menu_nbuttons = 4;
+
+/* A column of buttons on REDBACK until one is clicked (keys: keys[i] for button i, Esc the
+ * last); tips[i] their right-click texts. Returns the button. */
+static int button_column(const Button *b, int n, const char *keys, const char *const tips[][2], int phase)
 {
-    Buttons bs = { type_buttons, 4, -1, FALSE, -1 };
+    Buttons bs = { b, n, -1, FALSE, -1 };
     FsInput in;
-    int result = -1;
+    int result = -1, i;
     BOOL used;
-    surfaces();
-    fs_set_phase(MS_PHASE_GAME_TYPE);
+    menu_buttons = b, menu_nbuttons = n;
+    fs_set_phase(phase);
     restore_all();
     put("REDBACK", 0, 405, 5, FALSE);
     buttons_draw(&bs);
@@ -336,37 +369,67 @@ BOOL menu_game_type(BOOL load)
         buttons_update(&bs);
         while (result < 0 && fs_pop(&in)) {
             int k = buttons_input(&bs, &in, &used);
-            if (key_is(&in, 's'))
-                k = 0;
-            else if (key_is(&in, 'c'))
-                k = 1;
-            else if (key_is(&in, 'm'))
-                k = 2;
-            else if (key_code(&in, FS_K_ESC))
-                k = 3;
-            if (in.kind == FS_IN_RIGHT) {
-                static const char *const t[4][2] = {
-                    { "Standard Game", "A single player game playing out a single map." },
-                    { "Campaign Game", "A single player game playing through a series of maps." },
-                    { "Multi-Player Game", "A multi-player game, with several human players competing against each other on a single map." },
-                    { "Cancel", "Cancel back to the main menu." },
-                };
-                int i;
-                for (i = 0; i < 4; i++)
-                    if (button_hit(&type_buttons[i], in.x, in.y))
-                        tip(t[i][0], t[i][1]);
-            }
-            if (k == 1 || k == 2) {
-                menu_message(k == 1 ? "Campaign Game" : "Multi-Player Game",
-                             k == 1 ? "Campaigns are not in this version yet." : "Multi-player games are not in this version yet.", DLG_OK);
-                k = -1;
-            }
-            if (k == 0 || k == 3)
+            for (i = 0; keys[i]; i++)
+                if (key_is(&in, keys[i]))
+                    k = i;
+            if (key_code(&in, FS_K_ESC))
+                k = n - 1;
+            if (in.kind == FS_IN_RIGHT)
+                for (i = 0; i < n; i++)
+                    if (button_hit(&b[i], in.x, in.y))
+                        tip(tips[i][0], tips[i][1]);
+            if (k >= 0)
                 result = k;
         }
     }
-    (void)load;
-    return result == 0;
+    return result;
+}
+
+int menu_game_type(BOOL load)
+{
+    static const char *const t[4][2] = {
+        { "Standard Game", "A single player game playing out a single map." },
+        { "Campaign Game", "A single player game playing through a series of maps." },
+        { "Multi-Player Game", "A multi-player game, with several human players competing against each other on a single map." },
+        { "Cancel", "Cancel back to the main menu." },
+    };
+    static const char *const tm[3][2] = {
+        { "Hot Seat", "Play a Hot Seat game, where 2 to 6 players play on the same computer, switching into the 'Hot Seat' when it is their turn." },
+        { "Network", "Play a network game, where 2 players use their own computers connected through a LAN." },
+        { "Cancel", "Cancel back to the main menu." },
+    };
+    static const char *const tc[6][2] = {
+        { "2 Players", "Play with 2 human players, and optionally, up to 4 additional computer players." },
+        { "3 Players", "Play with 3 human players, and optionally, up to 3 additional computer players." },
+        { "4 Players", "Play with 4 human players, and optionally, up to 2 additional computer players." },
+        { "5 Players", "Play with 5 human players, and optionally, up to 1 additional computer player." },
+        { "6 Players", "Play with 6 human players." },
+        { "Cancel", "Cancel back to the main menu." },
+    };
+    int k;
+    surfaces();
+    for (;;) {
+        k = button_column(type_buttons, 4, "scm", t, MS_PHASE_GAME_TYPE);
+        if (k == 1) {
+            menu_message("Campaign Game", "Campaigns are not in this version yet.", DLG_OK);
+            continue;
+        }
+        if (k != 2)
+            return k == 0 ? 1 : 0;
+        /* Game::NewMulti / LoadMulti */
+        for (;;) {
+            k = button_column(multi_buttons, 3, "hn", tm, MS_PHASE_MULTI);
+            if (k != 1)
+                break;
+            menu_message("Network", "Network games are not available on the Amiga.", DLG_OK);
+        }
+        if (k == 2)
+            return 0; /* fheroes2: back to the main menu */
+        if (load)
+            return 2; /* the hot seat saves */
+        k = button_column(count_buttons, 6, "23456", tc, MS_PHASE_PLAYERS);
+        return k < 5 ? k + 2 : 0;
+    }
 }
 
 /* ---------------------------------------------------------------- the game setup */
@@ -392,6 +455,27 @@ static const Button setup_buttons[3] = {
 static const MapInfo *set_mi;
 static WorldSetup *set_st;
 static int set_players[6], set_nplayers;
+static int set_humans;      /* 1: standard; 2..6: hot seat, setup->humans */
+static int set_selected = -1; /* hot seat: the player clicked first (PlayersInfo currentSelectedPlayer) */
+
+/* The setup's players for maps[k]: the defaults, and for hot seat its human colours. */
+static void setup_for_map(WorldSetup *st)
+{
+    int c;
+    menu_setup_default(set_mi, st);
+    set_selected = -1;
+    if (set_humans < 2)
+        return;
+    st->humans = mapinfo_hot_seat_humans(set_mi, set_humans);
+    for (c = 5; c >= 0; c--)
+        if (st->humans & (1u << c))
+            st->human = (uint8_t)c;
+}
+
+static BOOL is_human(int c)
+{
+    return set_humans >= 2 ? (set_st->humans & (1u << c)) != 0 : c == set_st->human;
+}
 
 void menu_setup_default(const MapInfo *mi, WorldSetup *st)
 {
@@ -470,10 +554,19 @@ static void setup_draw(void)
     for (i = set_nplayers - 1; i >= 0; i--) {
         int c = set_players[i];
         WORD x = (WORD)(SET_INFO_X + step4player(i, 62, set_nplayers));
-        unsigned icon = (c == set_st->human ? 9 : (set_mi->computers & ~set_mi->humans & (1u << c)) ? 15 : 3) + c + 24;
+        unsigned icon = (is_human(c) ? 9 : (set_mi->computers & ~set_mi->humans & (1u << c)) ? 15 : 3) + c + 24;
         const char *rn;
         put("NGEXTRA", 60, (WORD)(x - 5), (WORD)(SET_OPP_Y + 3), FALSE);
         put("NGEXTRA", icon, x, SET_OPP_Y, FALSE);
+        if (c == set_selected) { /* DrawBorder(selection, 214) */
+            const SpriteRec *r = fs_sprite("NGEXTRA", icon);
+            UBYTE col = fs_nearest(0xF8, 0xE0, 0x40);
+            WORD w = r ? (WORD)r->w : 62, h = r ? (WORD)r->h : 45;
+            fs_fill(C, x, SET_OPP_Y, w, 1, col);
+            fs_fill(C, x, (WORD)(SET_OPP_Y + h - 1), w, 1, col);
+            fs_fill(C, x, SET_OPP_Y, 1, h, col);
+            fs_fill(C, (WORD)(x + w - 1), SET_OPP_Y, 1, h, col);
+        }
         fs_text_centre(C, (WORD)(x + 2), 58, (WORD)(SET_OPP_Y + 45 + 1), colour_names[c], UI_FONT_SMALL, UI_TEXT_WHITE);
         put("NGEXTRA", 61, (WORD)(x - 5), (WORD)(SET_CLASS_Y + 3), FALSE);
         put("NGEXTRA", class_icon(c), x, SET_CLASS_Y, FALSE);
@@ -489,7 +582,28 @@ static void setup_draw(void)
 
 static BOOL menu_scenarios(const MapListEntry *maps, int nmaps, int *map);
 
-BOOL menu_setup(const MapListEntry *maps, int nmaps, int *map, WorldSetup *st)
+/* PlayersInfo::SwapPlayers: two players of the same control swap their races (where both may
+ * change), a human and a computer player their control where both colours allow either. */
+static BOOL swap_players(int a, int b)
+{
+    uint8_t both = mapinfo_comp_human(set_mi);
+    if (is_human(a) != is_human(b)) {
+        if (!(both & (1u << a)) || !(both & (1u << b)))
+            return FALSE;
+        set_st->humans ^= (uint8_t)((1u << a) | (1u << b));
+    }
+    if (mapinfo_race_choosable(set_mi, (unsigned)a) && mapinfo_race_choosable(set_mi, (unsigned)b)) {
+        uint8_t r = set_st->race[a];
+        set_st->race[a] = set_st->race[b];
+        set_st->race[b] = r;
+    }
+    for (a = 5; a >= 0; a--)
+        if (set_st->humans & (1u << a))
+            set_st->human = (uint8_t)a;
+    return TRUE;
+}
+
+BOOL menu_setup(const MapListEntry *maps, int nmaps, int *map, int players, WorldSetup *st)
 {
     Buttons bs = { setup_buttons, 3, -1, FALSE, -1 };
     FsInput in;
@@ -500,7 +614,8 @@ BOOL menu_setup(const MapListEntry *maps, int nmaps, int *map, WorldSetup *st)
         *map = 0;
     set_mi = &maps[*map].mi;
     set_st = st;
-    menu_setup_default(set_mi, st);
+    set_humans = players;
+    setup_for_map(st);
     setup_players();
     current = *map;
     fs_set_phase(MS_PHASE_SETUP);
@@ -526,7 +641,7 @@ BOOL menu_setup(const MapListEntry *maps, int nmaps, int *map, WorldSetup *st)
                     /* The map is changed: the players get their defaults again. */
                     *map = m;
                     set_mi = &maps[m].mi;
-                    menu_setup_default(set_mi, st);
+                    setup_for_map(st);
                     setup_players();
                 }
                 current = *map;
@@ -571,7 +686,14 @@ BOOL menu_setup(const MapListEntry *maps, int nmaps, int *map, WorldSetup *st)
             for (i = 0; i < set_nplayers; i++) {
                 int c = set_players[i];
                 WORD x = (WORD)(SET_INFO_X + step4player(i, 62, set_nplayers));
-                if (in_box(in.x, in.y, x, SET_OPP_Y, 62, 45) && (set_mi->humans & (1u << c)) && st->human != c) {
+                if (in_box(in.x, in.y, x, SET_OPP_Y, 62, 45) && set_humans >= 2) {
+                    /* multiplayer: select, unselect, or swap with the one selected */
+                    if (set_selected < 0)
+                        set_selected = c;
+                    else if (set_selected == c || swap_players(c, set_selected))
+                        set_selected = -1;
+                    redraw = TRUE;
+                } else if (in_box(in.x, in.y, x, SET_OPP_Y, 62, 45) && (set_mi->humans & (1u << c)) && st->human != c) {
                     st->human = (uint8_t)c; /* single player: the clicked colour becomes the human */
                     redraw = TRUE;
                 } else if (in_box(in.x, in.y, x, SET_CLASS_Y, 62, 45) && mapinfo_race_choosable(set_mi, (unsigned)c)) {
@@ -1064,7 +1186,10 @@ BOOL menu_pos(int what, int arg, WORD *x, WORD *y)
         *y = (WORD)(r->oy + r->h / 2);
         return TRUE;
     }
-    case MP_TYPE_BUTTON: return arg >= 0 && arg < 4 && centre_of(&type_buttons[arg], x, y);
+    case MP_TYPE_BUTTON: return arg >= 0 && arg < menu_nbuttons && centre_of(&menu_buttons[arg], x, y);
+    case MP_MAIN_SETTINGS:
+        *x = DOOR_X + DOOR_W / 2, *y = DOOR_Y + DOOR_H / 2;
+        return TRUE;
     case MP_SETUP_SELECT: return centre_of(&setup_buttons[0], x, y);
     case MP_SETUP_OK: return centre_of(&setup_buttons[1], x, y);
     case MP_SETUP_CANCEL: return centre_of(&setup_buttons[2], x, y);

@@ -32,7 +32,7 @@ static const struct {
     { SET_HERO_SPEED, "Hero Speed", "Change the speed at which your heroes move on the main screen." },
     { SET_ENEMY_SPEED, "Enemy Speed", "Sets the speed that computer heroes move at. You can also elect not to view computer movement at all." },
     { SET_SCROLL_SPEED, "Scroll Speed", "Change the speed at which you scroll the main screen." },
-    { SET_PANEL, "Panel", "Amiga: the adventure screen's panel when a game starts, the full panel or the mini strip (the toggle button switches it in the game)." },
+    { -1, "Amiga Settings", "The Amiga's own settings: the FPS counter, the panel at the start, the music source, the screen mode, the sound effects' memory." },
     { SET_BATTLES, "Battles", "Toggle instant battle mode: the computer fights your battles." },
     { SET_BATTLE_GRID, "Battle Grid", "Toggle the hex grid on the battlefield." },
 };
@@ -56,7 +56,7 @@ static void slot_icon(int i, const char **bank, unsigned *index)
     case SET_HERO_SPEED:
     case SET_ENEMY_SPEED: *index = v >= 4 ? (unsigned)(3 + v / 2) : v > 0 ? 4u : 9u; break;
     case SET_SCROLL_SPEED: *index = (unsigned)(3 + v); break;
-    case SET_PANEL: *index = v == PANEL_MINI ? 15 : 16; break;
+    case -1: *index = 16; break; /* fheroes2's Interface Settings icon */
     case SET_BATTLES: *bank = v ? "CSPANEL" : "SPANEL", *index = v ? 7 : 18; break;
     default: *bank = "CSPANEL", *index = v ? 9 : 8; break; /* the grid */
     }
@@ -85,7 +85,7 @@ static void slot_value(int i, char *s, int n)
             snprintf(s, (size_t)n, "%d", v);
         break;
     case SET_SCROLL_SPEED: snprintf(s, (size_t)n, "%s", scroll[v >= 1 && v <= 4 ? v : 2]); break;
-    case SET_PANEL: snprintf(s, (size_t)n, v == PANEL_MINI ? "Mini" : "Full"); break;
+    case -1: snprintf(s, (size_t)n, "Settings"); break;
     case SET_BATTLES: snprintf(s, (size_t)n, v ? "Auto Resolve" : "Manual"); break;
     default: snprintf(s, (size_t)n, v ? "On" : "Off"); break;
     }
@@ -189,7 +189,17 @@ BOOL options_system(void (*apply)(void))
                     draw_ok(FALSE);
                 if (h == down && h == 9)
                     done = TRUE;
-                else if (h == down && h >= 0) {
+                else if (h == down && h >= 0 && slots[h].id < 0) {
+                    /* the Amiga settings over System Options, then this window again */
+                    if (options_amiga(apply))
+                        changed = TRUE;
+                    fs_set_phase(OPT_PHASE);
+                    fs_copy(C, B, 0, 0, FS_W, FS_H);
+                    for (i = 0; i < 9; i++)
+                        draw_slot(i);
+                    fs_mark_all();
+                    fs_flush_input();
+                } else if (h == down && h >= 0) {
                     int id = slots[h].id;
                     if (id == SET_HERO_SPEED) /* fheroes2: HeroesMoveSpeed() % 10 + 1 */
                         settings_set(id, settings_get(id) % 10 + 1);
@@ -219,4 +229,244 @@ BOOL options_system(void (*apply)(void))
     }
     fs_set_phase(0);
     return changed;
+}
+
+/* ---------------------------------------------------------------- the Amiga settings */
+
+/* A list in the save / load window of the original game (REQBKG with its shadow, the REQUEST
+ * buttons and arrows, ESCROLL's slider; menuscreen.c's file list): one row per entry of
+ * am_entries[] below, its name on the left and its value on the right, the selected entry's line
+ * in the field under the list. A click on a row selects it and takes the next value; a
+ * right-click explains it. Okay keeps the changes, Cancel (Esc) takes them back. A new
+ * entry is one line in am_entries[] (and its settings.c entry); more than AM_ROWS scroll. */
+#define AM_X 131 /* (640 - 377) / 2 */
+#define AM_Y 58  /* (480 - 364) / 2 */
+#define AM_ROWS 11
+#define AM_ROW_H 19
+#define AM_LIST_X (AM_X + 40)
+#define AM_LIST_Y (AM_Y + 55)
+#define AM_LIST_W 265
+#define AM_FIELD_X (AM_X + 42)
+#define AM_FIELD_Y (AM_Y + 286)
+
+static const struct {
+    int id;
+    const char *name, *line, *tip;
+    const char *only; /* a setting with one value for now: why (the message of a click) */
+} am_entries[] = {
+    { SET_FPS, "FPS Counter", "Frames per second on the adventure map",
+      "Amiga: show the frames drawn per second in the top left corner of the adventure map, with the frames that came "
+      "late in that second (the display runs at 50 frames, a late one waits for the next).", NULL },
+    { SET_PANEL, "Panel at Start", "The panel when a game starts",
+      "Amiga: the adventure screen's panel when a game starts, the full panel or the mini strip (the arrow button on it "
+      "switches between them in the game, F hides it).", NULL },
+    { SET_MUSIC_SOURCE, "Music Source", "MOD; CD audio and MIDI not available",
+      "Where the music comes from: Protracker modules (MOD) of the music pack. CD audio and MIDI are not available in "
+      "this version.", "Only Protracker modules (MOD) can be played in this version: CD audio and MIDI are not available yet." },
+    { SET_SCREEN, "Screen Mode", "AGA; OCS/ECS and RTG not available",
+      "The display: AGA (A1200, A4000, CD32), 640 x 480 in 256 colours. The OCS/ECS and RTG (graphics card) displays are "
+      "not available in this version.", "Only the AGA display is available in this version: OCS/ECS and RTG are not available yet." },
+    { SET_SFX_CACHE, "Effects Memory", "Chip RAM for sound effects (next start)",
+      "Amiga: the chip RAM kept for the sound effects, off or 100 to 400 KB. More keeps more effects loaded; less leaves "
+      "more room for the battle and castle screens. Takes effect at the next start of the game.", NULL },
+};
+#define AM_N ((int)(sizeof am_entries / sizeof *am_entries))
+
+static int am_top, am_cur;
+static BOOL am_down[4]; /* Okay, Cancel, up, down: drawn pressed */
+
+static const struct {
+    UWORD released, pressed;
+    WORD x, y;
+} am_buttons[4] = {
+    { 1, 2, AM_X + 34, AM_Y + 315 },  /* Okay */
+    { 3, 4, AM_X + 244, AM_Y + 315 }, /* Cancel */
+    { 5, 6, AM_X + 327, AM_Y + 55 },  /* up */
+    { 7, 8, AM_X + 327, AM_Y + 257 }, /* down */
+};
+
+static void am_value(int i, char *s, int n)
+{
+    int id = am_entries[i].id, v = settings_get(id);
+    switch (id) {
+    case SET_FPS: snprintf(s, (size_t)n, v ? "On" : "Off"); break;
+    case SET_PANEL: snprintf(s, (size_t)n, v == PANEL_MINI ? "Mini" : "Full"); break;
+    case SET_MUSIC_SOURCE: snprintf(s, (size_t)n, "MOD"); break;
+    case SET_SCREEN: snprintf(s, (size_t)n, "AGA"); break;
+    case SET_SFX_CACHE:
+        if (v)
+            snprintf(s, (size_t)n, "%d KB", v * (int)(SFX_CACHE_STEP / 1024));
+        else
+            snprintf(s, (size_t)n, "Off");
+        break;
+    default: {
+        const char *t = settings_value_name(id);
+        if (t)
+            snprintf(s, (size_t)n, "%s", t);
+        else
+            snprintf(s, (size_t)n, "%d", v);
+    }
+    }
+}
+
+static BOOL am_button_hit(int b, WORD x, WORD y)
+{
+    const SpriteRec *r = fs_sprite("REQUEST", am_buttons[b].released);
+    return r && in_box(x, y, am_buttons[b].x, am_buttons[b].y, (WORD)r->w, (WORD)r->h);
+}
+
+static void am_draw(void)
+{
+    int i, b;
+    FsRect cl = { AM_LIST_X, AM_LIST_Y, AM_LIST_X + AM_LIST_W, AM_LIST_Y + AM_ROWS * AM_ROW_H };
+    fs_copy(C, B, AM_X - 16, AM_Y, 377 + 32, 364 + 16);
+    fs_draw(C, "REQBKG", 1, AM_X - 16, AM_Y + 16, FALSE); /* the shadow */
+    fs_draw(C, "REQBKG", 0, AM_X, AM_Y, FALSE);
+    for (b = 0; b < 4; b++)
+        fs_draw(C, "REQUEST", am_down[b] ? am_buttons[b].pressed : am_buttons[b].released, am_buttons[b].x, am_buttons[b].y, FALSE);
+    fs_text_centre(C, AM_X, 377, AM_Y + 28, "Amiga Settings", UI_FONT_NORMAL, UI_TEXT_YELLOW);
+    for (i = 0; i < AM_ROWS && am_top + i < AM_N; i++) {
+        int k = am_top + i, col = k == am_cur ? UI_TEXT_YELLOW : UI_TEXT_WHITE;
+        WORD y = (WORD)(AM_LIST_Y + i * AM_ROW_H + 2);
+        char v[24];
+        fs_text_clip(C, &cl, AM_LIST_X + 5, y, am_entries[k].name, UI_FONT_NORMAL, col);
+        am_value(k, v, sizeof v);
+        fs_text_clip(C, &cl, (WORD)(AM_LIST_X + AM_LIST_W - 3 - (WORD)text_width(v, UI_FONT_NORMAL)), y, v, UI_FONT_NORMAL, col);
+    }
+    fs_draw(C, "ESCROLL", 3, AM_X + 330, (WORD)(AM_Y + 73 + (AM_N > AM_ROWS ? (LONG)am_top * (180 - 17) / (AM_N - AM_ROWS) : 0)), FALSE);
+    if (am_cur >= 0 && am_cur < AM_N) {
+        FsRect fc = { AM_FIELD_X, AM_FIELD_Y, AM_FIELD_X + 260, AM_FIELD_Y + 16 };
+        WORD tw = (WORD)text_width(am_entries[am_cur].line, UI_FONT_SMALL);
+        fs_text_clip(C, &fc, (WORD)(AM_FIELD_X + 4 + (252 > tw ? (252 - tw) / 2 : 0)), AM_FIELD_Y + 4, am_entries[am_cur].line,
+                     UI_FONT_SMALL, UI_TEXT_WHITE);
+    }
+    fs_mark(AM_X - 16, AM_Y, 377 + 32, 364 + 16);
+}
+
+static int am_row_at(WORD x, WORD y)
+{
+    int r;
+    if (!in_box(x, y, AM_LIST_X, AM_LIST_Y, AM_LIST_W, AM_ROWS * AM_ROW_H))
+        return -1;
+    r = am_top + (y - AM_LIST_Y) / AM_ROW_H;
+    return r < AM_N ? r : -1;
+}
+
+static void am_message(const char *title, const char *body, int buttons)
+{
+    static DlgSpec s;
+    memset(&s, 0, sizeof s);
+    s.title = title;
+    s.body = body;
+    s.buttons = buttons;
+    fs_dialog(&s, OPT_AMIGA_PHASE);
+}
+
+BOOL options_amiga_pos(int what, WORD *x, WORD *y)
+{
+    if (what >= 0 && what < AM_N) {
+        if (what < am_top || what >= am_top + AM_ROWS)
+            return FALSE;
+        *x = AM_LIST_X + AM_LIST_W / 2, *y = (WORD)(AM_LIST_Y + (what - am_top) * AM_ROW_H + AM_ROW_H / 2);
+    } else if (what == OPT_AMIGA_OK || what == OPT_AMIGA_CANCEL) {
+        int b = what == OPT_AMIGA_OK ? 0 : 1;
+        *x = (WORD)(am_buttons[b].x + 48), *y = (WORD)(am_buttons[b].y + 12);
+    } else
+        return FALSE;
+    return TRUE;
+}
+
+BOOL options_amiga(void (*apply)(void))
+{
+    BYTE before[SET_COUNT];
+    FsInput in;
+    BOOL done = FALSE, ok = FALSE, changed = FALSE;
+    int down = -1, i;
+    C = fs_comp();
+    B = fs_back();
+    for (i = 0; i < SET_COUNT; i++)
+        before[i] = (BYTE)settings_get(i);
+    am_top = 0;
+    am_cur = 0;
+    memset(am_down, 0, sizeof am_down);
+    fs_set_phase(OPT_AMIGA_PHASE);
+    am_draw();
+    fs_flush_input();
+    while (!done) {
+        BOOL redraw = FALSE;
+        fs_frame();
+        if (down >= 0 && down < 4 && am_down[down] != (fs_lmb() && am_button_hit(down, fs_mouse_x(), fs_mouse_y()))) {
+            am_down[down] ^= 1;
+            redraw = TRUE;
+        }
+        while (!done && fs_pop(&in)) {
+            int b, r = am_row_at(in.x, in.y);
+            if (in.kind == FS_IN_KEY) {
+                UWORD k = in.code & 0x7F;
+                if (k == FS_K_RETURN || k == FS_K_ENTER)
+                    done = ok = TRUE;
+                else if (k == FS_K_ESC)
+                    done = TRUE;
+                else if (k == FS_K_UP && am_cur > 0)
+                    am_cur--, redraw = TRUE;
+                else if (k == FS_K_DOWN && am_cur < AM_N - 1)
+                    am_cur++, redraw = TRUE;
+                if (am_cur < am_top)
+                    am_top = am_cur;
+                if (am_cur >= am_top + AM_ROWS)
+                    am_top = am_cur - AM_ROWS + 1;
+            } else if (in.kind == FS_IN_DOWN) {
+                down = -1;
+                for (b = 0; b < 4; b++)
+                    if (am_button_hit(b, in.x, in.y))
+                        down = b, am_down[b] = TRUE, redraw = TRUE;
+                if (down < 0 && r >= 0)
+                    down = 10 + r;
+            } else if (in.kind == FS_IN_UP) {
+                if (down >= 0 && down < 4) {
+                    am_down[down] = FALSE;
+                    redraw = TRUE;
+                    if (am_button_hit(down, in.x, in.y)) {
+                        if (down == 0)
+                            done = ok = TRUE;
+                        else if (down == 1)
+                            done = TRUE;
+                        else if (down == 2 && am_top > 0)
+                            am_top--;
+                        else if (down == 3 && am_top < AM_N - AM_ROWS)
+                            am_top++;
+                    }
+                } else if (down >= 10 && r == down - 10) {
+                    am_cur = r;
+                    if (am_entries[r].only)
+                        am_message(am_entries[r].name, am_entries[r].only, DLG_OK);
+                    else {
+                        settings_cycle(am_entries[r].id);
+                        changed = TRUE;
+                        if (apply)
+                            apply();
+                    }
+                    redraw = TRUE;
+                }
+                down = -1;
+            } else if (in.kind == FS_IN_RIGHT) {
+                if (r >= 0)
+                    am_message(am_entries[r].name, am_entries[r].tip, DLG_NO_BUTTONS);
+                else if (am_button_hit(0, in.x, in.y))
+                    am_message("Okay", "Keep the changes.", DLG_NO_BUTTONS);
+                else if (am_button_hit(1, in.x, in.y))
+                    am_message("Cancel", "Take the changes back.", DLG_NO_BUTTONS);
+            }
+        }
+        if (redraw && !done)
+            am_draw();
+    }
+    if (!ok && changed) { /* Cancel: as it was */
+        for (i = 0; i < SET_COUNT; i++)
+            settings_set(i, before[i]);
+        if (apply)
+            apply();
+    }
+    fs_set_phase(0);
+    return ok && changed;
 }

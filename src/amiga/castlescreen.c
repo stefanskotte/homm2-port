@@ -34,6 +34,7 @@
 #include "castleinfo.h"
 #include "dialog.h"
 #include "display.h"
+#include "fpsmeter.h"
 #include "fscreen.h"
 #include "heroscreen.h"
 #include "pointer.h"
@@ -816,7 +817,7 @@ static void build_list(UWORD *list, UBYTE *buf, int field)
     for (p = 1; p <= 17; p++)
         cop_move(&c, R_COLOR + 2 * p, cycle_lo[p]);
     cop_move(&c, R_BPLCON3, 0x0C80);
-    cop_move(&c, R_BPLCON4, 0x00FF);
+    cop_move(&c, R_BPLCON4, fps_bplcon4()); /* the pointer's bank, the FPS counter's */
     cop_move(&c, R_DIWSTRT, DISP_DIWSTRT);
     cop_move(&c, R_DIWSTOP, DISP_DIWSTOP);
     cop_move(&c, R_DIWHIGH, DISP_DIWHIGH);
@@ -827,7 +828,8 @@ static void build_list(UWORD *list, UBYTE *buf, int field)
     for (p = 0; p < 8; p++)
         cop_ptr(&c, R_BPLPT + 4 * p, buf + field * LINE + p * PROW);
     for (n = 0; n < 8; n++)
-        cop_ptr(&c, R_SPRPT + 4 * n, n == UI_POINTER_SPRITE && ctx->pointer ? pointer_sprite(field) : (UWORD *)null_sprite);
+        cop_ptr(&c, R_SPRPT + 4 * n, n == UI_POINTER_SPRITE && ctx->pointer ? pointer_sprite(field)
+                                     : n == FPS_SPRITE && fps_sprite(field) ? fps_sprite(field) : (UWORD *)null_sprite);
     cop_end(&c);
 }
 
@@ -890,8 +892,11 @@ static void cs_frame(void)
     st_us += us;
     if (us > st_worst)
         st_worst = us;
-    if (us > FRAME_MS * 1000UL || display_frames() - f0 > FRAME_MS / 20)
+    if (us > FRAME_MS * 1000UL || display_frames() - f0 > FRAME_MS / 20) {
         st_late++;
+        fps_tick(TRUE);
+    } else
+        fps_tick(FALSE);
 }
 
 /* ---------------------------------------------------------------- input */

@@ -8,7 +8,7 @@
 
 void menu_write(Agg *const *aggs, int naggs, const Quant *q, const char *(*outpath)(const char *name))
 {
-    static const char *const icns[] = { "HEROES", "BTNSHNGL", "SHNGANIM", "REDBACK", "BTNNEWGM", "NGHSBKG", "NGEXTRA",
+    static const char *const icns[] = { "HEROES", "BTNSHNGL", "SHNGANIM", "REDBACK", "BTNNEWGM", "BTNMP", "BTNHOTST", "NGHSBKG", "NGEXTRA",
                                         "REQSBKG", "REQUESTS", "REQBKG", "REQUEST", "ESCROLL", "CPANBKG", "CPANEL",
                                         /* the kingdom overview (with the small artifacts and skills of its hero rows) */
                                         "OVERBACK", "OVERVIEW", "SCROLL", "ARTFX", "MINISS",

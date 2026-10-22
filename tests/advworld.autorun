@@ -1,0 +1,7 @@
+FailAt 1000
+CD HOMM2:
+Stack 65536
+; View All (and zoomed) on a small and an extra large map
+scroll data MAP=maps/PANDAMON.MP2 ADVTEST=WORLD LABEL=s >HOMM2:out/small.txt
+scroll data MAP=maps/GrimReap.MP2 ADVTEST=WORLD >HOMM2:out/xl.txt
+Echo >HOMM2:out/done "ok"

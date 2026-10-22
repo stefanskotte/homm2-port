@@ -28,6 +28,7 @@ Pool sprite_pool, tile_pool;
 
 static UBYTE *bank[BANK_COUNT]; /* graphics banks (<ICN>.obj) by bank number, loaded on demand */
 static UWORD *id_of;            /* [BANK_COUNT][256]: sprite id + 1 */
+static UWORD *src_of;           /* per sprite id: bank << 8 | image index */
 static char bank_dir[128];
 static UWORD *anim_ids;     /* frame ids of all animations */
 static UWORD nanims, nanim_ids;
@@ -96,8 +97,9 @@ BOOL load_install_early(const char *dir)
     anims = AllocVec(1024 * sizeof(AnimRec), MEMF_CLEAR);
     anim_ids = AllocVec(MAX_SPRITES * sizeof(UWORD), MEMF_CLEAR);
     id_of = AllocVec(BANK_COUNT * 256 * sizeof(UWORD), MEMF_CLEAR);
+    src_of = AllocVec(MAX_SPRITES * sizeof(UWORD), MEMF_CLEAR);
     strncpy(bank_dir, dir, sizeof bank_dir - 1);
-    if (!sprites || !anim_of || !anims || !anim_ids || !id_of)
+    if (!sprites || !anim_of || !anims || !anim_ids || !id_of || !src_of)
         return fail("out of memory for the asset tables");
     return TRUE;
 }
@@ -175,7 +177,13 @@ static LONG sprite_for(const char *dir, unsigned t, unsigned i)
     r->shadow = shadow != NO_DATA ? shadow - start : NO_DATA;
     r->len = end - start;
     id_of[t * 256 + i] = (UWORD)(++nsprites);
+    src_of[nsprites - 1] = (UWORD)(t << 8 | i);
     return nsprites - 1;
+}
+
+UWORD sprite_source(UWORD id)
+{
+    return id < nsprites ? src_of[id] : 0;
 }
 
 LONG sprite_id(unsigned bank_no, unsigned index)
@@ -184,6 +192,7 @@ LONG sprite_id(unsigned bank_no, unsigned index)
 }
 
 #define SPARE_PARTS 8192 /* room for tiles rebuilt during the game (scene_update_tile) */
+#define OBJ_BOAT_TYPE 171 /* MP2::OBJ_BOAT */
 static ULONG nparts_used, nparts_cap;
 
 /* The scene parts of map tile i, appended at np. */
@@ -201,6 +210,8 @@ static ULONG scene_tile(const Map *m, ULONG i, ULONG np)
         LONG id;
         if (p->icn_type == ICN_MINIHERO || p->icn_type == ICN_MONS32)
             continue; /* hero markers and monster icons: drawn as movers (mapcomp.h) */
+        if (p->icn_type == ICN_BOAT32 || (t->object_type == OBJ_BOAT_TYPE && p == mp2_main_part(m, t)))
+            continue; /* boats too (the map file's own are another sprite: fheroes2 draws BOAT32) */
         id = sprite_for(bank_dir, p->icn_type, p->index);
         if (id < 0)
             continue;
@@ -286,6 +297,8 @@ void assets_free(void)
     FreeVec(anims);
     FreeVec(anim_ids);
     FreeVec(id_of);
+    FreeVec(src_of);
+    src_of = NULL;
     FreeVec(scene);
     FreeVec(parts);
     if (sprite_pool.mem)

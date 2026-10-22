@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "acttext.h"
+#include "advmap.h"
 #include "ground.h"
 #include "mageguild.h"
 #include "mapedit.h"
@@ -336,34 +337,18 @@ int castle_buy_boat(World *w, int castle, int32_t *changed, int max)
 {
     Castle *c = &w->castles[castle];
     Kingdom *k;
-    MapPart p;
-    uint32_t uid = 0;
-    int tile, i;
+    int tile, n = 0;
     if (!(c->buildings & BUILD_SHIPYARD) || c->color >= 6 || castle_has_boat(w, castle) || (tile = castle_boat_tile(w, castle)) < 0)
         return 0;
     k = &w->kingdoms[c->color];
     if (k->res[RS_GOLD] < BOAT_COST_GOLD || k->res[RS_WOOD] < BOAT_COST_WOOD)
         return 0;
-    for (i = 0; i < w->map.num_parts; i++)
-        if (w->map.parts[i].uid > uid)
-            uid = w->map.parts[i].uid;
-    memset(&p, 0, sizeof p);
-    p.icn_type = ICN_BOAT32;
-    p.index = 18; /* Tile::setBoat( Direction::RIGHT ) */
-    p.layer = L_OBJECT;
-    p.uid = uid + 1;
-    if (!map_add_part(&w->map, tile, &p))
+    /* Tile::setBoat( Direction::RIGHT, kingdom.GetColor() ) */
+    if (!advmap_put_boat(w, tile, D_RIGHT, c->color, changed, &n, max))
         return 0;
     k->res[RS_GOLD] -= BOAT_COST_GOLD;
     k->res[RS_WOOD] -= BOAT_COST_WOOD;
-    w->map.tiles[tile].object_type = OBJ_BOAT;
-    {
-        int32_t one = tile;
-        map_refresh_tiles(w, &one, 1);
-    }
-    if (max > 0)
-        changed[0] = tile;
-    return 1;
+    return n ? n : 1;
 }
 
 /* ---------------------------------------------------------------- the castle on the map */

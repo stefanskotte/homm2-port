@@ -65,6 +65,10 @@ int fog_clear_radius(Fog *f, int x, int y, int radius, uint8_t colour);
 /* The same for a friends mask (FOG_BIT of each allied colour; see the alliance TODO). */
 int fog_clear_mask(Fog *f, int x, int y, int radius, uint8_t mask);
 
+/* World::ActionForMagellanMaps: every water tile of the map revealed for colour (Tile::ClearFog,
+ * then the directions of the whole map). Returns the number of tiles revealed. */
+int fog_clear_water(Fog *f, const Map *m, uint8_t colour);
+
 /* Maps::getFogTileCountToBeRevealed: how many tiles a clearing would reveal (AI use). */
 int fog_count_to_reveal(const Fog *f, int x, int y, int radius, uint8_t colour);
 
@@ -79,6 +83,10 @@ void fog_update_dirs(Fog *f, int x0, int y0, int x1, int y1);
 void fog_update_all_dirs(Fog *f);
 /* Change the view colour (hot seat: the player whose turn it is) and rebuild dir[]. */
 void fog_set_view(Fog *f, uint8_t view_colour);
+/* The same for a mask of FOG_BIT colours: a tile is clear where any of them sees it (Tile::isFog
+ * of a colour set; the computer players' turns in a hot seat game: all the humans). Mask 0
+ * fogs every tile (updateFogDirectionsInArea for no colour: between two hot seat players). */
+void fog_set_view_mask(Fog *f, uint8_t mask);
 
 /* Heroes::GetScoutingDistance: 4 + Scouting (basic 1, advanced 2, expert 3) + 1 for a
  * Telescope (the bonus is not cumulative: several Telescopes still give 1). */

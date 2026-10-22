@@ -399,6 +399,7 @@ static int run(const char *path, uint32_t seed, int all)
     nflagged = 0;
     if (world_load(w, d, len, is_pol(path), seed) != 0 || w->nheroes == 0) {
         fprintf(stderr, "%s: cannot load or no heroes\n", path);
+        world_free(w); /* its tile state's registry slot too (world_free of a failed load is safe) */
         free(d);
         free(w);
         return 1;

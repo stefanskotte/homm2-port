@@ -48,6 +48,7 @@ Battle *bs_bt;
 #define ctx bs_ctx
 #define bt bs_bt
 static BattleEvents events; /* 3 KB: not on the stack */
+static BattleOpts def_opts, *opts; /* ctx->opts, or the defaults */
 
 /* what bgfx shows of each unit */
 BsVis bs_vis[BATTLE_MAX_UNITS];
@@ -666,7 +667,7 @@ static BOOL scene_set(void)
     memset(&sc, 0, sizeof sc);
     sc.terrain = (UBYTE)battle_terrain_of(bt->ground, ctx->trees);
     sc.covr = bt->covr;
-    sc.grid = ctx->grid;
+    sc.grid = opts->grid;
     for (i = 0; i < BATTLE_CELLS; i++)
         sc.cell_obj[i] = (UBYTE)(bt->obj[i] >= 0x80 ? bt->obj[i] : 0);
     for (s = 0; s < 2; s++) {
@@ -1245,7 +1246,7 @@ static BOOL human_turn(BattleCommand *cmd)
     battle_reachable(bt, reach);
     for (i = 0; i < BATTLE_CELLS; i++)
         shade[i] = (UBYTE)((reach[i] & BRC_MOVE) && !(reach[i] & BRC_SELF));
-    bgfx_shade(shade);
+    bgfx_shade(opts->shadow_move ? shade : NULL); /* Settings::BattleShowMoveShadow */
     bgfx_current(cur);
     phase = BS_PHASE_TURN;
     q_tail = q_head; /* clicks made during the animations do not count */
@@ -1260,7 +1261,7 @@ static BOOL human_turn(BattleCommand *cmd)
         else
             evaluate(mx, my, &a);
         status_bottom(a.msg);
-        i = cursor_cell(&a);
+        i = opts->shadow_cursor ? cursor_cell(&a) : -1; /* BattleShowMouseShadow */
         if (i != last_cursor)
             bgfx_cursor(last_cursor = i);
         bgfx_button_press(lmb && a.kind == ACT_BUTTON ? a.button : -1);
@@ -1322,8 +1323,11 @@ static BOOL human_turn(BattleCommand *cmd)
                 case K_C:
                     done = hero_result(1, cmd);
                     break;
-                case K_O:
-                    ask(NULL, "Battle options are not available yet.", DLG_OK); /* TODO */
+                case K_O: /* EventShowOptions */
+                    if (bs_options_dialog(opts))
+                        ctx->opts_changed = 1;
+                    bgfx_shade(opts->shadow_move ? shade : NULL);
+                    last_cursor = -2;
                     break;
                 }
             } else if (in.kind == BS_IN_UP) {
@@ -1349,8 +1353,12 @@ static BOOL human_turn(BattleCommand *cmd)
                     } else if (c.button == BGFX_BUTTON_AUTO) {
                         if (start_auto())
                             done = ai = TRUE;
-                    } else
-                        ask("System Options", "Battle options are not available yet.", DLG_OK); /* TODO */
+                    } else { /* the SETTINGS button: DialogBattleSettings */
+                        if (bs_options_dialog(opts))
+                            ctx->opts_changed = 1;
+                        bgfx_shade(opts->shadow_move ? shade : NULL);
+                        last_cursor = -2;
+                    }
                     break;
                 case ACT_HERO:
                     if (c.side == bt->u[cur].side)
@@ -1516,7 +1524,15 @@ int battlescreen_fight(Battle *b, BattleResult *r, void *vctx)
     result = r;
     ctx->shown = 0;
     ctx->commands = 0;
+    ctx->opts_changed = 0;
     ctx->chip_free_before = AvailMem(MEMF_CHIP);
+    if (!(opts = ctx->opts)) {
+        def_opts.speed = 4;
+        def_opts.auto_spells = def_opts.shadow_move = def_opts.shadow_cursor = 1;
+        def_opts.grid = ctx->grid;
+        opts = &def_opts;
+    }
+    battle_set_auto_spellcast(opts->auto_spells);
     auto_mode = ctx->auto_combat != 0;
     quick = FALSE;
     q_head = q_tail = 0;
@@ -1532,6 +1548,7 @@ int battlescreen_fight(Battle *b, BattleResult *r, void *vctx)
     }
     ctx->chip_free_open = AvailMem(MEMF_CHIP);
     ctx->shown = 1;
+    bgfx_set_speed(opts->speed);
     if (!scene_set())
         PutStr("battle: some graphics banks are missing\n");
     bs_book_reset();

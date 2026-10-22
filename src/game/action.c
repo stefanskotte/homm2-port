@@ -9,6 +9,7 @@
 
 #include "../common/mus.h"
 #include "acttext.h"
+#include "advmap.h"
 #include "ground.h"
 #include "heroinfo.h"
 #include "mageguild.h"
@@ -47,7 +48,9 @@ enum {
     P_TREE,           /* learn from the Tree of Knowledge? */
     P_ARENA,          /* which skill? */
     P_CASTLE_BATTLE,
-    P_HERO_BATTLE
+    P_HERO_BATTLE,
+    P_MINE_BATTLE,    /* the guardians of a mine (isCaptureObjectProtected) */
+    P_MAGELLAN        /* buy the maps? */
 };
 
 /* ---- text helpers ---- */
@@ -1166,6 +1169,8 @@ static void capture_object(World *w, ActionResult *r, unsigned type, int tile)
     int rs = -1;
     ActMessage *m;
 
+    if (type == OBJ_MINE)
+        advmap_clear_guard(w, tile); /* removeObjectProtection */
     action_capture(w, tile, h->color, r);
     scopy(head, sizeof head, action_object_name(type));
     switch (type) {
@@ -1216,9 +1221,17 @@ static void capture_object(World *w, ActionResult *r, unsigned type, int tile)
 
 static void visit_capture(World *w, ActionResult *r, unsigned type, int tile)
 {
+    const AdvGuard *g;
     if (action_owner(w, tile) == hero_of(w, r)->color)
         return; /* isFriends: already ours */
-    /* isCaptureObjectProtected: on MP2 maps only Set Guardian spells put guards on mines (TODO). */
+    /* isCaptureObjectProtected: on MP2 maps only the Haunt and Set Guardian spells put guards on
+     * mines. The battle comes at once, the capture after it. */
+    if (type == OBJ_MINE && (g = advmap_guard(w, tile)) != NULL && g->count) {
+        Army a; /* Army( tile ): the captured object's troop, ArrangeForBattle without upgrades */
+        arrange(w, &a, advmap_guard_monster(g->spell), g->count, tile, 0);
+        start_battle(r, P_MINE_BATTLE, &a, tile);
+        return;
+    }
     capture_object(w, r, type, tile);
 }
 
@@ -1683,7 +1696,7 @@ static void visit_obelisk(World *w, ActionResult *r, unsigned type, int tile)
 {
     if (!visit_is(w, r->hero, tile, type, 1)) {
         visit_set(w, r->hero, tile, type, 1);
-        /* TODO: kingdom.PuzzleMaps().Update(visited obelisks, obelisks on the map) */
+        advmap_puzzle_update(w, hero_of(w, r)->color);
         snd(msg(r, type, 0, action_object_name(type),
                 "You come upon an obelisk made from a type of stone you have never seen before. Staring at it intensely, the smooth surface suddenly changes to an inscription. The inscription is a piece of a lost ancient map. Quickly you copy down the piece and the inscription vanishes as abruptly as it appeared."),
             ASND_EXPERIENCE, MUS_UNUSED);
@@ -1691,6 +1704,38 @@ static void visit_obelisk(World *w, ActionResult *r, unsigned type, int tile)
     } else {
         msg(r, type, 1, action_object_name(type), "You have already been to this obelisk.");
     }
+}
+
+/* ActionToHutMagi: the Eyes of the Magi see for the kingdom (the first visit of its heroes). */
+static void visit_hut_magi(World *w, ActionResult *r, unsigned type, int tile)
+{
+    snd(msg(r, type, 0, action_object_name(type),
+            "You enter a rickety hut and talk to the magician who lives there. He tells you of places near and far which may aid you in your journeys."),
+        ASND_EXPERIENCE, MUS_UNUSED);
+    if (!visit_type(w, r->hero, type, 1)) {
+        int32_t eyes[1];
+        visit_set(w, r->hero, tile, type, 1);
+        if (advmap_eyes_of_magi(w, eyes, 1))
+            r->event = AE_MAGI_EYES; /* Maps::ClearFog( eye, MAGI_EYES ) for each: the caller's fog */
+    }
+}
+
+/* ActionToMagellanMaps. AV 0 offer (question), 1 visited, 2 cannot pay. */
+static void visit_magellan(World *w, ActionResult *r, unsigned type, int tile)
+{
+    int32_t f[RS_COUNT] = { 0 };
+    const char *title = action_object_name(type);
+    (void)tile;
+    f[RS_GOLD] = MAGELLAN_GOLD;
+    if (visit_type(w, r->hero, type, 1))
+        msg(r, type, 1, title, "The captain looks at you with surprise and says:\n\"You already have all the maps I know about. Let me fish in peace now.\"");
+    else if (kingdom_can_pay(kingdom_of(w, hero_of(w, r)), f))
+        snd(ask(r, AQ_YES_NO, P_MAGELLAN, type, 0, title,
+                "A retired captain living on this refurbished fishing platform offers to sell you maps of the sea he made in his younger days for 1,000 gold. Do you wish to buy the maps?"),
+            ASND_NONE, MUS_WATCHTOWER);
+    else
+        snd(msg(r, type, 2, title, "The captain sighs. \"You don't have enough money, eh? You can't expect me to give my maps away for free!\""),
+            ASND_NONE, MUS_WATCHTOWER);
 }
 
 /* ---- monsters ---- */
@@ -1710,68 +1755,89 @@ static void monster_battle(World *w, ActionResult *r, int tile)
     start_battle(r, P_MON_BATTLE, &a, tile);
 }
 
-/* ActionToMonster with Army::GetJoinSolution (no campaign alliances / banes). AV 0 join for free
- * (question), 1 join for money (question), 2 run away (question), 3 insulted. */
+/* Army::GetJoinSolution (no campaign alliances / banes). */
+int action_join_solution(const World *w, int hero, int tile, uint32_t *count, uint32_t *gold)
+{
+    const TileMeta *t = tilestate_get(w, tile);
+    const Hero *h = &w->heroes[hero];
+    unsigned mon = tilestate_monster(w, tile, OBJ_MONSTER);
+    uint32_t n = t ? t->m0 : 0, hs, ts;
+    Army single;
+    *count = n;
+    *gold = 0;
+    if (!monster_is_valid(mon) || !n)
+        return AJ_FIGHT;
+    army_clear(&single);
+    army_add(&single, mon, n);
+    /* Neutral monsters ignore the hero's skills: plain troop strengths. */
+    hs = army_strength(&h->st.army);
+    ts = army_strength(&single);
+    if ((uint64_t)hs > 2u * (uint64_t)ts && army_can_join(&h->st.army, mon) && !herostats_has_artifact(&h->st, ART_HIDEOUS_MASK)
+        && t->m2 != JOIN_SKIP) {
+        if (t->m2 == JOIN_FREE)
+            return AJ_FREE;
+        if (herostats_skill_level(&h->st, SK_DIPLOMACY) != SKL_NONE) {
+            uint32_t hp = monster_info(mon)->hp, total = hp * n, part = total * herostats_skill_value(&h->st, SK_DIPLOMACY) / 100;
+            uint32_t join = part ? (part + hp - 1) / hp : 0, cost = monster_info(mon)->gold * n;
+            int32_t f[RS_COUNT] = { 0 };
+            f[RS_GOLD] = (int32_t)cost;
+            if (join > 0 && kingdom_can_pay(&w->kingdoms[h->color < 6 ? h->color : 0], f)) {
+                *count = join;
+                *gold = cost;
+                return AJ_MONEY;
+            }
+        }
+    }
+    if ((uint64_t)hs > 5u * (uint64_t)ts) /* "... will surely flee before us" (human players) */
+        return AJ_FLEE;
+    return AJ_FIGHT;
+}
+
+/* ActionToMonster with action_join_solution. AV 0 join for free (question), 1 join for money
+ * (question), 2 run away (question), 3 insulted. */
 static void visit_monster(World *w, ActionResult *r, int tile)
 {
     TileMeta *t = tilestate_get(w, tile);
-    Hero *h = hero_of(w, r);
     unsigned mon = tilestate_monster(w, tile, OBJ_MONSTER);
-    uint32_t count = t ? t->m0 : 0, hs, ts;
-    Army single;
-    int can_join;
+    uint32_t count = t ? t->m0 : 0, join, gold;
     char text[ACT_TEXT];
 
     if (!monster_is_valid(mon) || !count) {
         remove_object(w, r, tile, OBJ_MONSTER); /* an empty stack */
         return;
     }
-    army_clear(&single);
-    army_add(&single, mon, count);
-    /* Neutral monsters ignore the hero's skills: plain troop strengths. */
-    hs = army_strength(&h->st.army);
-    ts = army_strength(&single);
-    can_join = (uint64_t)hs > 2u * (uint64_t)ts && army_can_join(&h->st.army, mon) && !herostats_has_artifact(&h->st, ART_HIDEOUS_MASK)
-               && t->m2 != JOIN_SKIP;
-    if (can_join) {
-        if (t->m2 == JOIN_FREE) {
-            scopy(text, sizeof text, "A group of %{monster} with a desire for greater glory wish to join you.\nDo you accept?");
-            subst_lower(text, sizeof text, "%{monster}", monster_info(mon)->plural);
-            ask(r, AQ_YES_NO, P_MON_FREE, OBJ_MONSTER, 0, "Followers", text);
-            return;
+    switch (action_join_solution(w, r->hero, tile, &join, &gold)) {
+    case AJ_FREE:
+        scopy(text, sizeof text, "A group of %{monster} with a desire for greater glory wish to join you.\nDo you accept?");
+        subst_lower(text, sizeof text, "%{monster}", monster_info(mon)->plural);
+        ask(r, AQ_YES_NO, P_MON_FREE, OBJ_MONSTER, 0, "Followers", text);
+        return;
+    case AJ_MONEY: /* Dialog::ArmyJoinWithCost */
+        if (count == 1) {
+            scopy(text, sizeof text, "The %{monster} is swayed by your diplomatic tongue, and offers to join your army for the sum of %{gold} gold.\nDo you accept?");
+        } else {
+            scopy(text, sizeof text, "The creatures are swayed by your diplomatic\ntongue, and make you an offer:\n\n");
+            sappend(text, sizeof text,
+                    join != count ? "%{offer} of the %{total} %{monster} will join your army, and the rest will leave you alone, for the sum of %{gold} gold.\nDo you accept?"
+                                  : "All %{offer} of the %{monster} will join your army for the sum of %{gold} gold.\nDo you accept?");
         }
-        if (herostats_skill_level(&h->st, SK_DIPLOMACY) != SKL_NONE) {
-            uint32_t hp = monster_info(mon)->hp, total = hp * count, part = total * herostats_skill_value(&h->st, SK_DIPLOMACY) / 100;
-            uint32_t join = part ? (part + hp - 1) / hp : 0, gold = monster_info(mon)->gold * count;
-            int32_t f[RS_COUNT] = { 0 };
-            f[RS_GOLD] = (int32_t)gold;
-            if (join > 0 && kingdom_can_pay(kingdom_of(w, h), f)) { /* Dialog::ArmyJoinWithCost */
-                if (count == 1) {
-                    scopy(text, sizeof text, "The %{monster} is swayed by your diplomatic tongue, and offers to join your army for the sum of %{gold} gold.\nDo you accept?");
-                } else {
-                    scopy(text, sizeof text, "The creatures are swayed by your diplomatic\ntongue, and make you an offer:\n\n");
-                    sappend(text, sizeof text,
-                            join != count ? "%{offer} of the %{total} %{monster} will join your army, and the rest will leave you alone, for the sum of %{gold} gold.\nDo you accept?"
-                                          : "All %{offer} of the %{monster} will join your army for the sum of %{gold} gold.\nDo you accept?");
-                }
-                subst_u(text, sizeof text, "%{offer}", join);
-                subst_u(text, sizeof text, "%{total}", count);
-                subst_lower(text, sizeof text, "%{monster}", plural(mon, join));
-                subst_u(text, sizeof text, "%{gold}", gold);
-                reward(ask(r, AQ_YES_NO, P_MON_MONEY, OBJ_MONSTER, 1, "", text), AR_RESOURCE, RS_GOLD, (int32_t)gold, 0);
-                r->pend_a = join;
-                r->pend_b = gold;
-                return;
-            }
-        }
-    }
-    if ((uint64_t)hs > 5u * (uint64_t)ts) { /* "... will surely flee before us" (human players) */
+        subst_u(text, sizeof text, "%{offer}", join);
+        subst_u(text, sizeof text, "%{total}", count);
+        subst_lower(text, sizeof text, "%{monster}", plural(mon, join));
+        subst_u(text, sizeof text, "%{gold}", gold);
+        reward(ask(r, AQ_YES_NO, P_MON_MONEY, OBJ_MONSTER, 1, "", text), AR_RESOURCE, RS_GOLD, (int32_t)gold, 0);
+        r->pend_a = join;
+        r->pend_b = gold;
+        return;
+    case AJ_FLEE:
         scopy(text, sizeof text, "The %{monster}, awed by the power of your forces, begin to scatter.\nDo you wish to pursue and engage them?");
         subst_lower(text, sizeof text, "%{monster}", monster_info(mon)->plural);
         ask(r, AQ_YES_NO, P_MON_FLEE, OBJ_MONSTER, 2, "", text);
         return;
+    default:
+        monster_battle(w, r, tile);
+        return;
     }
-    monster_battle(w, r, tile);
 }
 
 /* ---- castles and heroes ---- */
@@ -1863,6 +1929,10 @@ int action_visit(World *w, int hero, int tile, ActionResult *r)
     r->tile = tile;
     type = object_type(w, hero, tile);
     r->pend_type = (uint16_t)type;
+    if (advmap_can_disembark(w, hero, tile)) { /* isHeroDisembarking: ActionToCoast */
+        advmap_disembark(w, hero, tile, r);
+        return 1;
+    }
     switch (type) {
     case OBJ_MONSTER: visit_monster(w, r, tile); break;
     case OBJ_CASTLE: visit_castle(w, r, tile); break;
@@ -1953,9 +2023,16 @@ int action_visit(World *w, int hero, int tile, ActionResult *r)
         break;
     case OBJ_STABLES: visit_stables(w, r, type, tile); break;
     case OBJ_ARENA: visit_arena(w, r, type, tile); break;
-    /* TODO: OBJ_BOAT / disembarking, OBJ_EVENT, OBJ_DAEMON_CAVE, OBJ_STONE_LITHS, OBJ_WHIRLPOOL,
-     * OBJ_MAGELLANS_MAPS, OBJ_SPHINX, OBJ_ALCHEMIST_TOWER, OBJ_SIRENS, OBJ_JAIL, OBJ_HUT_OF_MAGI,
-     * OBJ_EYE_OF_MAGI, OBJ_BARRIER, OBJ_TRAVELLER_TENT. */
+    case OBJ_BOAT:
+        if (hero_on_boat(w, hero_of(w, r)))
+            return 0;
+        advmap_board(w, hero, tile, r);
+        break;
+    case OBJ_HUT_OF_MAGI: visit_hut_magi(w, r, type, tile); break;
+    case OBJ_EYE_OF_MAGI: msg(r, type, 0, action_object_name(type), "This eye seems to be intently studying its surroundings."); break;
+    case OBJ_MAGELLANS_MAPS: visit_magellan(w, r, type, tile); break;
+    /* TODO: OBJ_EVENT, OBJ_DAEMON_CAVE, OBJ_STONE_LITHS, OBJ_WHIRLPOOL, OBJ_SPHINX,
+     * OBJ_ALCHEMIST_TOWER, OBJ_SIRENS, OBJ_JAIL, OBJ_BARRIER, OBJ_TRAVELLER_TENT. */
     default:
         return 0;
     }
@@ -2131,6 +2208,15 @@ int action_answer(World *w, ActionResult *r, int choice)
         primary_up(&h->st, choice == PS_DEFENSE ? PS_DEFENSE : choice == PS_POWER ? PS_POWER : PS_ATTACK);
         r->hero_changed = 1;
         break;
+    case P_MAGELLAN:
+        if (choice) { /* World::ActionForMagellanMaps: the caller's fog for the water */
+            int32_t f[RS_COUNT] = { 0 };
+            f[RS_GOLD] = MAGELLAN_GOLD;
+            pay(w, r, f);
+            visit_set(w, r->hero, tile, type, 1);
+            r->event = AE_MAGELLAN;
+        }
+        break;
     default:
         break;
     }
@@ -2245,6 +2331,18 @@ int action_battle_done(World *w, ActionResult *r, int won, const Army *left)
             visit_set(w, r->hero, tile, type, 1);
         }
         break;
+    case P_MINE_BATTLE:
+        if (won) {
+            capture_object(w, r, type, tile);
+        } else {
+            uint32_t n = army_total(left);
+            const AdvGuard *g = advmap_guard(w, tile);
+            if (n && g)
+                advmap_set_guard(w, tile, g->spell, n);
+            else
+                advmap_clear_guard(w, tile); /* all the guards fell: the protection goes */
+        }
+        break;
     case P_CASTLE_BATTLE:
         if (won && castle >= 0) /* captureCastle */
             action_capture(w, world_index(w, w->castles[castle].x, w->castles[castle].y), h->color, r);
@@ -2272,7 +2370,8 @@ int action_stay_in_front(const World *w, int hero, int tile)
         guest = castle_hero(w, &w->castles[c]);
         return guest >= 0 ? !army_is_empty(&w->heroes[guest].st.army) : !army_is_empty(&w->castles[c].army);
     }
-    /* TODO: a hero on a boat in front of a coast tile it can disembark on */
+    if (advmap_can_disembark(w, hero, tile))
+        return 1;
     return obj_need_stay_front(type);
 }
 

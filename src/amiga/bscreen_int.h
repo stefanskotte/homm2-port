@@ -70,6 +70,10 @@ void bs_unit_desc(int unit, void *bgfx_desc); /* a BgfxUnitDesc of the rules' un
 int bs_dialog(const DlgSpec *spec, int phase, void (*decorate)(Dialog *d, void *user), void *user);
 int bs_ask(const char *title, const char *body, int buttons);
 
+/* battlebook.c: the battle options (Battle::DialogBattleSettings) over the battlefield; the
+ * changes take effect at once (speed, grid, auto spells). TRUE if anything changed. */
+BOOL bs_options_dialog(BattleOpts *o);
+
 /* What is being animated, for tests (battlescreen_anim). */
 void bs_anim_begin(const char *tag);
 void bs_anim_end(void);

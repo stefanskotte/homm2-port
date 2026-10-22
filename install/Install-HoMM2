@@ -127,6 +127,7 @@
 (P_STEP "town" "the towns and castles" 92)
 (P_STEP "menu" "the menus" 95)
 (P_STEP "hero" "the hero screens" 96)
+(P_STEP "adventure" "the world view and the puzzle" 96)
 (P_STEP "ui" "the panels and fonts" 97)
 ; The loading picture (data/loading.bin), drawn by the game from the converted art: the
 ; launcher shows it before the game is loaded.

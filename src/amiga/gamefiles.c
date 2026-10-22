@@ -204,6 +204,7 @@ static void save_file(void *u, const struct FileInfoBlock *fib)
         memcpy(e->stem, fib->fib_FileName, n - 4);
         e->stem[n - 4] = 0;
         e->day = si->day;
+        e->hot_seat = (UBYTE)si->hot_seat;
         /* the map's name from its header, when the map is in the maps drawer */
         gf_join(mp, sizeof mp, s->maps_dir, FilePart(si->name));
         if (read_head(mp, hdr, MAPINFO_HEADER) == MAPINFO_HEADER && mapinfo_read(hdr, MAPINFO_HEADER, &mi) == 0)

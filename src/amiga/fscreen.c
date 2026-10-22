@@ -436,6 +436,19 @@ static BOOL clip(const FsSurf *s, WORD *x, WORD *y, WORD *w, WORD *h)
     return *w > 0 && *h > 0;
 }
 
+UBYTE fs_nearest(UBYTE r, UBYTE g, UBYTE b)
+{
+    ULONG best = 0xFFFFFFFFUL;
+    int i, k = 18;
+    for (i = 18; i < 128; i++) {
+        LONG dr = palette[i * 3] - r, dg = palette[i * 3 + 1] - g, db = palette[i * 3 + 2] - b;
+        ULONG d = (ULONG)(dr * dr * 3 + dg * dg * 6 + db * db);
+        if (d < best)
+            best = d, k = i;
+    }
+    return (UBYTE)k;
+}
+
 void fs_fill(const FsSurf *s, WORD x, WORD y, WORD w, WORD h, UBYTE colour)
 {
     UBYTE *pl[8];

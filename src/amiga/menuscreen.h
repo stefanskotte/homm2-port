@@ -28,20 +28,28 @@ enum {
     MS_PHASE_SCENARIOS,
     MS_PHASE_FILES,
     MS_PHASE_FILE_OPTIONS,
-    MS_PHASE_DIALOG
+    MS_PHASE_DIALOG,
+    MS_PHASE_MULTI,   /* the multi-player menu (Hot Seat, Network) */
+    MS_PHASE_PLAYERS  /* the hot seat's number of players */
 };
 
 /* HEROES.ICN with the shingles into fs_back() (fheroes2 drawMainMenuScreen). */
 void menu_background_main(void);
 
-/* The main menu (Game::MainMenu). */
-enum { MM_NEW_GAME, MM_LOAD_GAME, MM_QUIT };
+/* The main menu (Game::MainMenu). MM_SETTINGS: the door on the left (fheroes2's settings
+ * area) or T: the caller opens the Amiga settings (optionscreen.h) and the menu again. */
+enum { MM_NEW_GAME, MM_LOAD_GAME, MM_QUIT, MM_SETTINGS };
 int menu_main(void);
-/* New Game / Load Game: Standard (TRUE), Campaign and Multi-player (not yet), Cancel. */
-BOOL menu_game_type(BOOL load);
-/* The game setup for maps[*map] (in: the map shown first); its Select button opens the
- * scenario list. TRUE: start the game with *map and *setup. */
-BOOL menu_setup(const MapListEntry *maps, int nmaps, int *map, WorldSetup *setup);
+/* New Game / Load Game: Standard, Campaign (not yet), Multi-Player (Game::NewMulti: Hot Seat,
+ * then for a new game Game::SelectCountPlayers' 2..6 players; Network not available), Cancel.
+ * 0: cancelled, 1: standard, n >= 2: hot seat with n players (a load: 2). */
+int menu_game_type(BOOL load);
+/* The game setup for maps[*map] (in: the map shown first) for players human players (1: a
+ * standard game; 2..6: hot seat, fheroes2's multiplayer setup: a click selects a player, a
+ * click on another swaps them where the map allows); its Select button opens the scenario list
+ * (the caller passes the maps the players can play: mapinfo_hot_seat_ok). TRUE: start the game
+ * with *map and *setup (setup->humans set for hot seat). */
+BOOL menu_setup(const MapListEntry *maps, int nmaps, int *map, int players, WorldSetup *setup);
 /* The save (save TRUE) or load list. name: in the default name (save), out the stem chosen.
  * TRUE: chosen (a save over an existing name was confirmed). */
 BOOL menu_select_file(const SaveListEntry *saves, int n, BOOL save, char *name, int size);
@@ -60,7 +68,10 @@ unsigned menu_rating(const MapInfo *mi, unsigned difficulty);
 /* For test scripts: the centre of what can be clicked on the screen open now. */
 enum {
     MP_MAIN_BUTTON,   /* arg: MM_NEW_GAME, MM_LOAD_GAME, 2 high scores, 3 credits, 4 quit */
-    MP_TYPE_BUTTON,   /* arg: 0 standard, 1 campaign, 2 multi-player, 3 cancel */
+    MP_TYPE_BUTTON,   /* arg: 0 standard, 1 campaign, 2 multi-player, 3 cancel; in the multi-player
+                       * menu 0 hot seat, 1 network, 2 cancel; in the players menu 0..4 for 2..6
+                       * players, 5 cancel */
+    MP_MAIN_SETTINGS, /* the door (the Amiga settings) */
     MP_SETUP_SELECT, MP_SETUP_OK, MP_SETUP_CANCEL,
     MP_SETUP_DIFFICULTY, /* arg: DIFF_* */
     MP_SETUP_OPPONENT,   /* arg: colour */

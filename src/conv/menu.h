@@ -6,7 +6,7 @@
  *
  * Writes <ICN>.obj (H2OB, banks.h) for HEROES (the 640x480 picture), BTNSHNGL (its shingle
  * buttons, 4 frames each), SHNGANIM (the lantern animation), REDBACK + BTNNEWGM (the new game
- * menu), NGHSBKG + NGEXTRA (the game setup), REQSBKG + REQUESTS (the scenario list), REQBKG +
+ * menu) with BTNMP and BTNHOTST (Multi-Player: Hot Seat, and its number of players), NGHSBKG + NGEXTRA (the game setup), REQSBKG + REQUESTS (the scenario list), REQBKG +
  * REQUEST + ESCROLL (the save / load lists), CPANBKG + CPANEL (the in-game file options),
  * OVERBACK + OVERVIEW + SCROLL + ARTFX + MINISS (the kingdom overview, kingdom/kingdom_overview.cpp),
  * SPANBKG + SPANEL + SPANBTN and CSPANBKG + CSPANEL + CSPANBTN (System Options and the battle

@@ -30,6 +30,8 @@ typedef struct {
     uint8_t visited_tents;  /* colours of the visited Tents (keymaster tents), bit per C_* */
     uint8_t recruit[2];     /* the heroes for hire (HERO_*, 0: to be chosen), townrules.h */
     int32_t res[RS_COUNT];  /* funds */
+    int16_t focus;          /* fheroes2 Player::Focus, what the player had selected at the end of
+                             * its turn: hero index + 1, -(castle index + 1), 0 none (the UI's) */
 } Kingdom;
 
 /* Kingdom::clear + Init without the resources: playing, lost_town_days = 7 + 1. */

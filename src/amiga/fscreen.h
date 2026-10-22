@@ -106,6 +106,8 @@ void fs_text(const FsSurf *s, WORD x, WORD y, const char *t, int font, int colou
 void fs_text_clip(const FsSurf *s, const FsRect *c, WORD x, WORD y, const char *t, int font, int colour);
 void fs_text_centre(const FsSurf *s, WORD x, WORD w, WORD y, const char *t, int font, int colour);
 void fs_fill(const FsSurf *s, WORD x, WORD y, WORD w, WORD h, UBYTE colour);
+/* The palette entry nearest to an RGB colour (among the art's 18..127: no cycling, no shadow). */
+UBYTE fs_nearest(UBYTE r, UBYTE g, UBYTE b);
 /* Rectangle (x, y, w, h) of src to the same place of dst (both full-screen surfaces). */
 void fs_copy(const FsSurf *dst, const FsSurf *src, WORD x, WORD y, WORD w, WORD h);
 

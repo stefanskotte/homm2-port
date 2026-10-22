@@ -78,6 +78,7 @@ enum {
     ASND_BADMORALE,  /* M82::BADMRLE */
     ASND_KILLFADE,   /* M82::KILLFADE: a monster stack or hero fades away */
     ASND_TELEPORT,   /* M82::RSBRYFZL: stone liths / whirlpool with nowhere to go (not produced yet) */
+    ASND_DIG,        /* M82::DIGSOUND: digging for the Ultimate Artifact */
     ASND_COUNT
 };
 
@@ -136,8 +137,15 @@ enum {
     AE_THIEVES_GUILD,  /* Oracle: Dialog::ThievesGuild(true) */
     AE_PUZZLE,         /* Obelisk: the kingdom's puzzle map dialog */
     AE_CLEAR_FOG,      /* Observation tower: ClearFog(event_arg tile, radius 20 (OBSERVATION_TOWER), colour) */
-    AE_BOARD_BOAT      /* the hero moved onto the boat on tile event_arg */
+    AE_BOARD_BOAT,     /* the hero moved onto a boat (ActionToBoat); event_arg: the tile it left */
+    AE_DISEMBARK,      /* the hero went ashore (ActionToCoast), its boat stays; event_arg: the boat's tile */
+    AE_HERO_MOVED,     /* the hero was moved elsewhere (a spell); event_arg: the tile it left */
+    AE_VIEW_WORLD,     /* the view world screen (a View spell); event_arg: VW_* (advspell.h) */
+    AE_MAGI_EYES,      /* Hut of the Magi: ClearFog(each Eye of the Magi, 9 (MAGI_EYES), colour) (advmap_eyes_of_magi) */
+    AE_MAGELLAN        /* Magellan's Maps bought: the fog of every water tile goes for the colour */
 };
+
+#define MAGELLAN_GOLD 1000 /* PaymentConditions::getMagellansMapsPurchasePrice */
 
 typedef struct {
     int nmsg;
@@ -180,8 +188,14 @@ int action_answer(World *w, ActionResult *r, int choice);
 int action_battle_done(World *w, ActionResult *r, int won, const Army *left);
 
 /* isNeedStayFrontObject: the hero acts on `tile` from the tile next to it instead of stepping
- * on it (pickups, monsters, boats, enemy castles with defenders, heroes...). TODO: disembarking. */
+ * on it (pickups, monsters, boats, enemy castles with defenders, heroes, a hero on a boat going
+ * ashore). */
 int action_stay_in_front(const World *w, int hero, int tile);
+
+/* Army::GetJoinSolution of the monster stack on tile for the hero (as ActionToMonster decides):
+ * AJ_FREE, AJ_MONEY (*count of them for *gold), AJ_FLEE or AJ_FIGHT. */
+enum { AJ_FIGHT, AJ_FREE, AJ_MONEY, AJ_FLEE };
+int action_join_solution(const World *w, int hero, int tile, uint32_t *count, uint32_t *gold);
 
 /* World::CountCapturedMines for each resource: out[RS_*] = sawmills (wood), alchemist labs
  * (mercury) and mines of each resource the colour owns, for kingdom_income(). */

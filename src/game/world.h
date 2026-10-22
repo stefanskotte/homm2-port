@@ -74,7 +74,8 @@ typedef struct {
     Castle castles[72];
     Kingdom kingdoms[6];       /* by colour; .playing for the players in the game */
     uint8_t race[6];           /* each kingdom's race, random ones decided */
-    uint8_t human;             /* the human player's colour */
+    uint8_t human;             /* the human player's colour; with several (hot seat) the one whose
+                                * turn it is, or was last (CONTROL_HUMAN marks them all) */
     uint8_t difficulty;        /* DIFF_* */
     unsigned day;              /* from 1 */
     WeekType week;
@@ -84,10 +85,12 @@ typedef struct {
 } World;
 
 /* The game setup's choices (fheroes2 Players / Game::getDifficulty as the scenario info screen
- * leaves them): the human player's colour, each colour's race where the map leaves it random,
- * the game difficulty. */
+ * leaves them): the human player's colour (or, hot seat, the human players' colours), each
+ * colour's race where the map leaves it random, the game difficulty. */
 typedef struct {
     uint8_t human;      /* C_*: one of the map's human colours */
+    uint8_t humans;     /* hot seat (fheroes2 Game::TYPE_HOTSEAT): bit per C_* of the human
+                         * players, the map's human colours only; 0: one human player, human */
     uint8_t race[6];    /* R_KNIGHT..R_NECROMANCER, or R_RANDOM: drawn at load (as for the map's own) */
     uint8_t difficulty; /* DIFF_* */
 } WorldSetup;
@@ -103,8 +106,8 @@ uint32_t world_max_move_points(const World *w, const Hero *h);
 void world_new_day(World *w);
 /* Hero i is gone (lost a battle): off the map, back in the pool. */
 void world_remove_hero(World *w, int i);
-/* The Ultimate Artifact as the map's load chose it (randobj.h RandObjInfo): its predefined tile
- * (-1 if the map has none) and the artifact (ART_*, 0 if none). */
+/* The Ultimate Artifact (UltimateArtifact::getPosition, GetArtifact; advmap.h placed it): its
+ * tile (-1 if the map has nowhere for it) and the artifact (ART_*, 0 if none). */
 void world_ultimate(const World *w, int *tile, unsigned *artifact);
 /* How many castles and towns colour owns. */
 void world_count_castles(const World *w, uint8_t color, int *castles, int *towns);
@@ -113,5 +116,26 @@ void world_kingdom_income(const World *w, uint8_t color, int32_t out[RS_COUNT]);
 void world_free(World *w);
 
 static inline int world_index(const World *w, int x, int y) { return y * w->map.w + x; }
+
+/* Players::HumanColors: bit per C_* of the kingdoms a human plays (vanquished ones too). */
+static inline uint8_t world_human_colors(const World *w)
+{
+    uint8_t m = 0;
+    int c;
+    for (c = 0; c < 6; c++)
+        if (w->kingdoms[c].control == CONTROL_HUMAN)
+            m |= (uint8_t)(1u << c);
+    return m;
+}
+/* The turn order (fheroes2 SortPlayers: the human players first, each group by colour): the
+ * next human colour after `after` (C_NONE: the first) whose kingdom is still in the game,
+ * C_NONE when the computer players come next. */
+int world_next_human(const World *w, int after);
+/* A hot seat game: more than one human player. */
+static inline int world_hot_seat(const World *w)
+{
+    uint8_t m = world_human_colors(w);
+    return (m & (m - 1)) != 0;
+}
 
 #endif
