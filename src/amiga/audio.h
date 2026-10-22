@@ -65,6 +65,14 @@ void sfx_volume(int vol); /* 0..64 (default 64) */
 BOOL sfx_preload(int id); /* into the cache now (e.g. while a screen is set up) */
 BOOL sfx_available(int id);
 
+/* A video's sound (video.c): bytes of 8-bit samples at chip (even address, the first word
+ * zero: ptplayer's idle word, not played) looped on the left and right channels at 22 kHz
+ * until audio_stream_stop; the music and the effects stop. FALSE: no sound (no player, the
+ * effects volume 0). audio_stream_rate: the samples per second Paula plays. */
+BOOL audio_stream_start(UBYTE *chip, ULONG bytes);
+void audio_stream_stop(void);
+ULONG audio_stream_rate(void);
+
 /* Figures for tests and the memory report. */
 typedef struct {
     BOOL player, sfx, music;   /* ptplayer installed, sfx.bin opened, tracks.txt read */

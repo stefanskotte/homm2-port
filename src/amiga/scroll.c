@@ -65,7 +65,11 @@
  *          zoomed, Dimension Door, View Mines, Visions, Identify Hero, Town Portal, Town Gate,
  *          Summon Boat), the adventure options, the puzzle, digging; BOATS the nearest boat
  *          boarded, a voyage, ashore, Summon Boat, a shipyard's boat; WORLD View All (zoomed);
- *          screenshots
+ *          QINFO the right-click information (qi_test); screenshots
+ * Videos (video.h, data/video/*.cdxl): the logos and the intro before the main menu (the Amiga
+ * setting intro; not with the test switches), WIN.SMK / LOSE.SMK at the end of a game. The
+ * shell variable HOMM2VIDEOTEST=<ms> limits each video to ms with screenshots (and plays the
+ * intro with STARTTEST), HOMM2VIDEODIR=<drawer> reads them from <drawer>/video instead.
  * Started by the launcher (launch.c, the installed Heroes2) it signals the launcher once its
  * display shows the loading picture, so the launcher's screen with the same picture closes.
  * Hot seat (several human players): see hot_seat_turn. The FPS counter (the Amiga settings):
@@ -75,7 +79,8 @@
  * turn, C casts a spell, A the adventure options, P the puzzle, D digs, V the view world, Esc
  * quits (after asking).
  * Mouse: the arrow button at the panel's top right does what Space does; pushing the
- * pointer against a screen edge scrolls. */
+ * pointer against a screen edge scrolls; the right button held shows the information of what
+ * is under it (right_click). */
 #include <devices/inputevent.h>
 #include <dos/dos.h>
 #include <exec/memory.h>
@@ -97,6 +102,7 @@
 #include "audio.h"
 #include "blit.h"
 #include "display.h"
+#include "video.h"
 #include "../game/action.h"
 #include "../game/advmap.h"
 #include "../game/advspell.h"
@@ -109,6 +115,7 @@
 #include "../game/mageguild.h"
 #include "../game/mapinfo.h"
 #include "../game/save.h"
+#include "../game/qinfo.h"
 #include "battlegfx.h"
 #include "battlescreen.h"
 #include "castlescreen.h"
@@ -128,6 +135,7 @@
 #include "text.h"
 #include "mapcomp.h"
 #include "pointer.h"
+#include "quickinfo.h"
 #include "recruitdlg.h"
 #include "ring.h"
 #include "settings.h"
@@ -1632,7 +1640,10 @@ static int run_dialog(const DlgSpec *spec)
             ReplyMsg((struct Message *)m);
             if (have_pointer && (cls == IDCMP_MOUSEMOVE || cls == IDCMP_MOUSEBUTTONS))
                 pointer_move(m->MouseX, m->MouseY);
-            if (cls == IDCMP_MOUSEBUTTONS && code == SELECTDOWN && dialog_hit(&d, px, py) != DLG_NONE) {
+            if (spec->buttons == DLG_NO_BUTTONS && ((cls == IDCMP_MOUSEBUTTONS && (code == MENUUP || code == SELECTDOWN)) ||
+                                                    (cls == IDCMP_RAWKEY && !(code & IECODE_UP_PREFIX))))
+                result = DLG_BUTTON_OK; /* a right-click's information: until the button is let go */
+            else if (cls == IDCMP_MOUSEBUTTONS && code == SELECTDOWN && dialog_hit(&d, px, py) != DLG_NONE) {
                 dialog_press(&d, dialog_hit(&d, px, py));
                 ring_copy_rect(&ring, mx, my, d.cv.bpr, d.cv.h, d.cv.plane, d.cv.bpr, TRUE);
             } else if (cls == IDCMP_MOUSEBUTTONS && code == SELECTUP && d.pressed != DLG_NONE) {
@@ -2243,6 +2254,8 @@ static void dd_panel(BOOL on)
     canvas_sprite(&cv, BANK_LGNDXTRA, 4, RX + 32, RY + RH - 37, FALSE);
 }
 
+static void dd_quick_info(WORD px, WORD py);
+
 static LONG pick_dd_tile(int i)
 {
     const Hero *h = &world.heroes[i];
@@ -2284,9 +2297,12 @@ static LONG pick_dd_tile(int i)
                 } else if (view_mode == M_PANEL && px >= RX - UI_PANEL_PLANE_X + 32 && px < RX - UI_PANEL_PLANE_X + 112 &&
                            py - UI_PANEL_Y >= RY + RH - 37 && py - UI_PANEL_Y < RY + RH - 12)
                     result = -1; /* Exit */
-            } else if (cls == IDCMP_MOUSEBUTTONS && code == MENUDOWN)
-                result = -1;
-            else if (cls == IDCMP_RAWKEY && (code & 0x7F) == 0x45 && !(code & IECODE_UP_PREFIX))
+            } else if (cls == IDCMP_MOUSEBUTTONS && code == MENUDOWN) {
+                if (py < band_px[view_mode])
+                    dd_quick_info(px, py); /* fheroes2: Dialog::QuickInfo of the tile */
+                else
+                    result = -1;
+            } else if (cls == IDCMP_RAWKEY && (code & 0x7F) == 0x45 && !(code & IECODE_UP_PREFIX))
                 result = -1;
         }
     }
@@ -2432,6 +2448,185 @@ static void adv_hotkey(UWORD key)
     case 0x22: adv_dig(); break;
     case 0x34: adv_view_world(VW_ONLY_VISIBLE); break;
     }
+}
+
+/* ---------------------------------------------------------------- right-click information */
+
+/* fheroes2 Dialog::QuickInfo (dialog/dialog_quickinfo.cpp) for the map, the panel's hero and
+ * castle lists (HeroesIcons / CastleIcons::ActionListPressRight: QuickInfoAtPosition), the radar
+ * (Radar::QueueEventProcessing: "World Map"), the buttons (ButtonsPanel::QueueEventProcessing)
+ * and the status window (StatusWindow::QueueEventProcessing). The texts: qinfo.h; the windows:
+ * quickinfo.h. A window is drawn into the map's ring like run_dialog's dialogs (fast RAM canvas,
+ * no chip RAM) and stays while the right button is held.
+ * Differences: the lists are at the bottom here, so their windows stand on the panel's top edge
+ * above the slot (fheroes2: left of the lists at their top); the radar does not show where the
+ * hero or castle is meanwhile (RadarUpdater). */
+
+static const char *qi_shot; /* the test rig: the next window is shot with this label and closes */
+
+/* Until the right button is let go (a click or a key closes it too). */
+static void qi_wait_release(void)
+{
+    struct Window *w = display_window();
+    BOOL up = FALSE;
+    while (!up) {
+        struct IntuiMessage *m;
+        show(view_x, view_y, view_mode);
+        display_wait_frame();
+        while ((m = (struct IntuiMessage *)GetMsg(w->UserPort))) {
+            ULONG cls = m->Class;
+            UWORD code = m->Code;
+            if (have_pointer && (cls == IDCMP_MOUSEMOVE || cls == IDCMP_MOUSEBUTTONS))
+                pointer_move(m->MouseX, m->MouseY);
+            if ((cls == IDCMP_MOUSEBUTTONS && (code == MENUUP || code == SELECTDOWN)) || (cls == IDCMP_RAWKEY && !(code & IECODE_UP_PREFIX)))
+                up = TRUE;
+            ReplyMsg((struct Message *)m);
+        }
+    }
+}
+
+/* q's window: centred on the tile under (sx, sy) and kept in the map band
+ * (Interface::getPopupWindowPosition), or with on_panel above the panel at sx. */
+static void qi_window(const QInfo *q, WORD sx, WORD sy, BOOL on_panel)
+{
+    Canvas cv;
+    UBYTE *mem, *under[8];
+    WORD ww, wh, x, y, off, band = (WORD)band_px[view_mode];
+    LONG mx, my;
+    ULONG pb;
+    int p;
+    quickinfo_size(q->kind, &ww, &wh);
+    if (!ww || wh > band)
+        return;
+    if (on_panel)
+        x = (WORD)(sx - ww / 2), y = (WORD)(band - wh);
+    else {
+        x = (WORD)(floor_div(view_x + sx, TILE) * TILE - view_x + TILE / 2 - ww / 2);
+        y = (WORD)(floor_div(view_y + sy, TILE) * TILE - view_y + TILE / 2 - wh / 2);
+    }
+    if (x > SCREEN_W - ww) x = (WORD)(SCREEN_W - ww);
+    if (y > band - wh) y = (WORD)(band - wh);
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    mx = floor_div(view_x + x, 8) * 8; /* byte aligned in the map */
+    my = view_y + y;
+    off = (WORD)(view_x + x - mx);
+    cv.w = (UWORD)((off + ww + 15) & ~15);
+    cv.bpr = (UWORD)(cv.w / 8);
+    cv.h = (UWORD)wh;
+    pb = (ULONG)cv.bpr * cv.h;
+    if (!(mem = AllocVec(16 * pb, MEMF_ANY)))
+        return;
+    for (p = 0; p < 8; p++)
+        under[p] = mem + p * pb, cv.plane[p] = mem + (8 + p) * pb;
+    cv.mem = NULL;
+    ring_copy_rect(&ring, mx, my, cv.bpr, cv.h, under, cv.bpr, FALSE);
+    CopyMem(mem, mem + 8 * pb, 8 * pb);
+    quickinfo_draw(&cv, off, 0, &world, world.human, q);
+    ring_copy_rect(&ring, mx, my, cv.bpr, cv.h, cv.plane, cv.bpr, TRUE);
+    if (qi_shot) {
+        show(view_x, view_y, view_mode);
+        display_wait_frame();
+        display_wait_frame();
+        shot(qi_shot);
+        qi_shot = NULL;
+    } else
+        qi_wait_release();
+    ring_copy_rect(&ring, mx, my, cv.bpr, cv.h, under, cv.bpr, TRUE); /* what was there, exactly */
+    FreeVec(mem);
+    fps_reset();
+}
+
+/* fheroes2::showStandardTextMessage( title, text, Dialog::ZERO ): until the button is let go. */
+static void qi_message(const char *title, const char *body)
+{
+    static DlgSpec s;
+    memset(&s, 0, sizeof s);
+    s.title = title;
+    s.body = body;
+    s.buttons = DLG_NO_BUTTONS;
+    run_dialog(&s);
+}
+
+/* The adventure buttons' right-click texts (ButtonsPanel), in ADVBTNS order. */
+static const char *const button_tips[8][2] = {
+    { "Next Hero", "Select the next Hero." },
+    { "Hero Movement", "Start the Hero's movement along the current path or re-visit the object occupied by the Hero. Press and hold this "
+                       "button to reset the Hero's path." },
+    { "Kingdom Summary", "View a summary of your Kingdom." },
+    { "Cast Spell", "Cast an adventure spell." },
+    { "End Turn", "End your turn and let the computer take its turn." },
+    { "Adventure Options", "Bring up the adventure options menu." },
+    { "File Options", "Bring up the file options menu, allowing you to load, save, start a new game or quit." },
+    { "System Options", "Bring up the system options menu, allowing you to customize your game." },
+};
+
+/* The right button went down at (px, py) of the screen. */
+static void right_click(int mode, WORD px, WORD py)
+{
+    static QInfo q;
+    int k;
+    if (hide_map)
+        return; /* hot seat: between two players' turns */
+    if (py < band_px[mode]) { /* Interface::AdventureMap::mouseCursorAreaPressRight */
+        LONG tx = floor_div(view_x + px, TILE), ty = floor_div(view_y + py, TILE);
+        if (tx < 0 || ty < 0 || tx >= map_w || ty >= map_h)
+            return;
+        qinfo_map(&world, fog.bits ? &fog : NULL, world.human, sel, (int)(ty * map_w + tx), &q);
+        qi_window(&q, px, py, FALSE);
+    } else if (mode == M_PANEL) {
+        WORD x = px, y = (WORD)(py - UI_PANEL_Y);
+        int hit = panellist_hit(x, y);
+        memset(&q, 0, sizeof q);
+        if (hit >= 0 && hit < LIST_SLOTS) {
+            if (hit < nhero_list) {
+                q.kind = QI_HERO, q.index = hero_list[hit];
+                qi_window(&q, px, py, TRUE);
+            }
+            return;
+        }
+        if (hit >= LIST_SLOTS) {
+            if (hit - LIST_SLOTS < ncastle_list) {
+                q.kind = QI_CASTLE, q.index = castle_list[hit - LIST_SLOTS];
+                qi_window(&q, px, py, TRUE);
+            }
+            return;
+        }
+        if (x >= RX - UI_PANEL_PLANE_X && x < RX - UI_PANEL_PLANE_X + RW && y >= RY && y < RY + RH) {
+            qi_message("World Map", "A miniature view of the known world. Left click to move viewing area.");
+            return;
+        }
+        for (k = 0; k < 8; k++) {
+            WORD bx = (WORD)(336 + (k % 4) * 36), by = (WORD)(16 + (k / 4) * 36);
+            if (x >= bx && x < bx + 36 && y >= by && y < by + 36) {
+                qi_message(button_tips[k][0], button_tips[k][1]);
+                return;
+            }
+        }
+        if (x >= 336 && y >= 16)
+            qi_message("Status Window", "This window provides information on the status of your hero or kingdom, and shows the date.");
+    } else if (mode == M_MINI) {
+        static const UBYTE mini_buttons[6] = { B_NEXT_HERO, B_MOVE, B_KINGDOM, B_SPELL, B_END_TURN, B_SYSTEM };
+        WORD y = (WORD)(py - UI_MINI_Y);
+        for (k = 0; k < 6; k++) {
+            WORD bx = (WORD)(UI_TOGGLE_X - 4 - 6 * 26 + k * 26);
+            if (px >= bx && px < bx + 25 && y >= 3 && y < 28)
+                qi_message(button_tips[mini_buttons[k]][0], button_tips[mini_buttons[k]][1]);
+        }
+    }
+}
+
+/* Dialog::QuickInfo( tile ) while Dimension Door picks a tile (GetDimensionDoorDestination). */
+static void dd_quick_info(WORD px, WORD py)
+{
+    static QInfo q;
+    LONG tx = floor_div(view_x + px, TILE), ty = floor_div(view_y + py, TILE);
+    if (tx < 0 || ty < 0 || tx >= map_w || ty >= map_h)
+        return;
+    memset(&q, 0, sizeof q);
+    q.kind = QI_TILE;
+    qinfo_tile_text(&world, fog.bits ? &fog : NULL, world.human, sel, (int)(ty * map_w + tx), q.text, sizeof q.text);
+    qi_window(&q, px, py, FALSE);
 }
 
 /* ---------------------------------------------------------------- ADVTEST */
@@ -2621,6 +2816,147 @@ static BOOL at_walk(int i, LONG t, const char *mid)
     return TRUE;
 }
 
+/* ADVTEST=QINFO: the right-click information by script, each window a screenshot (qi_shot):
+ * the player's hero, an enemy hero brought next to it (limited, then after Identify Hero), the
+ * player's castle, an enemy castle in sight (without, then with a Thieves' Guild), the nearest
+ * monster (an estimate, then under Visions), a resource, a mine, an object, the ground, a fogged
+ * tile, the panel's hero and castle lists, the radar and a button. */
+static LONG qi_nearest(const Hero *h, int type, BOOL fogged) /* -1 if none; type -1: any action object */
+{
+    LONG t, best = -1, bd = 0;
+    for (t = 0; t < (LONG)map_w * map_h; t++) {
+        unsigned ty = world.types[t];
+        BOOL fg = fog.bits && fog_is(&fog, (int)t, world.human);
+        LONG dx = t % map_w - h->x, dy = t / map_w - h->y;
+        if (fg != fogged || (type >= 0 && ty != (unsigned)type) ||
+            (type < 0 && (ty < 128 || ty == OBJ_HERO || ty == OBJ_MONSTER || ty == OBJ_CASTLE || ty == OBJ_RESOURCE || ty == OBJ_MINE ||
+                          ty == OBJ_ACTION_COAST || ty == OBJ_EVENT || ty == OBJ_BOAT)))
+            continue;
+        if (best < 0 || dx * dx + dy * dy < bd)
+            best = t, bd = dx * dx + dy * dy;
+    }
+    return best;
+}
+
+static void qi_at(LONG t, const char *label)
+{
+    static QInfo q;
+    char b[QINFO_TEXT];
+    int k;
+    if (t < 0) {
+        Printf("qinfo test: %s: none\n", (ULONG)label);
+        return;
+    }
+    center_on(t % map_w, t / map_w);
+    at_frames(4);
+    qinfo_map(&world, fog.bits ? &fog : NULL, world.human, sel, (int)t, &q);
+    for (k = 0; q.text[k]; k++)
+        b[k] = q.text[k] == '\n' ? '|' : q.text[k];
+    b[k] = 0;
+    Printf("qinfo test: %s at (%ld,%ld): kind %ld index %ld '%s'\n", (ULONG)label, t % map_w, t / map_w, (LONG)q.kind, (LONG)q.index, (ULONG)b);
+    qi_shot = at_label(label);
+    right_click(view_mode, (WORD)((t % map_w) * TILE - view_x + TILE / 2), (WORD)((t / map_w) * TILE - view_y + TILE / 2));
+    qi_shot = NULL;
+}
+
+static void qi_test(int i)
+{
+    static ActionResult r;
+    static const int spells[] = { SPELL_IDENTIFYHERO, SPELL_VISIONS };
+    Hero *h = &world.heroes[i];
+    LONG ht = world_index(&world, h->x, h->y), t;
+    int e, k, c;
+    WORD x, y;
+    at_spells(h, spells, 2);
+    qi_at(ht, "hero-own");
+    /* an enemy hero two tiles away */
+    for (e = 0; e < world.nheroes && (world.heroes[e].gone || world.heroes[e].color >= 6 || world.heroes[e].color == world.human); e++)
+        ;
+    for (t = -1, k = 2; e < world.nheroes && t < 0 && k <= 4; k++) {
+        static const BYTE d[8][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 }, { 1, 1 }, { -1, 1 }, { 1, -1 }, { -1, -1 } };
+        int j;
+        for (j = 0; j < 8 && t < 0; j++) {
+            LONG nx = h->x + d[j][0] * k, ny = h->y + d[j][1] * k, nt = ny * map_w + nx;
+            if (nx >= 0 && ny >= 0 && nx < map_w && ny < map_h && world.types[nt] < 128 && !world.hero_at[nt] && (world.pass[nt] & D_CENTER) &&
+                !tile_is_water(&world.map, (int)nt) && world.types[nt] != OBJ_EVENT)
+                t = nt;
+        }
+    }
+    if (t >= 0) {
+        advmap_move_hero(&world, e, (int)t);
+        hero_relocated(e);
+        qi_at(t, "hero-enemy");
+        if (advspell_cast(&world, i, SPELL_IDENTIFYHERO, -1, &r))
+            qi_at(t, "hero-identified");
+    } else
+        Printf("qinfo test: no enemy hero\n");
+    /* castles */
+    for (c = 0; c < world.ncastles && world.castles[c].color != world.human; c++)
+        ;
+    if (c < world.ncastles)
+        qi_at(world_index(&world, world.castles[c].x, world.castles[c].y), "castle-own");
+    {
+        LONG best = -1, bd = 0;
+        int o;
+        for (o = 0; o < world.ncastles; o++) {
+            const Castle *cs = &world.castles[o];
+            LONG ct = world_index(&world, cs->x, cs->y), dx = cs->x - h->x, dy = cs->y - h->y;
+            if (cs->color == world.human)
+                continue;
+            if (best < 0 || dx * dx + dy * dy < bd)
+                best = ct, bd = dx * dx + dy * dy;
+        }
+        if (best >= 0 && fog.bits && fog_is(&fog, (int)best, world.human)) /* out of sight: as if a hero had been there */
+            reveal(best % map_w, best / map_w, 3, world.human);
+        qi_at(best, "castle-other");
+        if (best >= 0 && c < world.ncastles) {
+            world.castles[c].buildings |= BUILD_THIEVESGUILD;
+            qi_at(best, "castle-guild");
+            world.castles[c].buildings &= ~BUILD_THIEVESGUILD;
+        }
+    }
+    /* a monster, then under Visions */
+    if ((t = qi_nearest(h, OBJ_MONSTER, FALSE)) < 0 && (t = qi_nearest(h, OBJ_MONSTER, TRUE)) >= 0)
+        reveal(t % map_w, t / map_w, 2, world.human);
+    qi_at(t, "monster");
+    if (t >= 0) {
+        if (!advspell_visions_mark(&world, fog.bits ? &fog : NULL, i) || !advmap_vision_has(&world, world.human, (int32_t)t))
+            advmap_vision_add(&world, world.human, (int32_t)t); /* out of the spell's reach: as if it were in it */
+        qi_at(t, "monster-visions");
+    }
+    qi_at(qi_nearest(h, OBJ_RESOURCE, FALSE), "resource");
+    qi_at(qi_nearest(h, OBJ_MINE, FALSE), "mine");
+    qi_at(qi_nearest(h, -1, FALSE), "object");
+    for (t = ht + 1; t < (LONG)map_w * map_h && world.types[t] != OBJ_NONE; t++)
+        ;
+    qi_at(t < (LONG)map_w * map_h ? t : -1, "ground");
+    qi_at(qi_nearest(h, OBJ_NONE, TRUE), "fog");
+    /* the panel */
+    select_hero(i);
+    at_frames(4);
+    if (view_mode == M_PANEL) {
+        for (k = 0; k < 2; k++) {
+            BOOL found = FALSE;
+            for (y = 0; y < 180 && !found; y += 4)
+                for (x = 0; x < 640 && !found; x += 4)
+                    if (panellist_hit(x, y) == k * LIST_SLOTS)
+                        found = TRUE;
+            if (found) {
+                qi_shot = at_label(k ? "list-castle" : "list-hero");
+                right_click(M_PANEL, (WORD)(x + 4), (WORD)(UI_PANEL_Y + y + 4)); /* inside the slot */
+                qi_shot = NULL;
+            }
+        }
+        dialog_shot = at_label("radar");
+        right_click(M_PANEL, (WORD)(RX - UI_PANEL_PLANE_X + RW / 2), (WORD)(UI_PANEL_Y + RY + RH / 2));
+        dialog_shot = at_label("button");
+        right_click(M_PANEL, 336 + 36 * 0 + 18, UI_PANEL_Y + 16 + 36 + 18); /* End Turn */
+        dialog_shot = NULL;
+    }
+    at_frames(4);
+    at_shot("map");
+}
+
 /* ADVTEST=SPELLS: the book, View All (zoomed), Dimension Door, Town Portal, View Mines, Visions,
  * Summon Boat, Identify Hero; the adventure options, the puzzle with pieces, digging.
  * ADVTEST=BOATS: the nearest boat boarded, a voyage, ashore, Summon Boat; a shipyard's boat. */
@@ -2668,7 +3004,9 @@ static void adv_test(const char *kind)
     hero_hook_user = NULL;
     auto_dialogs = TRUE;
     adv_auto = TRUE;
-    if (!gf_stricmp(kind, "WORLD")) { /* View All on this map, zoomed */
+    if (!gf_stricmp(kind, "QINFO")) /* the right-click information */
+        qi_test(i);
+    else if (!gf_stricmp(kind, "WORLD")) { /* View All on this map, zoomed */
         at_spells(h, spells, 10);
         at_start(s_viewall);
         adv_cast_spell();
@@ -3062,8 +3400,22 @@ static void ai_step(World *w, int hero, int from, int to, void *user)
 
 static void ai_visit(World *w, int hero, int tile, const ActionResult *r, void *user)
 {
-    (void)w, (void)hero, (void)tile, (void)user;
-    apply_changes((ActionResult *)r);
+    static ActionResult cp; /* apply_changes clears the changed tiles, which the AI goes on to use */
+    (void)tile, (void)user;
+    cp = *r;
+    apply_changes(&cp);
+    if ((r->event == AE_BOARD_BOAT || r->event == AE_DISEMBARK || r->event == AE_HERO_MOVED) && hero >= 0 && hero < w->nheroes) {
+        /* AIToBoat / AIToCoast, Dimension Door, Town Gate / Town Portal: the hero is on its new
+         * tile (SIMPLIFIED: no fading); the boats again; shown a moment where the player sees it */
+        const Hero *h = &w->heroes[hero];
+        LONG to = world_index(w, h->x, h->y);
+        if (hero < MAX_HEROES)
+            ai_dir[hero] = h->dir;
+        extras_sync();
+        update_mover((UWORD)hero);
+        if (r->event_arg >= 0 && ai_visible(r->event_arg, to))
+            ai_frames(hero, r->event == AE_HERO_MOVED ? 12 : 4);
+    }
     ai_status(FALSE);
 }
 
@@ -5336,14 +5688,98 @@ static void system_menu(void)
     fs_back_to_map(stopped);
 }
 
+/* ---------------------------------------------------------------- videos */
+
+static int end_video; /* the video after the game: 1 WIN.SMK, 2 LOSE.SMK (play_end_video) */
+static char end_sub[4][40];
+static BOOL video_limited; /* GAMEOVERTEST: the videos end by themselves */
+
+/* HOMM2VIDEOTEST=<ms> (a shell variable, tests): every video ends after ms, with screenshots;
+ * the intro also plays with the test switches. */
+static ULONG video_test_ms(void)
+{
+    char v[16];
+    LONG n = 0;
+    if (GetVar((STRPTR)"HOMM2VIDEOTEST", (STRPTR)v, sizeof v, 0) > 0)
+        StrToLong((STRPTR)v, &n);
+    return n > 0 ? (ULONG)n : 0;
+}
+
+/* Video::ShowVideo (video.h): the music stops (AudioManager::ResetAudio), the palette is the
+ * game's again afterwards. Tests (HOMM2VIDEOTEST, GAMEOVERTEST): time-limited, screenshots. */
+static int play_video(const char *name, int flags, const VideoSub *sub)
+{
+    static const UWORD shot_frames[] = { 2, 45, 70 };
+    static char prefix[32];
+    const VideoStats *v;
+    ULONG tm = video_test_ms();
+    int r;
+    static char vdir[128];
+    if (GetVar((STRPTR)"HOMM2VIDEODIR", (STRPTR)vdir, sizeof vdir, 0) <= 0) /* tests: the videos from another disk */
+        strcpy(vdir, data_dir);
+    if (!video_available(vdir, name))
+        return VIDEO_MISSING;
+    music_stop();
+    if (tm || video_limited) {
+        snprintf(prefix, sizeof prefix, "%svid-%s-", ut_prefix ? ut_prefix : "", name);
+        video_test(tm ? tm : (flags & VIDEO_LOOP) ? 3000 : 12000, prefix, shot_frames, 3);
+    } else
+        video_test(0, NULL, NULL, 0);
+    r = video_play(vdir, name, flags, sub);
+    v = video_stats();
+    Printf("video %s: %s; %ld of %ld frames shown, %ld late, %ld dropped, %ld loops, %ld.%ld fps in %ld ms\n", (ULONG)name,
+           (ULONG)(r == VIDEO_DONE ? "played" : r == VIDEO_SKIPPED ? "skipped" : r == VIDEO_NOMEM ? "no memory" : "bad file"),
+           v->shown, v->shown + v->dropped, v->late, v->dropped, v->loops, v->fps10 / 10, v->fps10 % 10, v->ms);
+    Printf("  read %ld KB in %ld ms (%ld KB/s), worst frame %ld ms; chip %ld KB, %ld buffers, sound %s\n", v->read_bytes / 1024,
+           v->read_us / 1000, v->read_us ? (ULONG)((unsigned long long)v->read_bytes * 1000000ULL / v->read_us / 1024) : 0,
+           v->read_worst_us / 1000, v->chip / 1024, (LONG)v->buffers, (ULONG)(v->sound ? "on" : "off"));
+    display_palette(pal);
+    return r;
+}
+
+/* fheroes2 Game::runMainGameLoop: the logos and the intro (each skipped by a click). */
+static void play_intro(void)
+{
+    static const char *const names[] = { "NWCLOGO", "CYLOGO", "H2XINTRO" };
+    int i;
+    for (i = 0; i < 3; i++)
+        play_video(names[i], VIDEO_PLAIN, NULL);
+    memory_report("intro");
+}
+
+/* GameOver::Result::checkGameOver's videos: LOSE.SMK looped until a click, WIN.SMK with the
+ * results over its burnt picture from the fifth second (standardGameResults: at 475, 110 of
+ * the 640 x 480 video, here halved; all lines in the small font). */
+static void play_end_video(void)
+{
+    static VideoSub s;
+    static const char *const lines[] = { "Congratulations!", "", NULL, "", NULL, NULL, "", NULL, "", "Rating:", NULL };
+    int i, k = 0;
+    if (end_video == 2)
+        play_video("LOSE", VIDEO_LOOP, NULL);
+    else if (end_video == 1) {
+        memset(&s, 0, sizeof s);
+        for (i = 0; i < (int)(sizeof lines / sizeof *lines); i++) {
+            s.text[i] = lines[i] ? lines[i] : i == 10 ? gameover_score_monster_name(game_result.entry.rating) : end_sub[k++];
+            s.font[i] = UI_FONT_SMALL;
+        }
+        s.lines = i;
+        s.x = 475 / 2, s.y = 110 / 2, s.start_ms = 5000;
+        play_video("WIN", VIDEO_WAIT, &s);
+    }
+    end_video = 0;
+}
+
 /* ---------------------------------------------------------------- the end of the game */
 
 /* GameOver::Result::checkGameOver: DialogLoss / DialogWins with their music, the WIN.SMK
  * results (as a message: no videos here), then the game ends. loss_dialog: show DialogLoss. */
+
 static void game_end(uint32_t res, BOOL loss_dialog)
 {
     static char body[300];
     MapInfo mi;
+    end_video = 0;
     Printf("game over: day %ld, condition %lx, score %ld\n", (LONG)world.day, (ULONG)res, (LONG)gameover_score(&world));
     game_over_done = TRUE;
     pending = G_GAME_OVER;
@@ -5355,6 +5791,8 @@ static void game_end(uint32_t res, BOOL loss_dialog)
             frame(view_x, view_y, view_mode);
             message("Defeat!", body);
         }
+        if (video_available(data_dir, "LOSE"))
+            end_video = 2;
         return; /* fheroes2: LOSE.SMK, then the main menu */
     }
     gameover_win_message(&world, res, body, sizeof body);
@@ -5368,7 +5806,14 @@ static void game_end(uint32_t res, BOOL loss_dialog)
         unsigned score = gameover_score(&world);
         snprintf(body, sizeof body, "Days: %u\nBase score: %u\nDifficulty: %u\n\nScore: %u\n\nRating:\n%s", world.day,
                  gameover_score_factor(&world), gameover_rating(&world), score, gameover_score_monster_name(score));
-        message("Congratulations!", body);
+        if (video_available(data_dir, "WIN")) { /* the results in the video */
+            end_video = 1;
+            snprintf(end_sub[0], sizeof end_sub[0], "Days: %u", world.day);
+            snprintf(end_sub[1], sizeof end_sub[1], "Base score: %u", gameover_score_factor(&world));
+            snprintf(end_sub[2], sizeof end_sub[2], "Difficulty: %u", gameover_rating(&world));
+            snprintf(end_sub[3], sizeof end_sub[3], "Score: %u", score);
+        } else
+            message("Congratulations!", body);
         game_result.won = TRUE;
         game_result.entry.days = world.day;
         game_result.entry.rating = score;
@@ -5471,6 +5916,9 @@ static int adventure(LONG *pvx, LONG *pvy, int *pmode)
                         panel_click(mode, px, (WORD)(py - UI_PANEL_Y));
                     else if (mode == M_MINI)
                         panel_click(mode, px, (WORD)(py - UI_MINI_Y));
+                } else if (cls == IDCMP_MOUSEBUTTONS && code == MENUDOWN) {
+                    view_x = vx, view_y = vy, view_mode = mode;
+                    right_click(mode, px, py); /* the right-click information */
                 }
             } else if (cls == IDCMP_RAWKEY) {
                 BOOL up = (code & IECODE_UP_PREFIX) != 0;
@@ -6480,7 +6928,10 @@ int main(void)
     world_set_level_up_hook(level_up_choice, NULL); /* the human player's heroes choose their skills */
     launch_times("banks loaded");
 
-    /* Without MAP: the front end (fheroes2 Game::runMainGameLoop). */
+    /* Without MAP: the videos (unless the settings say no, or a test runs) and the front end
+     * (fheroes2 Game::runMainGameLoop). */
+    if (!args[11] && settings_get(SET_INTRO) && (!(menu_test || start_test || hs_test) || video_test_ms()))
+        play_intro();
     next = args[11] ? G_PLAY_MAP : G_NEW_GAME;
     while (next != G_QUIT) {
         BOOL fresh = TRUE, ok = FALSE, from_args = next == G_PLAY_MAP;
@@ -6630,8 +7081,10 @@ int main(void)
                 display_wait_frame();
             next = G_QUIT;
         } else {
-            if (from_args && args[24]) /* GAMEOVERTEST */
+            if (from_args && args[24]) { /* GAMEOVERTEST */
+                video_limited = TRUE;
                 gameover_test((const char *)args[24]);
+            }
             else if (from_args && args[25]) { /* KINGDOMTEST */
                 kingdom_test();
                 pending = G_QUIT;
@@ -6644,6 +7097,7 @@ int main(void)
                 next = G_NEW_GAME; /* the main menu (after the high scores of a victory) */
         }
         game_close();
+        play_end_video(); /* WIN.SMK / LOSE.SMK, before the high scores or the main menu */
         {
             char label[24];
             strcpy(label, "closed ");
@@ -6659,6 +7113,7 @@ out:
     loading_done();
     game_close();
     display_blank(); /* display_close comes last, once the chip RAM is free */
+    video_free();
     ring_free(&ring);
     for (b = 0; b < 2; b++)
         for (f = 0; f < 2; f++)

@@ -1,8 +1,11 @@
 FailAt 1000
 CD HOMM2:
 Stack 65536
+; The end-of-game videos are time-limited (the AI can beat the human in TURN; LOSE loops until a click)
+Set HOMM2VIDEOTEST 3000
 scroll data MAP=maps/BROKENA.MP2 AITEST=HERO >HOMM2:out/bench.txt
 scroll data MAP=maps/BROKENA.MP2 AITEST=HERO AISPEED=0 >>HOMM2:out/bench.txt
 scroll data MAP=maps/BROKENA.MP2 AITEST=CASTLE >>HOMM2:out/bench.txt
 scroll data MAP=maps/BROKENA.MP2 AITEST=TURN >>HOMM2:out/bench.txt
+Unset HOMM2VIDEOTEST
 Echo >HOMM2:out/done "ok"

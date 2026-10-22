@@ -61,6 +61,7 @@ typedef struct {
 #define ADV_GUARDS 64     /* mines with guardians */
 #define PUZZLE_PIECES 48  /* numOfPuzzleTiles */
 #define ULTIMATE_EDGE 9   /* ultimateArtifactOffset: no Ultimate Artifact this close to the edge */
+#define ADV_VISION 64     /* monsters under the Visions spell per colour (fheroes2: no limit) */
 
 /* Kingdom::modes kept here. */
 enum { KM_IDENTIFYHERO = 0x02 };
@@ -87,6 +88,10 @@ typedef struct {
     AdvBoat boats[ADV_BOATS];
     int nguards;
     AdvGuard guards[ADV_GUARDS];
+    /* Kingdom::_monstersUnderVision by colour: the monster tiles whose counts the player knows
+     * (the Visions spell, a Crystal Ball's right-click), until the next day. */
+    uint8_t nvision[6];
+    int32_t vision[6][ADV_VISION];
 } AdvState;
 
 typedef struct TileState {

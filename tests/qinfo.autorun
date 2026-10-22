@@ -1,0 +1,10 @@
+FailAt 1000
+CD HOMM2:
+Stack 65536
+; the right-click information (ADVTEST=QINFO): heroes (own, enemy, Identify Hero), castles
+; (own, another with and without a Thieves' Guild), a monster (then under Visions), a resource,
+; a mine, an object, the ground, fog, the panel's lists, the radar, a button; twice (BROKENA,
+; then Alteris): the second run's "memory at exit" must be 0
+scroll data MAP=maps/BROKENA.MP2 ADVTEST=QINFO >HOMM2:out/qinfo.txt
+scroll data MAP=maps/Alteris.mp2 ADVTEST=QINFO LABEL=alt- >HOMM2:out/qinfo2.txt
+Echo >HOMM2:out/done "ok"

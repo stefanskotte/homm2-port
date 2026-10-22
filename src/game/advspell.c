@@ -164,6 +164,15 @@ int advspell_visions(const World *w, const Fog *fog, int hero, int32_t *out, int
     return n;
 }
 
+int advspell_visions_mark(World *w, const Fog *fog, int hero)
+{
+    int32_t t[ADV_VISION];
+    int n = advspell_visions(w, fog, hero, t, ADV_VISION), i;
+    for (i = 0; i < n; i++)
+        advmap_vision_add(w, w->heroes[hero].color, t[i]);
+    return n;
+}
+
 void advspell_vision_message(const World *w, int hero, int tile, ActMessage *m)
 {
     const TileMeta *t = tilestate_get(w, tile);
@@ -499,14 +508,32 @@ int advspell_cast(World *w, int hero, unsigned spell, int32_t target, ActionResu
     return 1;
 }
 
+int advspell_summon_boat_to(World *w, int hero, int dst, ActionResult *r)
+{
+    Hero *h = &w->heroes[hero];
+    int src = advspell_summonable_boat(w, hero);
+    memset(r, 0, sizeof *r);
+    r->hero = (int16_t)hero;
+    r->tile = dst;
+    if (src < 0 || dst < 0 || !tile_is_water(&w->map, dst))
+        return 0;
+    advmap_take_boat(w, src, r->changed, &r->nchanged, ACT_CHANGED);
+    advmap_put_boat(w, dst, D_RIGHT, h->color, r->changed, &r->nchanged, ACT_CHANGED);
+    spell_casted(h, SPELL_SUMMONBOAT);
+    r->hero_changed = 1;
+    return 1;
+}
+
 /* ---------------------------------------------------------------- the day */
 
 void advspell_new_day(World *w)
 {
     AdvState *a = advmap_of(w);
     int c, i;
-    for (c = 0; a && c < 6; c++) /* Kingdom::ActionNewDay */
+    for (c = 0; a && c < 6; c++) { /* Kingdom::ActionNewDay */
         a->modes[c] &= (uint8_t)~KM_IDENTIFYHERO;
+        a->nvision[c] = 0; /* _monstersUnderVision */
+    }
     for (i = 0; i < w->nheroes; i++) { /* Heroes::ActionNewDay: _replenishSpellPoints */
         Hero *h = &w->heroes[i];
         unsigned max = herostats_max_spell_points(&h->st), cur = h->st.spell_points;

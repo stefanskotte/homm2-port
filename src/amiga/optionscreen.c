@@ -269,6 +269,9 @@ static const struct {
     { SET_SFX_CACHE, "Effects Memory", "Chip RAM for sound effects (next start)",
       "Amiga: the chip RAM kept for the sound effects, off or 100 to 400 KB. More keeps more effects loaded; less leaves "
       "more room for the battle and castle screens. Takes effect at the next start of the game.", NULL },
+    { SET_INTRO, "Intro Videos", "The logos and the intro at the start",
+      "Amiga: play the videos at the start of the game, the New World Computing and Cyberlore logos and the intro "
+      "(a click or a key skips each one). Off: the game starts in the main menu.", NULL },
 };
 #define AM_N ((int)(sizeof am_entries / sizeof *am_entries))
 
@@ -289,7 +292,8 @@ static void am_value(int i, char *s, int n)
 {
     int id = am_entries[i].id, v = settings_get(id);
     switch (id) {
-    case SET_FPS: snprintf(s, (size_t)n, v ? "On" : "Off"); break;
+    case SET_FPS:
+    case SET_INTRO: snprintf(s, (size_t)n, v ? "On" : "Off"); break;
     case SET_PANEL: snprintf(s, (size_t)n, v == PANEL_MINI ? "Mini" : "Full"); break;
     case SET_MUSIC_SOURCE: snprintf(s, (size_t)n, "MOD"); break;
     case SET_SCREEN: snprintf(s, (size_t)n, "AGA"); break;

@@ -13,6 +13,13 @@
  * strength * 10). The places where results can differ from fheroes2 are marked "FP:" or
  * "SIMPLIFIED:" in ai.c.
  *
+ * Boats and the adventure spells as fheroes2's AI uses them: boarding a boat or summoning one
+ * (Summon Boat) to cross water, going ashore, buying boats at shipyards; View All at the start of
+ * the turn, Dimension Door towards a target, Town Gate / Town Portal to a castle, the Set Guardian
+ * spells on a mine just captured. Spells go through advspell.h (the player's rules); their
+ * results reach hooks->visit like any visit's (event AE_HERO_MOVED for the teleports, the
+ * changed tiles of a summoned boat or a mine's guards), a bought boat hooks->map_changed.
+ *
  * The turn uses the same rules the human player has: heroes walk step by step with the move
  * point rules of path.c / fheroes2 (penalty per step, "last move"), act on objects through
  * action_visit / action_answer / action_battle_done, castles build and recruit through turn.h.
@@ -61,6 +68,9 @@ typedef struct {
  * action_visit asked for (defenders, tile, castle, enemy hero). */
 typedef void (*AiBattleFn)(World *w, int hero, const ActBattle *b, AiBattleOutcome *out, void *user);
 
+/* The adventure spells the AI casts (AiTurnStats.spells). */
+enum { AI_SP_VIEWALL, AI_SP_DIMENSIONDOOR, AI_SP_TOWNGATE, AI_SP_TOWNPORTAL, AI_SP_SUMMONBOAT, AI_SP_GUARDIAN, AI_SPELL_KINDS };
+
 typedef struct {
     unsigned searches;      /* pathfinder runs */
     unsigned long expanded; /* tiles expanded by them (a tile can be expanded more than once) */
@@ -76,6 +86,8 @@ typedef struct {
     unsigned hired, lost;   /* heroes */
     unsigned built;         /* buildings */
     unsigned recruited;     /* creatures bought in castles */
+    unsigned boarded, disembarked, boats_bought; /* boats */
+    unsigned spells[AI_SPELL_KINDS]; /* adventure spells cast, by AI_SP_* */
 } AiTurnStats;
 
 typedef struct {

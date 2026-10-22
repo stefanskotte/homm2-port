@@ -13,8 +13,17 @@
  *    (buildPath(target, accountNearestObject)), so the hero visits that first;
  *  - the fog of war of the AI's colour blocks movement (Tile::isPassableFrom without
  *    ignoreFog): the AI only plans over what it has seen.
- * Not ported (TODO): boats and Summon Boat, Stone Liths / Whirlpools, Town Gate / Town Portal
- * and Dimension Door, patrol limits, barriers with visited tents.
+ *  - boats: a boat on the shore is walked through (boarding it is a step of the route), a hero
+ *    on the water may step ashore; boarding and going ashore cost all the move points left that
+ *    day (or a whole day's when they are not enough), as AIWorldPathfinder::getMovementPenalty;
+ *    the move points of a day are the land's or the water's by the tile a step starts from;
+ *  - with Summon Boat available (AiPath.summon), a step from the shore onto a water tile a boat
+ *    can be summoned on is allowed (isMovementAllowedForColor) and counts as boarding;
+ *  - Town Gate / Town Portal (AiPath.town): the castles they reach are entered from the start at
+ *    the spell's move points (processWorldMap's processTownPortal); the route's first step is then
+ *    not a neighbour (aipath_first_step);
+ *  - aipath_dd_path: buildDimensionDoorPath.
+ * Not ported (TODO): Stone Liths / Whirlpools, patrol limits, barriers with visited tents.
  *
  * Speed (68030 target): the passability of each step (pass_can_move_ex) is cached per tile as an
  * 8-bit direction mask, the straight ground penalty per Pathfinding level, "a monster is next to
@@ -56,6 +65,8 @@ typedef struct {
     uint8_t color;          /* whose fog limits movement */
     const Fog *fog;         /* NULL: no fog */
     uint8_t *mask;          /* per tile: bit k set = a step in pass_dirs[k] is allowed (fog not included) */
+    uint8_t *smask;         /* per tile: bit k set = a step in pass_dirs[k] onto water a boat can be
+                             * summoned on (only with Summon Boat; not in mask) */
     uint8_t *pen;           /* per tile, 4 entries: straight ground penalty by Pathfinding level */
     uint8_t *guard;         /* per tile: 1 = a monster on it or next to it */
     uint8_t *xs, *ys;       /* per tile: its coordinates (maps are at most 144 wide) */
@@ -72,8 +83,13 @@ typedef struct {
     uint16_t gen;
     /* the last search */
     int32_t start;
-    uint32_t start_points, max_points, strength, cap;
+    uint32_t start_points, max_points, max_water, strength, cap; /* max_points: on land */
     uint8_t skill, adv10, bag_full, has_book;
+    /* Set by the caller before aipath_search_hero (aipath_search_army clears them): */
+    uint8_t summon;         /* Summon Boat may be cast on the way (_isSummonBoatSpellAvailable) */
+    uint8_t ntown;          /* castles reached by Town Gate / Town Portal from the start */
+    int32_t town[72];
+    uint32_t town_cost;     /* their spell's move points */
     /* statistics */
     unsigned long searches, expanded, reached;
 } AiPath;
@@ -99,8 +115,8 @@ static inline void aipath_monster_changed(AiPath *p, int tile) { p->mstr[tile] =
 
 /* Search for hero (reEvaluateIfNeeded(hero)): its position, move points, Pathfinding, army
  * strength with its attack/defense; adv10: minimal advantage over guards; cap: 0 = whole map;
- * max_points: the hero's world_max_move_points (0: computed here). */
-void aipath_search_hero(AiPath *p, const World *w, int hero, unsigned adv10, uint32_t cap, uint32_t max_points);
+ * max_land, max_water: the hero's move points of a day on land and on the water. */
+void aipath_search_hero(AiPath *p, const World *w, int hero, unsigned adv10, uint32_t cap, uint32_t max_land, uint32_t max_water);
 /* Search for a non-hero army or another player's hero seen by p->color (getDistance(start,
  * target, color, strength)): no move points (no "last move" rule), expert Pathfinding. */
 void aipath_search_army(AiPath *p, const World *w, int32_t start, uint32_t strength, unsigned adv10, uint32_t cap);
@@ -113,6 +129,22 @@ static inline int32_t aipath_from(const AiPath *p, int32_t target) { return aipa
 /* Route to target into out (Path of world.h). nearest_object: cut it at the first object on the
  * way (buildPath(target, true)). Returns the number of steps, 0 if unreachable or too long. */
 int aipath_build(const AiPath *p, const World *w, int32_t target, int nearest_object, Path *out);
+/* The first tile of the route to target after the start, -1 if unreachable. When it is not a
+ * neighbour of the start the hero gets there by Town Gate / Town Portal (aipath_build then
+ * returns 0). */
+int32_t aipath_first_step(const AiPath *p, int32_t target);
+/* A step from tile from in pass_dirs[k] is allowed (mask), or is a Summon Boat step (smask, if
+ * the last search allowed them). */
+static inline int aipath_step_ok(const AiPath *p, int32_t from, int k)
+{
+    return ((p->mask[from] | (p->summon ? p->smask[from] : 0)) >> k) & 1;
+}
+/* buildDimensionDoorPath(target) for the hero of the last aipath_search_hero: the tiles of the
+ * jumps (at most max) into out, their number (0: no such route). sp: the spell points it may
+ * spend, sp_cost: one cast's, uses: casts it may still make today, mp: its move points, dd_mp:
+ * one cast's move points. */
+int aipath_dd_path(AiPath *p, const World *w, int32_t target, uint32_t sp, uint32_t sp_cost, uint32_t uses, uint32_t mp, uint32_t dd_mp,
+                   int32_t *out, int max);
 /* Calls fn(tile, user) for each tile on the route to target (target excluded, start excluded)
  * (getObjectsOnTheWay's walk). */
 void aipath_walk(const AiPath *p, int32_t target, void (*fn)(int32_t tile, void *user), void *user);

@@ -1,9 +1,10 @@
 /* Test rig helper: click the mouse at a screen position, through input.device as if the
  * user had (for driving the Installer and other requesters in unattended tests).
  *
- * usage: inclick X/N/A,Y/N/A,WAIT/N
+ * usage: inclick X/N/A,Y/N/A,WAIT/N,KEY/N
  *   X, Y   position on the frontmost screen, in its pixels
- *   WAIT   seconds to wait first (default 0) */
+ *   WAIT   seconds to wait first (default 0)
+ *   KEY    instead of the click: this raw key code pressed and let go (to the active window) */
 #include <devices/input.h>
 #include <devices/inputevent.h>
 #include <dos/dos.h>
@@ -27,8 +28,8 @@ static void send(struct IOStdReq *io, struct InputEvent *ev)
 
 int main(void)
 {
-    static const char tmpl[] = "X/N/A,Y/N/A,WAIT/N";
-    LONG args[3] = { 0 };
+    static const char tmpl[] = "X/N/A,Y/N/A,WAIT/N,KEY/N";
+    LONG args[4] = { 0 };
     struct RDArgs *rda = ReadArgs(tmpl, args, NULL);
     struct MsgPort *port;
     struct IOStdReq *io;
@@ -45,7 +46,17 @@ int main(void)
     IntuitionBase = (struct IntuitionBase *)OpenLibrary("intuition.library", 39);
     port = CreateMsgPort();
     io = port ? (struct IOStdReq *)CreateIORequest(port, sizeof *io) : NULL;
-    if (IntuitionBase && io && OpenDevice("input.device", 0, (struct IORequest *)io, 0) == 0) {
+    if (IntuitionBase && io && args[3] && OpenDevice("input.device", 0, (struct IORequest *)io, 0) == 0) {
+        memset(&ev, 0, sizeof ev);
+        ev.ie_Class = IECLASS_RAWKEY;
+        ev.ie_Code = (UWORD) * (LONG *)args[3];
+        send(io, &ev);
+        Delay(5);
+        ev.ie_Code |= IECODE_UP_PREFIX;
+        send(io, &ev);
+        CloseDevice((struct IORequest *)io);
+        rc = RETURN_OK;
+    } else if (IntuitionBase && io && OpenDevice("input.device", 0, (struct IORequest *)io, 0) == 0) {
         /* Move the pointer there: a pixel position on the frontmost screen. */
         memset(&ev, 0, sizeof ev);
         memset(&pp, 0, sizeof pp);

@@ -23,3 +23,9 @@ CD01.img
 *.82M
 sfx.bin
 tools/.venv/
+
+# Converted videos and test disks made from the user's game files
+*.cdxl
+*.smk
+*.SMK
+*.hdf

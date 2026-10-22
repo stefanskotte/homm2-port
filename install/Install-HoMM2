@@ -80,6 +80,28 @@
             (help @askdir-help)
             (default (if (= #mus-default "") #src #mus-default)))))
 
+; The videos (optional): the logos and the intro at the start, the victory and defeat videos.
+; They are in the ANIM drawer of the game CD (the GOG files have only the intro in DATA).
+; HOMM2ANIM names the drawer that holds ANIM for unattended installs; "none" skips them.
+(set #anim-default (getenv "HOMM2ANIM"))
+(set #anim "")
+(if (<> #anim-default "none")
+    (if (askbool
+            (prompt "Install the game's videos (the logos, the intro, victory and defeat)?\n\n"
+                    "They are converted from the game CD's ANIM drawer and take about 55 MB on the hard disk.")
+            (help "The videos are converted to CDXL files the game plays from the hard disk. Without them the "
+                  "game starts in the main menu and shows the results of a game in a message. The intro "
+                  "can also be switched off later in the Amiga settings.")
+            (choices "Yes, install the videos" "No videos")
+            (default 1))
+        (set #anim
+            (if (exists (tackon #src "ANIM"))
+                #src
+                (askdir
+                    (prompt "Where are the videos? Choose the drawer that holds the ANIM drawer (the game CD).")
+                    (help @askdir-help)
+                    (default (if (= #anim-default "") #src #anim-default)))))))
+
 (makedir #game (infos))
 (makedir (tackon #game "data"))
 (makedir (tackon #game "maps"))
@@ -129,6 +151,22 @@
 (P_STEP "hero" "the hero screens" 96)
 (P_STEP "adventure" "the world view and the puzzle" 96)
 (P_STEP "ui" "the panels and fonts" 97)
+; The videos, one step each (data/video/<NAME>.cdxl).
+(procedure P_VIDEO #name #what
+    (working "Converting the game's videos for the Amiga: " #what)
+    (set #rc (run (cat "files/h2conv -anim \"" #anim "\" -step video:" #name " \"" #src "\" \"" #data "\"") (safe)))
+    (if (<> #rc 0)
+        (message "The video " #what " could not be converted (error " #rc "): the game plays without it."))
+)
+(if (<> #anim "")
+    (
+        (makedir (tackon #data "video"))
+        (P_VIDEO "NWCLOGO" "the New World Computing logo (1 of 5)")
+        (P_VIDEO "CYLOGO" "the Cyberlore logo (2 of 5)")
+        (P_VIDEO "H2XINTRO" "the intro (3 of 5)")
+        (P_VIDEO "WIN" "victory (4 of 5)")
+        (P_VIDEO "LOSE" "defeat (5 of 5)")
+    ))
 ; The loading picture (data/loading.bin), drawn by the game from the converted art: the
 ; launcher shows it before the game is loaded.
 (working "Converting the game's graphics for the Amiga: the loading picture")

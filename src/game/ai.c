@@ -7,14 +7,22 @@
  * SIMPLIFIED (relative to fheroes2's Normal AI):
  *  - world regions do not exist: a castle's region safety is estimated from enemy castles /
  *    threats / own heroes within AI_REGION_TILES (approximate distance); no island / peninsula
- *    shipyard rule;
+ *    shipyard rule, and a boat is bought as for a castle that is not on an island or peninsula
+ *    (the kingdom must have 4 boats' worth of funds, fheroes2 2 on islands / peninsulas);
  *  - the threat of enemy heroes to a hero's destination uses the rough distance estimate only
  *    (fheroes2 switches to an exact pathfinder run when the heroes are close);
  *  - the COURIER role is not ported (fheroes2 falls back to HUNTER when a courier has no main
  *    target, here it always does); the SCOUT role has no special Witch's Hut multipliers;
- *  - no future object prediction (weekly dwellings / mills valid next week), no spells (Dimension
- *    Door, Town Portal, Summon Boat, View All), no boats, no mage guild training / spell book
- *    purchase, no ultimate artifact digging, no patrol limits;
+ *  - no future object prediction (weekly dwellings / mills valid next week), no mage guild
+ *    training / spell book purchase, no ultimate artifact digging, no patrol limits;
+ *  - the adventure spells: the heroes cast them as fheroes2's do, with these differences: the
+ *    heroes are taken in index order for View All (fheroes2: the kingdom's order); Town Gate /
+ *    Town Portal train the hero in the town's mage guild (advspell.c, the player's spell; the
+ *    AI's AITownPortal does not); no fading animations (the screen just moves the hero); the
+ *    Summon Boat cast waits until the hero has the points for the step onto the boat (fheroes2
+ *    casts first); the Set Guardian spells are tried in an order shuffled with World.seed;
+ *  - a hero going ashore is attacked by the monsters next to its new tile (ActionNewPosition) as
+ *    after a step;
  *  - artifact values come from the artifact level (treasure / minor / major / ultimate) instead
  *    of fheroes2's per-bonus formula; spell values from the spell level;
  *  - hero morale / luck = visited objects + Leadership / Luck skill (no artifacts, no army mix);
@@ -41,7 +49,9 @@
 #include <string.h>
 
 #include "advmap.h"
+#include "advspell.h"
 #include "aipath.h"
+#include "battle.h"
 #include "castle.h"
 #include "ground.h"
 #include "herodata.h"
@@ -132,6 +142,8 @@ typedef struct {
     int cur_hero;          /* hero the caches (vcache / valid) are for */
     int moved_stop;        /* a reveal stopped the current move */
     int stopped;           /* hooks->stop asked to end the turn (the game is over) */
+    uint8_t view_all;      /* a hero cast View All this turn: the objects in the fog count */
+    uint8_t dd_uses[MAX_HEROES]; /* Dimension Door casts today (Heroes::getDimensionDoorUses) */
     AiTurnStats st;
     char line[200];
 } AiCtx;
@@ -567,7 +579,7 @@ static void obj_update(AiCtx *c, int32_t tile)
         return;
     type = object_type_at(c->w, tile);
     k = c->obj_at[tile] - 1;
-    if (c->hk->fog && fog_is(c->hk->fog, tile, c->color))
+    if (c->hk->fog && !c->view_all && fog_is(c->hk->fog, tile, c->color))
         type = OBJ_NONE;
     if (!valuable(c, tile, type)) {
         if (k >= 0)
@@ -1215,6 +1227,43 @@ static int build_list(AiCtx *c, int k, const BuildOrder *o, unsigned mult)
     return 0;
 }
 
+/* CastleDevelopment's "is it worth buying a boat": Castle::AllowBuyBoat( false ), a hero to use
+ * it, four boats' worth of funds (SIMPLIFIED: fheroes2 two on an island or peninsula) or what
+ * the marketplace makes of them; then Castle::BuyBoat. */
+static void buy_boat(AiCtx *c, int k)
+{
+    World *w = c->w;
+    int32_t want[RS_COUNT], one[RS_COUNT], tx[RS_COUNT], changed[4];
+    int i, n, heroes = 0, ok;
+    if (!castle_is_built(&w->castles[k], BUILD_SHIPYARD) || castle_has_boat(w, k) || castle_boat_tile(w, k) < 0)
+        return;
+    for (i = 0; i < w->nheroes; i++)
+        if (!w->heroes[i].gone && w->heroes[i].color == c->color)
+            heroes++;
+    if (!heroes)
+        return;
+    memset(one, 0, sizeof one);
+    one[RS_GOLD] = BOAT_COST_GOLD;
+    one[RS_WOOD] = BOAT_COST_WOOD;
+    for (i = 0; i < RS_COUNT; i++)
+        want[i] = one[i] * 4;
+    ok = c->k->res[RS_GOLD] >= want[RS_GOLD] && c->k->res[RS_WOOD] >= want[RS_WOOD];
+    if (!ok && market_transaction(c, want, tx))
+        ok = (c->k->res[RS_GOLD] >= one[RS_GOLD] && c->k->res[RS_WOOD] >= one[RS_WOOD]) || market_trade(c, one);
+    if (!ok)
+        return;
+    changed[0] = castle_boat_tile(w, k);
+    n = castle_buy_boat(w, k, changed, 4);
+    if (n <= 0)
+        return;
+    c->st.boats_bought++;
+    logf_(c, "  %s buys a boat", w->castles[k].name);
+    for (i = 0; i < n; i++)
+        touched(c, changed[i]);
+    if (c->hk->map_changed)
+        c->hk->map_changed(w, changed, n, c->hk->user);
+}
+
 /* CastleDevelopment */
 static int castle_development(AiCtx *c, int k, int safety, int spell_level)
 {
@@ -1230,7 +1279,7 @@ static int castle_development(AiCtx *c, int k, int safety, int spell_level)
         return 1;
     if (castle_mage_guild_level(cs) < spell_level && safety > 0 && build_list(c, k, bo_guild, 1))
         return 1;
-    /* TODO: buying boats */
+    buy_boat(c, k);
     if (build_list(c, k, bo_defensive, 10))
         return 1;
     return build_list(c, k, bo_support, 10);
@@ -2334,11 +2383,12 @@ static int32_t way_value(AiCtx *c, int hero, int32_t target)
 }
 
 /* getObjectValue lambda of getPriorityTarget: objects on the way, threats, distance. */
-static int32_t finish_value(AiCtx *c, int hero, int32_t target, uint32_t dist, int32_t value, unsigned type)
+static int32_t finish_value(AiCtx *c, int hero, int32_t target, uint32_t dist, int32_t value, unsigned type, int dd)
 {
     const Hero *h = &c->w->heroes[hero];
     uint32_t mp = h->move_points;
-    value += way_value(c, hero, target);
+    if (!dd) /* a Dimension Door route has no objects on the way */
+        value += way_value(c, hero, target);
     if (type == OBJ_CASTLE) {
         int k = castle_index_at(c->w, target);
         if (!(k >= 0 && c->w->castles[k].color == h->color && dist <= mp))
@@ -2358,11 +2408,92 @@ static uint32_t hero_max_mp(const AiCtx *c, int hero) /* world_max_move_points w
     return herostats_max_move_points_ex(&h->st, (w->pass[tile_of(w, h)] & PF_WATER) != 0, h->color < 6 ? c->lighthouses[h->color] : 0);
 }
 
+/* ---------------------------------------------------------------- adventure spells */
+
+/* HeroBase::HaveSpell: the spell book and the spell in it */
+static int knows_spell(const Hero *h, unsigned sp) { return herostats_has_spell_book(&h->st) && has_spell(&h->st, sp); }
+
+/* HeroBase::CanCastSpell */
+static int can_cast(const AiCtx *c, int hero, unsigned sp)
+{
+    char why[4];
+    return advspell_can_cast(c->w, c->hk->fog, hero, sp, why, (int)sizeof why);
+}
+
+/* The spell point reserve of a pathfinder configuration (setSpellPointsReserveRatio: 0.5, 0.25,
+ * 0 with the advantages 1.8, 1.5, 1.3 / 0.8), in percent. */
+static unsigned sp_reserve(unsigned adv) { return adv == AI_ADV_LARGE ? 50 : adv == AI_ADV_MEDIUM ? 25 : 0; }
+
+/* hero.GetSpellPoints() >= spellPoints + GetMaxSpellPoints() * ratio */
+static int sp_enough(const Hero *h, unsigned sp, unsigned reserve)
+{
+    return (uint32_t)h->st.spell_points * 100u >= (uint32_t)spell_cost(sp, &h->st) * 100u + herostats_max_spell_points(&h->st) * reserve;
+}
+
+/* AIWorldPathfinder::reEvaluateIfNeeded(hero): Summon Boat and the Town Gate / Town Portal
+ * castles available to the search. */
+static void search_spells(AiCtx *c, int hero, unsigned adv)
+{
+    World *w = c->w;
+    const Hero *h = &w->heroes[hero];
+    AiPath *p = c->pf;
+    unsigned res = sp_reserve(adv);
+    int gate = -1, k;
+    p->summon = (uint8_t)(knows_spell(h, SPELL_SUMMONBOAT) && sp_enough(h, SPELL_SUMMONBOAT, res) && advspell_summonable_boat(w, hero) >= 0);
+    p->ntown = 0;
+    p->town_cost = advspell_move_cost(SPELL_TOWNGATE);
+    if (!herostats_has_spell_book(&h->st))
+        return;
+    if (has_spell(&h->st, SPELL_TOWNGATE) && sp_enough(h, SPELL_TOWNGATE, res) && can_cast(c, hero, SPELL_TOWNGATE)) {
+        gate = advspell_town_gate(w, hero);
+        if (gate >= 0)
+            p->town[p->ntown++] = world_index(w, w->castles[gate].x, w->castles[gate].y);
+    }
+    if (has_spell(&h->st, SPELL_TOWNPORTAL) && sp_enough(h, SPELL_TOWNPORTAL, res) && can_cast(c, hero, SPELL_TOWNPORTAL))
+        for (k = 0; k < w->ncastles && p->ntown < 72; k++)
+            if (k != gate && w->castles[k].color == h->color && castle_guest_hero(w, k) < 0)
+                p->town[p->ntown++] = world_index(w, w->castles[k].x, w->castles[k].y);
+}
+
+/* Difficulty::GetDimensionDoorLimitForAI */
+static unsigned dd_limit(const World *w)
+{
+    return w->difficulty == DIFF_EASY ? 1 : w->difficulty == DIFF_NORMAL ? 2 : w->difficulty == DIFF_HARD ? 3 : 0xFFFFu;
+}
+
+/* buildDimensionDoorPath(target) for the hero of the current search: the jumps, their number. */
+static int dd_path(AiCtx *c, int hero, int32_t target, unsigned adv, int32_t *out, int max)
+{
+    const World *w = c->w;
+    const Hero *h = &w->heroes[hero];
+    unsigned lim = dd_limit(w), type, sp = h->st.spell_points, cost;
+    if (!knows_spell(h, SPELL_DIMENSIONDOOR) || c->dd_uses[hero] >= lim)
+        return 0;
+    cost = spell_cost(SPELL_DIMENSIONDOOR, &h->st);
+    type = w->types[target];
+    if (type != OBJ_MAGIC_WELL && type != OBJ_ARTESIAN_SPRING) {
+        /* the reserve, unless the target gives the spell points back */
+        uint32_t keep = herostats_max_spell_points(&h->st) * sp_reserve(adv) / 100u;
+        if (sp < keep)
+            return 0;
+        sp -= keep;
+    }
+    return aipath_dd_path(c->pf, w, target, sp, cost, lim - c->dd_uses[hero], h->move_points, advspell_move_cost(SPELL_DIMENSIONDOOR), out, max);
+}
+
+/* shouldUseDimensionDoor */
+static int dd_better(uint32_t regular, uint32_t dd) { return dd && (!regular || dd < regular / 2); }
+
 static void ensure_search(AiCtx *c, int hero, unsigned adv, uint32_t cap)
 {
+    const Hero *h;
+    unsigned lh;
     if (c->pf_hero == hero && c->pf_version == c->version && c->pf_adv == adv && c->pf_cap == cap)
         return;
-    aipath_search_hero(c->pf, c->w, hero, adv, cap, hero_max_mp(c, hero));
+    h = &c->w->heroes[hero];
+    lh = h->color < 6 ? c->lighthouses[h->color] : 0;
+    search_spells(c, hero, adv);
+    aipath_search_hero(c->pf, c->w, hero, adv, cap, herostats_max_move_points_ex(&h->st, 0, lh), herostats_max_move_points_ex(&h->st, 1, lh));
     c->pf_hero = hero;
     c->pf_version = c->version;
     c->pf_adv = (uint8_t)adv;
@@ -2395,7 +2526,7 @@ static int32_t priority_target(AiCtx *c, int hero, unsigned adv, int32_t *out_va
     const Hero *h = &w->heroes[hero];
     int32_t lowest = -200 * (int32_t)(w->map.w * w->map.h), best = -1, maxp = lowest, here = tile_of(w, h);
     uint32_t caps[2];
-    int pass;
+    int pass, dd;
     caps[0] = h->move_points + (c->cap - 1) * hero_max_mp(c, hero); /* the rest of today + (cap - 1) days */
     caps[1] = 0;
     c->st.evaluations++;
@@ -2412,17 +2543,28 @@ static int32_t priority_target(AiCtx *c, int hero, unsigned adv, int32_t *out_va
             c->st.uncapped_tiles += c->pf->expanded - before;
         reset_caches(c, hero);
         best = -1, maxp = lowest;
+        dd = knows_spell(h, SPELL_DIMENSIONDOOR) && c->dd_uses[hero] < dd_limit(w);
         for (i = 0; i < c->nobj; i++) {
             int32_t tile = c->obj[i].tile, v;
             uint32_t d;
+            int use_dd = 0;
             if (!c->obj[i].type || tile == here)
                 continue;
             d = aipath_cost(c->pf, tile);
+            if (dd) { /* getDistanceToTile */
+                int32_t jumps[16];
+                uint32_t ddd = (uint32_t)dd_path(c, hero, tile, adv, jumps, 16) * advspell_move_cost(SPELL_DIMENSIONDOOR);
+                if (dd_better(d, ddd))
+                    d = ddd, use_dd = 1;
+            }
             if (!d || !obj_valid(c, hero, i))
                 continue;
-            if (c->vcache[i] == INT32_MIN || c->obj[i].type == OBJ_STABLES || c->obj[i].type == OBJ_OASIS || c->obj[i].type == OBJ_WATERING_HOLE)
+            if (c->vcache[i] == INT32_MIN || use_dd || c->obj[i].type == OBJ_STABLES || c->obj[i].type == OBJ_OASIS ||
+                c->obj[i].type == OBJ_WATERING_HOLE)
                 c->vcache[i] = object_value(c, hero, tile, c->obj[i].type, d, lowest);
-            v = finish_value(c, hero, tile, d, c->vcache[i], c->obj[i].type);
+            v = finish_value(c, hero, tile, d, c->vcache[i], c->obj[i].type, use_dd);
+            if (use_dd)
+                c->vcache[i] = INT32_MIN; /* its value on foot is another */
             if (v > maxp)
                 best = tile, maxp = v;
         }
@@ -2430,7 +2572,16 @@ static int32_t priority_target(AiCtx *c, int hero, unsigned adv, int32_t *out_va
             int exp;
             int32_t ft = aipath_fog_tile(c->pf, w, fog_hero_scout_radius(&h->st), &exp);
             if (ft >= 0 && !is_tried(c, hero, ft)) {
-                int32_t v = finish_value(c, hero, ft, aipath_cost(c->pf, ft), fog_value(c, hero, exp), OBJ_NONE);
+                uint32_t d = aipath_cost(c->pf, ft);
+                int use_dd = 0;
+                int32_t v;
+                if (dd) {
+                    int32_t jumps[16];
+                    uint32_t ddd = (uint32_t)dd_path(c, hero, ft, adv, jumps, 16) * advspell_move_cost(SPELL_DIMENSIONDOOR);
+                    if (dd_better(d, ddd))
+                        d = ddd, use_dd = 1;
+                }
+                v = finish_value(c, hero, ft, d, fog_value(c, hero, exp), OBJ_NONE, use_dd);
                 if (best < 0 || v > maxp)
                     best = ft, maxp = v;
             }
@@ -2645,6 +2796,20 @@ static void apply_result(AiCtx *c, int hero, ActionResult *r)
     for (i = 0; i < r->nchanged; i++)
         touched(c, r->changed[i]);
     r->nchanged = 0;
+    if ((r->event == AE_BOARD_BOAT || r->event == AE_DISEMBARK) && hero >= 0) {
+        /* AIToBoat / AIToCoast: the hero is on the new tile (Move2Dest), Scout */
+        const Hero *h = &c->w->heroes[hero];
+        int32_t to = tile_of(c->w, h);
+        if (r->event == AE_BOARD_BOAT)
+            c->st.boarded++;
+        else
+            c->st.disembarked++;
+        aipath_hero_moved(c->pf, c->w, r->event_arg);
+        aipath_hero_moved(c->pf, c->w, to);
+        c->version++;
+        note_tile(c, r->event_arg);
+        reveal(c, hero, to, (int)fog_hero_scout_radius(&h->st));
+    }
     if (r->event == AE_CLEAR_FOG)
         reveal(c, -1, r->event_arg, FOG_DIST_OBS_TOWER);
     if (r->event == AE_MAGI_EYES) { /* ActionToHutMagi */
@@ -2848,6 +3013,7 @@ static int battle(AiCtx *c, int hero, ActionResult *r)
 }
 
 static void action_complete(AiCtx *c, int hero, int32_t tile);
+static void cast_guardian(AiCtx *c, int hero);
 
 /* Heroes::Action with the AI's choices; returns the hero's index after it (-1: gone). */
 static int visit(AiCtx *c, int hero, int32_t tile)
@@ -2856,8 +3022,10 @@ static int visit(AiCtx *c, int hero, int32_t tile)
     World *w = c->w;
     unsigned type = w->types[tile];
     int guard = 0;
+    uint8_t owner;
     if (tile == tile_of(w, &w->heroes[hero]))
         type = w->heroes[hero].under;
+    owner = obj_is_capture(type) ? action_owner(w, tile) : (uint8_t)C_NONE;
     mark_tried(c, hero, tile);
     if (!action_visit(w, hero, tile, &r)) {
         action_complete(c, hero, tile);
@@ -2888,6 +3056,8 @@ static int visit(AiCtx *c, int hero, int32_t tile)
         break;
     }
     apply_result(c, hero, &r);
+    if (owner != c->color && tile == tile_of(w, &w->heroes[hero]) && w->heroes[hero].under == OBJ_MINE && action_owner(w, tile) == c->color)
+        cast_guardian(c, hero); /* AIToCaptureObject / AIToAbandonedMine */
     action_complete(c, hero, tile);
     return hero;
 }
@@ -2942,6 +3112,131 @@ static void action_complete(AiCtx *c, int hero, int32_t tile)
     c->dirty[hero] = 1;
 }
 
+/* ---------------------------------------------------------------- casting */
+
+/* A spell moved hero from tile from (Move2Dest + Scout): the caches, the fog, the screen. */
+static void spell_moved(AiCtx *c, int hero, int32_t from, ActionResult *r)
+{
+    World *w = c->w;
+    Hero *h = &w->heroes[hero];
+    int32_t to = tile_of(w, h);
+    r->tile = to;
+    aipath_hero_moved(c->pf, w, from);
+    aipath_hero_moved(c->pf, w, to);
+    c->version++;
+    apply_result(c, hero, r);
+    reveal(c, hero, to, (int)fog_hero_scout_radius(&h->st));
+    note_tile(c, from);
+    note_tile(c, to);
+    c->cpath_ok[hero] = 0;
+    c->dirty[hero] = 1;
+}
+
+/* AI::HeroesCastDimensionDoor */
+static int cast_dimension_door(AiCtx *c, int hero, int32_t tile)
+{
+    static ActionResult r;
+    World *w = c->w;
+    int32_t from = tile_of(w, &w->heroes[hero]);
+    if (!can_cast(c, hero, SPELL_DIMENSIONDOOR) || !advspell_cast(w, hero, SPELL_DIMENSIONDOOR, tile, &r))
+        return 0;
+    c->dd_uses[hero]++;
+    c->st.spells[AI_SP_DIMENSIONDOOR]++;
+    logf_(c, "  %s casts Dimension Door to (%d,%d)", w->heroes[hero].name, (int)(tile % w->map.w), (int)(tile / w->map.w));
+    spell_moved(c, hero, from, &r); /* ActionNewPosition( false ): no monsters attack */
+    return 1;
+}
+
+/* AITownPortal: Town Gate if the castle is the nearest one, else Town Portal. */
+static int cast_town_spell(AiCtx *c, int hero, int32_t tile)
+{
+    static ActionResult r;
+    World *w = c->w;
+    int k = castle_index_at(w, tile), gate;
+    int32_t from = tile_of(w, &w->heroes[hero]);
+    if (k < 0)
+        return 0;
+    gate = advspell_town_gate(w, hero);
+    if (gate == k && can_cast(c, hero, SPELL_TOWNGATE)) {
+        if (!advspell_cast(w, hero, SPELL_TOWNGATE, -1, &r))
+            return 0;
+        c->st.spells[AI_SP_TOWNGATE]++;
+    } else {
+        if (!can_cast(c, hero, SPELL_TOWNPORTAL) || !advspell_cast(w, hero, SPELL_TOWNPORTAL, k, &r))
+            return 0;
+        c->st.spells[AI_SP_TOWNPORTAL]++;
+    }
+    logf_(c, "  %s casts %s to %s", w->heroes[hero].name, gate == k ? "Town Gate" : "Town Portal", w->castles[k].name);
+    spell_moved(c, hero, from, &r);
+    return 1;
+}
+
+/* AI::HeroesCastSummonBoat to tile dst next to the hero. */
+static int cast_summon_boat(AiCtx *c, int hero, int32_t dst)
+{
+    static ActionResult r;
+    World *w = c->w;
+    if (!can_cast(c, hero, SPELL_SUMMONBOAT) || !advspell_summon_boat_to(w, hero, dst, &r))
+        return 0;
+    c->st.spells[AI_SP_SUMMONBOAT]++;
+    c->version++;
+    logf_(c, "  %s summons a boat to (%d,%d)", w->heroes[hero].name, (int)(dst % w->map.w), (int)(dst / w->map.w));
+    apply_result(c, hero, &r); /* both tiles: touched() */
+    return 1;
+}
+
+/* castGuardianSpellOnCapturedObject */
+static void cast_guardian(AiCtx *c, int hero)
+{
+    static ActionResult r;
+    World *w = c->w;
+    Hero *h = &w->heroes[hero];
+    unsigned sp[4] = { SPELL_SETAGUARDIAN, SPELL_SETEGUARDIAN, SPELL_SETFGUARDIAN, SPELL_SETWGUARDIAN }, mult;
+    int i;
+    if (!herostats_has_spell_book(&h->st) || h->under != OBJ_MINE)
+        return;
+    for (i = 3; i > 0; i--) { /* Rand::Shuffle */
+        int j = (int)rnd_range(&w->seed, 0, (uint32_t)i);
+        unsigned t = sp[i];
+        sp[i] = sp[j], sp[j] = t;
+    }
+    /* Difficulty::getGuardianSpellMultiplier, adjusted by the role: scouts, couriers and hunters
+     * min( 1, m / 5 | 3 | 2 ) = 1 for every difficulty */
+    mult = w->difficulty == DIFF_EASY ? 16 : w->difficulty == DIFF_NORMAL ? 14 : w->difficulty == DIFF_HARD ? 12 : w->difficulty == DIFF_EXPERT ? 10 : 8;
+    if (role_of(c, hero) == ROLE_SCOUT || role_of(c, hero) == ROLE_COURIER || role_of(c, hero) == ROLE_HUNTER)
+        mult = 1;
+    for (i = 0; i < 4; i++)
+        if (can_cast(c, hero, sp[i]) && h->st.spell_points > mult * spell_cost(sp[i], &h->st)) {
+            if (advspell_cast(w, hero, sp[i], -1, &r)) {
+                c->st.spells[AI_SP_GUARDIAN]++;
+                logf_(c, "  %s casts %s on the mine", h->name, spell_info(sp[i])->name);
+                apply_result(c, hero, &r);
+                return;
+            }
+        }
+}
+
+/* The start of the turn (AI::Planner::KingdomTurn): the best hero for View All casts it (one
+ * with Mysticism preferred, the last such); the objects in the fog then count. */
+static void cast_view_all(AiCtx *c)
+{
+    static ActionResult r;
+    World *w = c->w;
+    int i, best = -1;
+    for (i = 0; i < w->nheroes; i++) {
+        const Hero *h = &w->heroes[i];
+        if (h->gone || h->color != c->color || !can_cast(c, i, SPELL_VIEWALL))
+            continue;
+        if (best < 0 || herostats_skill_level(&h->st, SK_MYSTICISM) != SKL_NONE)
+            best = i;
+    }
+    if (best < 0 || !advspell_cast(w, best, SPELL_VIEWALL, -1, &r))
+        return;
+    c->view_all = 1;
+    c->st.spells[AI_SP_VIEWALL]++;
+    logf_(c, "  %s casts View All", w->heroes[best].name);
+}
+
 /* Walk the hero towards target (HeroesMove / Heroes::Move with the AI path). Returns the
  * hero's index after it, -1 if it is gone. */
 static int move_hero(AiCtx *c, int hero, int32_t target, unsigned adv, uint32_t cap)
@@ -2969,6 +3264,15 @@ static int move_hero(AiCtx *c, int hero, int32_t target, unsigned adv, uint32_t 
             c->st.move_searches++;
         ensure_search(c, hero, adv, cap);
         n = aipath_build(c->pf, w, target, 1, &p);
+        if (n <= 0) {
+            /* path.isValidForTeleportation: Town Gate / Town Portal to a castle first */
+            int32_t first = aipath_first_step(c->pf, target);
+            if (first >= 0 && (abs(first % w->map.w - start % w->map.w) > 1 || abs(first / w->map.w - start / w->map.w) > 1)) {
+                c->cpath_ok[hero] = 0;
+                if (cast_town_spell(c, hero, first))
+                    return hero; /* the end of this movement: the AI plans again */
+            }
+        }
     }
     c->cpath_ok[hero] = 0;
     if (n <= 0) {
@@ -2986,10 +3290,13 @@ static int move_hero(AiCtx *c, int hero, int32_t target, unsigned adv, uint32_t 
         unsigned dir = p.steps[s].dir;
         uint32_t pen;
         int32_t mons[9];
-        int nm;
+        int nm, summon;
         to = dir_neighbour(&w->map, from, dir);
-        if (to < 0 || !(c->pf->mask[from] & (1u << kof_dir(dir))) || (c->hk->fog && fog_is(c->hk->fog, to, c->color)))
+        if (to < 0 || (c->hk->fog && fog_is(c->hk->fog, to, c->color)))
             break; /* the route no longer works: re-plan */
+        summon = !(c->pf->mask[from] & (1u << kof_dir(dir)));
+        if (summon && !(c->pf->smask[from] & (1u << kof_dir(dir))))
+            break;
         if (s < n - 1 && !aipath_player_walk_through(w, to, (w->pass[from] & PF_WATER) != 0))
             break; /* something is in the way now */
         pen = step_penalty(w, h, from, to, dir);
@@ -2997,11 +3304,28 @@ static int move_hero(AiCtx *c, int hero, int32_t target, unsigned adv, uint32_t 
             c->done[hero] = 1; /* the rest of the route is for another day */
             break;
         }
+        if (summon) {
+            /* HeroesBeginMovement / HeroesActionNewPosition: the next step goes onto water a boat
+             * can be summoned to */
+            if (!cast_summon_boat(c, hero, to)) {
+                c->done[hero] = 1;
+                break;
+            }
+            if (!(c->pf->mask[from] & (1u << kof_dir(dir))))
+                break;
+        }
         if (action_stay_in_front(w, hero, to)) {
+            int was_water = (w->pass[from] & PF_WATER) != 0;
             h->move_points -= pen;
             h->dir = (uint8_t)dir;
             c->version++;
             hero = visit(c, hero, to);
+            if (hero >= 0 && was_water && tile_of(w, &w->heroes[hero]) == to && !hero_on_boat(w, &w->heroes[hero])) {
+                /* AIToCoast: ActionNewPosition( true ) */
+                nm = aipath_protecting_monsters(w, to, 0, mons);
+                if (nm)
+                    hero = visit(c, hero, mons[0]);
+            }
             break;
         }
         /* step */
@@ -3189,7 +3513,33 @@ static int heroes_turn(AiCtx *c)
         logf_(c, " pick %s -> (%d,%d) value %ld", w->heroes[best].name, (int)(best_t % w->map.w), (int)(best_t / w->map.w), (long)c->cvalue[best]);
         heroes_progress(c, start, end, total, any, 3);
         {
-            int h = move_hero(c, best, best_t, best_adv, c->ctarget[best] == best_t ? c->ccap[best] : 0);
+            uint32_t cap = c->ctarget[best] == best_t ? c->ccap[best] : 0;
+            int h = best, walk = 1;
+            if (knows_spell(&w->heroes[best], SPELL_DIMENSIONDOOR) && c->dd_uses[best] < dd_limit(w)) {
+                /* Dimension Door towards the target while it is much shorter than walking */
+                int32_t jumps[16];
+                int nj, j = 0;
+                uint32_t regular, ddd;
+                ensure_search(c, best, best_adv, cap);
+                nj = dd_path(c, best, best_t, best_adv, jumps, 16);
+                regular = aipath_cost(c->pf, best_t);
+                ddd = (uint32_t)nj * advspell_move_cost(SPELL_DIMENSIONDOOR);
+                if (dd_better(regular, ddd)) {
+                    while (j < nj && dd_better(regular, ddd)) {
+                        if (!cast_dimension_door(c, best, jumps[j]))
+                            break;
+                        ddd -= advspell_move_cost(SPELL_DIMENSIONDOOR);
+                        j++;
+                        ensure_search(c, best, best_adv, cap);
+                        regular = aipath_cost(c->pf, best_t);
+                    }
+                    walk = ddd > 0; /* the rest of the way on foot */
+                    if (!j)
+                        walk = 1;
+                }
+            }
+            if (walk)
+                h = move_hero(c, best, best_t, best_adv, cap);
             if (h >= 0) {
                 c->dirty[h] = 1;
                 if (!hero_can_move(c, h))
@@ -3364,8 +3714,8 @@ static void scan_map(AiCtx *c)
     for (i = 0; i < n; i++) {
         unsigned type = w->types[i];
         AiEnemy e;
-        if (c->hk->fog && fog_is(c->hk->fog, i, c->color))
-            continue;
+        if (c->hk->fog && !c->view_all && fog_is(c->hk->fog, i, c->color))
+            continue; /* isUnderViewSpell: all of them */
         if (!valuable(c, i, type))
             continue;
         obj_update(c, i);
@@ -3414,6 +3764,7 @@ void ai_kingdom_turn(World *w, uint8_t color, const AiHooks *hooks)
     castles_before = count_castles(w, color);
     logf_(c, "kingdom %d day %u: %d castles, gold %ld", color, w->day, castles_before, (long)c->k->res[RS_GOLD]);
     progress(c, 0);
+    cast_view_all(c);
     scan_map(c);
     castle_safety(c);
     update_budget(c);
@@ -3515,6 +3866,11 @@ done:
         s->lost += c->st.lost;
         s->built += c->st.built;
         s->recruited += c->st.recruited;
+        s->boarded += c->st.boarded;
+        s->disembarked += c->st.disembarked;
+        s->boats_bought += c->st.boats_bought;
+        for (k = 0; k < AI_SPELL_KINDS; k++)
+            s->spells[k] += c->st.spells[k];
     }
 }
 

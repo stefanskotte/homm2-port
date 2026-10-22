@@ -1,0 +1,13 @@
+FailAt 1000
+CD HOMM2:
+Stack 65536
+; The intro read from a hard disk on the A1200's IDE port (emu/a1200-030-ide.uae, VID:) instead
+; of the emulator's host drawer: the real reading speed of a 68030/25 with the CPU's PIO copy.
+Set HOMM2VIDEOTEST 25000
+Set HOMM2VIDEODIR VID:
+Echo "intro = on" >HOMM2:out/vset.txt
+Info VID: >HOMM2:out/bench.txt
+scroll data STARTTEST SETTINGS=HOMM2:out/vset.txt >>HOMM2:out/bench.txt
+Unset HOMM2VIDEODIR
+Unset HOMM2VIDEOTEST
+Echo >HOMM2:out/done "ok"

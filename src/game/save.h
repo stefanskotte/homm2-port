@@ -37,8 +37,8 @@
 
 /* 2: the kingdoms' heroes for hire; 3: their focus (hot seat: each player's selection);
  * 4: the adventure map state of advmap.h ('A': puzzles, boats, the Ultimate Artifact, mine
- * guardians). Versions 1 to 3 are read too. */
-#define SAVE_VERSION 4
+ * guardians); 5: the monsters under the Visions spell ('A'). Versions 1 to 4 are read too. */
+#define SAVE_VERSION 5
 
 enum {
     SAVE_OK = 0,

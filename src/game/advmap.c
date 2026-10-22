@@ -86,6 +86,33 @@ static int ultimate_ok(const World *w, int tile) /* checkTileForSuitabilityForUl
     return advmap_tile_diggable(w, tile);
 }
 
+static uint32_t new_uid(const Map *m);
+int advmap_put_boat(World *w, int tile, unsigned dir, uint8_t color, int32_t *changed, int *n, int max);
+
+/* A boat the map file has on land is moved to water next to it (pass.c, World::ProcessNewMP2Map),
+ * but only in World.types: every refresh of the tiles there would move it again. It becomes a
+ * boat of its own on its water tile (RocRound.mx2 (20,69), Alteris2.mp2 (54,97)). */
+static void fix_moved_boat(World *w, int tile)
+{
+    int32_t ch[16];
+    int dx, dy, nc = 0;
+    for (dy = -1; dy <= 1; dy++)
+        for (dx = -1; dx <= 1; dx++) {
+            int x = tile % w->map.w + dx, y = tile / w->map.w + dy, j;
+            const MapPart *lp;
+            if (x < 0 || y < 0 || x >= w->map.w || y >= w->map.h)
+                continue;
+            j = y * w->map.w + x;
+            if (w->map.tiles[j].object_type != OBJ_BOAT || tile_is_water(&w->map, j))
+                continue;
+            if ((lp = mp2_main_part(&w->map, &w->map.tiles[j])) != NULL)
+                map_remove_object(&w->map, lp->uid, j, ch, 8);
+            w->map.tiles[j].object_type = OBJ_NONE;
+        }
+    w->types[tile] = OBJ_NONE;
+    advmap_put_boat(w, tile, D_RIGHT, C_NONE, ch, &nc, 16);
+}
+
 void advmap_init(World *w, int tile, unsigned radius, unsigned art)
 {
     AdvState *a = advmap_of(w);
@@ -126,7 +153,23 @@ void advmap_init(World *w, int tile, unsigned radius, unsigned art)
     }
     /* UltimateArtifact::Set: shown behind one of the last four central pieces of the puzzle */
     a->ultimate_dx = (int8_t)((int)rnd_range(&seed, 0, 4) - 2);
-    a->ultimate_dy = (int8_t)((int)rnd_range(&seed, 0, 2) - 1);
+    a->ultimate_dy = (int8_t)((int)rnd_range(&seed, 0, 2) - 1);    /* World::ProcessNewMP2Map gives the map's boats a BOAT32 18 part of their own (a new UID):
+     * the file's OBJNWAT2 23 is not a boat to Tile::updateObjectType (the boat would go when
+     * something next to it changes: Alteris2.mp2 (54,97), the artifact next to it picked up). */
+    {
+        uint32_t uid = new_uid(&w->map);
+        for (i = 0; i < n; i++)
+            if (w->types[i] == OBJ_BOAT) {
+                const MapPart *mp = mp2_main_part(&w->map, &w->map.tiles[i]);
+                if (mp) {
+                    MapPart *bp = &w->map.parts[mp - w->map.parts];
+                    if (bp->icn_type != ICN_BOAT32) /* the file's OBJNWAT2 23 is no boat to the rules */
+                        bp->icn_type = ICN_BOAT32, bp->index = 18;
+                    bp->uid = uid++;
+                } else if (tile_is_water(&w->map, i))
+                    fix_moved_boat(w, i);
+            }
+    }
 }
 
 int advmap_hole_sprite(const World *w, int tile, unsigned *icn, unsigned *index)
@@ -163,13 +206,18 @@ int advmap_hidden_for_puzzle(unsigned terrain, unsigned icn, unsigned index)
     return 0;
 }
 
+/* One more than the largest UID of the parts on the map. Only the tiles' parts count (the pool
+ * keeps removed ones), so a game loaded from a save gets the same UIDs as the one saved. */
 static uint32_t new_uid(const Map *m)
 {
     uint32_t uid = 0;
-    int i;
-    for (i = 0; i < m->num_parts; i++)
-        if (m->parts[i].uid > uid)
-            uid = m->parts[i].uid;
+    int i, k;
+    for (i = 0; i < m->w * m->h; i++) {
+        const MapPart *p = m->parts + m->tiles[i].first_part;
+        for (k = 0; k < m->tiles[i].num_parts; k++)
+            if (p[k].uid > uid)
+                uid = p[k].uid;
+    }
     return uid + 1;
 }
 
@@ -569,4 +617,24 @@ int advmap_eyes_of_magi(const World *w, int32_t *out, int max)
         if (s->meta[k].type == OBJ_EYE_OF_MAGI)
             out[n++] = s->meta[k].tile;
     return n;
+}
+
+void advmap_vision_add(World *w, uint8_t color, int32_t tile)
+{
+    AdvState *a = advmap_of(w);
+    if (!a || color >= 6 || advmap_vision_has(w, color, tile) || a->nvision[color] >= ADV_VISION)
+        return;
+    a->vision[color][a->nvision[color]++] = tile;
+}
+
+int advmap_vision_has(const World *w, uint8_t color, int32_t tile)
+{
+    const AdvState *a = advmap_of(w);
+    int i;
+    if (!a || color >= 6)
+        return 0;
+    for (i = 0; i < a->nvision[color]; i++)
+        if (a->vision[color][i] == tile)
+            return 1;
+    return 0;
 }

@@ -1,11 +1,14 @@
 /* aitest: computer players on an original map (host test tool).
  *
- *   aitest [-d days] [-s seed] [-v] [-q] [-c days] [-b] [-H] [-L] MAPFILE...
+ *   aitest [-d days] [-s seed] [-v] [-q] [-c days] [-b] [-H] [-L] [-S] MAPFILE...
  *
  * Loads the map (world_load), makes every kingdom on it a computer player, starts the fog as a
  * new game does (fog_game_start), then plays `days` days (default 28): each day every playing
  * kingdom takes its AI turn (ai_kingdom_turn), then world_new_day. Battles use the stand-in
  * (ai_battle_standin), with -b the battle engine (ai_battle_engine: battle_init + battle_auto).
+ * -S gives every hero of the map a spell book with the adventure spells the AI casts (View All,
+ * Dimension Door, Town Gate, Town Portal, Summon Boat, the Set Guardian spells), knowledge 10
+ * and full spell points, to exercise the AI's casting (the counts are in the summary).
  * -H prints a state hash per day and -L the AI log with day numbers (to compare two builds, e.g.
  * the host and the Amiga build under vamos).
  *
@@ -17,7 +20,12 @@
  *
  * Invariants checked after every turn (a failure is printed as "FAIL" and counted):
  *  - each hero that is not gone stands on a tile World.hero_at points back to, World.types holds OBJ_HERO
- *    there, the tile is passable (pass directions != 0) and not water (no boats for the AI);
+ *    there, the tile is passable (pass directions != 0); a hero on water is in a boat: no boat
+ *    under it (it took the boat's place), and it got there by boarding (or a boat summoned to
+ *    it): per turn, no more heroes went from land to water than the AI boarded, nor from water
+ *    to land than it went ashore;
+ *  - boats are kept: the boats on the map plus the heroes in boats change only by the boats
+ *    bought (and the heroes in boats that were defeated);
  *  - no two heroes on one tile; hero_at has no stale entries;
  *  - move points are not "negative" (no unsigned wrap-around: at most the day's maximum +
  *    the bonuses of the day);
@@ -39,14 +47,19 @@
 #include "../../conv/io.h"
 #include "../ai.h"
 #include "../army.h"
+#include "../battle.h"
+#include "../herodata.h"
 #include "../castle.h"
 #include "../fog.h"
 #include "../objinfo.h"
 #include "../pass.h"
 #include "../world.h"
 
-static int verbose, quiet, hashes, engine;
+static int verbose, quiet, hashes, engine, spells;
 static unsigned long fails;
+/* over all maps: boats and the adventure spells (AiTurnStats) */
+static unsigned long all_boarded, all_ashore, all_bought, all_spells[AI_SPELL_KINDS];
+static const char *const spell_kinds[AI_SPELL_KINDS] = { "View All", "Dimension Door", "Town Gate", "Town Portal", "Summon Boat", "Set Guardian" };
 /* sieges fought by the battle engine (-b): count, attacker wins, time */
 static unsigned long sieges, siege_wins, siege_us, siege_worst_us, town_battles;
 
@@ -141,8 +154,8 @@ static void check(const World *w)
             fail("types[] is not OBJ_HERO under a hero", i, t);
         if (!PASS_DIRS(w->pass[t]))
             fail("hero on an impassable tile", i, t);
-        if (w->pass[t] & PF_WATER)
-            fail("hero on water", i, t);
+        if ((w->pass[t] & PF_WATER) && h->under == OBJ_BOAT)
+            fail("hero in a boat on another boat", i, t);
         max = world_max_move_points(w, h);
         if (h->move_points > max + 2000)
             fail("move points wrapped (negative)", i, (int)h->move_points);
@@ -164,6 +177,18 @@ static void check(const World *w)
             if (w->kingdoms[i].res[r] < 0)
                 fail("negative funds", i, r);
     }
+}
+
+/* Boats on the map plus heroes in boats (conserved but for boats bought and heroes lost). */
+static int boats_and_sailors(const World *w)
+{
+    int32_t n = w->map.w * w->map.h, t;
+    int b = 0, i;
+    for (t = 0; t < n; t++)
+        b += w->types[t] == OBJ_BOAT;
+    for (i = 0; i < w->nheroes; i++)
+        b += !w->heroes[i].gone && (w->pass[world_index(w, w->heroes[i].x, w->heroes[i].y)] & PF_WATER) != 0;
+    return b;
 }
 
 static void print_kingdom(const World *w, int c, const AiTurnStats *s, unsigned long us)
@@ -232,6 +257,24 @@ static int run(const char *path, uint32_t seed, unsigned days, unsigned cap_days
         return 1;
     }
     fog_game_start(&fog, w);
+    if (spells) {
+        static const unsigned sp[] = { SPELL_VIEWALL, SPELL_DIMENSIONDOOR, SPELL_TOWNGATE, SPELL_TOWNPORTAL, SPELL_SUMMONBOAT,
+                                       SPELL_SETEGUARDIAN, SPELL_SETAGUARDIAN, SPELL_SETFGUARDIAN, SPELL_SETWGUARDIAN };
+        int i;
+        unsigned k;
+        for (i = 0; i < w->nheroes; i++) {
+            Hero *h = &w->heroes[i];
+            if (h->gone)
+                continue;
+            if (!herostats_has_spell_book(&h->st))
+                herostats_add_artifact(&h->st, ART_MAGIC_BOOK);
+            for (k = 0; k < sizeof sp / sizeof *sp; k++)
+                h->st.spells[sp[k] / 32] |= 1u << (sp[k] % 32);
+            if (h->st.knowledge < 10)
+                h->st.knowledge = 10;
+            h->st.spell_points = (uint16_t)herostats_max_spell_points(&h->st);
+        }
+    }
     memset(&hk, 0, sizeof hk);
     memset(&sum, 0, sizeof sum);
     hk.fog = &fog;
@@ -247,8 +290,15 @@ static int run(const char *path, uint32_t seed, unsigned days, unsigned cap_days
         for (c = 0; c < 6; c++) {
             AiTurnStats st;
             unsigned long us;
+            uint8_t water0[MAX_HEROES], gone0[MAX_HEROES], id0[MAX_HEROES];
+            int nh0 = w->nheroes, boats0 = boats_and_sailors(w), i, up = 0, down = 0, lost_afloat = 0, k;
             if (!w->kingdoms[c].playing)
                 continue;
+            for (i = 0; i < nh0; i++) {
+                gone0[i] = w->heroes[i].gone;
+                id0[i] = w->heroes[i].st.id;
+                water0[i] = !gone0[i] && (w->pass[world_index(w, w->heroes[i].x, w->heroes[i].y)] & PF_WATER) != 0;
+            }
             memset(&st, 0, sizeof st);
             hk.stats = &st;
             t0 = clock();
@@ -269,6 +319,33 @@ static int run(const char *path, uint32_t seed, unsigned days, unsigned cap_days
             sum.built += st.built, sum.recruited += st.recruited, sum.hired += st.hired, sum.lost += st.lost;
             if (!quiet)
                 print_kingdom(w, c, &st, us);
+            for (i = 0; i < nh0; i++) {
+                int wat;
+                if (gone0[i])
+                    continue;
+                if (w->heroes[i].gone || w->heroes[i].st.id != id0[i]) { /* lost (its slot may hold a hero hired since) */
+                    lost_afloat += water0[i];
+                    continue;
+                }
+                wat = (w->pass[world_index(w, w->heroes[i].x, w->heroes[i].y)] & PF_WATER) != 0;
+                if (w->heroes[i].color == c) {
+                    up += !water0[i] && wat;
+                    down += water0[i] && !wat;
+                } else if (wat != water0[i])
+                    fail("another kingdom's hero changed between land and water", i, c);
+            }
+            if (up > (int)st.boarded)
+                fail("heroes went onto the water without boarding", up, (int)st.boarded);
+            if (down > (int)st.disembarked)
+                fail("heroes went ashore without disembarking", down, (int)st.disembarked);
+            {
+                int boats = boats_and_sailors(w);
+                if (boats > boats0 + (int)st.boats_bought || boats < boats0 + (int)st.boats_bought - lost_afloat)
+                    fail("boats not kept", boats, boats0 + (int)st.boats_bought);
+            }
+            sum.boarded += st.boarded, sum.disembarked += st.disembarked, sum.boats_bought += st.boats_bought;
+            for (k = 0; k < AI_SPELL_KINDS; k++)
+                sum.spells[k] += st.spells[k];
             check(w);
         }
         world_new_day(w);
@@ -304,6 +381,13 @@ static int run(const char *path, uint32_t seed, unsigned days, unsigned cap_days
     printf("   time: %lu ms total, %lu us per turn, worst %lu us; %lu searches (%lu per turn), %lu tiles expanded (%lu per search), %lu reached\n",
            total_us / 1000, turns ? total_us / turns : 0, worst_us, total_searches, turns ? total_searches / turns : 0, total_tiles,
            total_searches ? total_tiles / total_searches : 0, total_reached);
+    printf("   boats: %u boarded, %u ashore, %u bought; spells:", sum.boarded, sum.disembarked, sum.boats_bought);
+    for (c = 0; c < AI_SPELL_KINDS; c++) {
+        printf(" %s %u", spell_kinds[c], sum.spells[c]);
+        all_spells[c] += sum.spells[c];
+    }
+    printf("\n");
+    all_boarded += sum.boarded, all_ashore += sum.disembarked, all_bought += sum.boats_bought;
     printf("   searches: %u evaluations, %u enemy reach (%lu tiles), %u before moves, %u uncapped retries (%lu tiles)\n", sum.evaluations, sum.danger_searches,
            sum.danger_tiles, sum.move_searches, sum.uncapped_searches, sum.uncapped_tiles);
     for (c = 0; c < 6; c++)
@@ -343,6 +427,8 @@ int main(int argc, char **argv)
             quiet = 1;
         else if (!strcmp(argv[i], "-b"))
             engine = 1; /* battles by the battle engine (aibattle.c) instead of the stand-in */
+        else if (!strcmp(argv[i], "-S"))
+            spells = 1;
         else if (!strcmp(argv[i], "-H"))
             hashes = 1; /* a state hash per day (to compare builds) */
         else
@@ -351,6 +437,10 @@ int main(int argc, char **argv)
     if (engine)
         printf("sieges: %lu (%lu won by the attacker), %lu other town battles; siege time %lu us average, %lu us worst\n", sieges,
                siege_wins, town_battles, sieges ? siege_us / sieges : 0, siege_worst_us);
+    printf("all maps: boats %lu boarded, %lu ashore, %lu bought; spells:", all_boarded, all_ashore, all_bought);
+    for (i = 0; i < AI_SPELL_KINDS; i++)
+        printf(" %s %lu", spell_kinds[i], all_spells[i]);
+    printf("\n");
     if (fails)
         printf("%lu invariant failures\n", fails);
     return rc || fails ? 1 : 0;

@@ -18,9 +18,10 @@
  *
  * A hero is on a boat (fheroes2 Heroes::SHIPMASTER) exactly when it stands on water: the flag is
  * not kept, it is the hero's tile (hero_on_boat). Boats without a hero are map objects: OBJ_BOAT
- * with the boat as the tile's main part, a BOAT32 sprite (index: the direction, + 128 mirrored)
- * or, for the map file's own boats, the file's OBJNWAT2 23 (fheroes2 replaces it by BOAT32 18
- * when it loads; the screen draws them so). A boat a player bought or left has its colour.
+ * with the boat as the tile's main part, a BOAT32 sprite (index: the direction, + 128 mirrored);
+ * the map file's own boats (OBJNWAT2 23, or a boat the file has on land, which the passability
+ * moves to the water next to it) become BOAT32 18 with a UID of their own in advmap_init, as
+ * fheroes2 replaces them when it loads. A boat a player bought or left has its colour.
  *
  * Random numbers: the Ultimate Artifact's place, its puzzle offset and the puzzle zones' order
  * come from World.world_seed (a fixed function of it), so loading a map or a save does not draw
@@ -105,5 +106,9 @@ unsigned advmap_guard_monster(unsigned spell); /* Monster(spell): GHOST, EARTH_E
 
 /* World::getAllEyeOfMagiPositions: up to max tiles, returns how many. */
 int advmap_eyes_of_magi(const World *w, int32_t *out, int max);
+/* Kingdom::addMonsterUnderVisionSpell / isMonsterUnderVisionSpell for colour (ADV_VISION tiles
+ * at most: further ones are not kept). advspell_new_day forgets them (Kingdom::ActionNewDay). */
+void advmap_vision_add(World *w, uint8_t color, int32_t tile);
+int advmap_vision_has(const World *w, uint8_t color, int32_t tile);
 
 #endif

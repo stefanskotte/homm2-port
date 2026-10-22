@@ -38,6 +38,7 @@ static const Entry table[SET_COUNT] = {
     { "amiga", "screen", "aga (OCS and RTG to come)", 0, 0, 0, screen },
     { "amiga", "fps", "frames per second over the adventure map: off | on", 0, 1, 0, on_off },
     { "amiga", "sfx_cache", "chip RAM for the sound effects: off | 100k .. 400k (at the next start)", 0, 4, 2, cache },
+    { "amiga", "intro", "the videos at the start (the logos and the intro): on | off", 0, 1, 1, on_off },
 };
 
 static BYTE value[SET_COUNT];

@@ -586,3 +586,48 @@ const AudioStats *audio_stats(void) { return &st; }
 UBYTE audio_song_pos(void) { return mt_SongPos; }
 UWORD audio_pattern_pos(void) { return mt_PatternPos; }
 BYTE audio_channel_sfx(int ch) { return installed && ch >= 0 && ch < 4 ? (BYTE)CHAN(ch)->n_sfxpri : 0; }
+
+/* ---------------------------------------------------------------- a video's sound */
+
+/* The video player's ring buffer (video.c): looped on channels 0 (left) and 1 (right) as
+ * ptplayer looped effects; the music and the effects stop first. */
+static BOOL streaming;
+
+BOOL audio_stream_start(UBYTE *chip, ULONG bytes)
+{
+    static SfxStructure fx;
+    int c;
+    if (!installed || !sfx_vol || bytes < 4 || bytes > 131070)
+        return FALSE;
+    music_stop();
+    for (c = 0; c < 4; c++) {
+        mt_stopfx(CUSTOM, (UBYTE)c);
+        chan_slot[c] = -1;
+        chan_seq[c]++;
+    }
+    fx.sfx_ptr = chip;
+    fx.sfx_len = (UWORD)(bytes >> 1);
+    fx.sfx_per = st.period;
+    fx.sfx_vol = (UWORD)sfx_vol;
+    fx.sfx_pri = 127;
+    for (c = 0; c < 2; c++) {
+        fx.sfx_cha = (BYTE)c;
+        mt_loopfx(CUSTOM, &fx);
+    }
+    streaming = TRUE;
+    return TRUE;
+}
+
+void audio_stream_stop(void)
+{
+    if (streaming && installed) {
+        mt_stopfx(CUSTOM, 0);
+        mt_stopfx(CUSTOM, 1);
+    }
+    streaming = FALSE;
+}
+
+ULONG audio_stream_rate(void)
+{
+    return st.period ? SysBase->ex_EClockFrequency * 5 / st.period : 22050;
+}

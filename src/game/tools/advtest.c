@@ -369,6 +369,9 @@ static void test_spells(World *w, int hi)
             if (verbose)
                 printf("    visions: %d monsters, the first: %s: %s\n", nm, msg.title, msg.text);
             CHECK(cast(w, hi, SPELL_VISIONS, -1, &r) == 1, "visions");
+            CHECK(advspell_visions_mark(w, NULL, hi) == (nm < ADV_VISION ? nm : ADV_VISION) && advmap_vision_has(w, h->color, m[0]) &&
+                      !advmap_vision_has(w, (uint8_t)((h->color + 1) % 6), m[0]),
+                  "visions: the monsters under vision");
             snprintf(line + strlen(line), sizeof line - strlen(line), " visions(%d)", nm);
         }
         break;
@@ -533,6 +536,7 @@ static void test_new_day(World *w, int hi)
     world_new_day(w);
     CHECK(h->st.spell_points == want, "new day: %u spell points, want %u", h->st.spell_points, want);
     CHECK(!(advmap_of(w)->modes[h->color] & KM_IDENTIFYHERO), "new day: identify hero still on");
+    CHECK(!advmap_of(w)->nvision[h->color], "new day: monsters still under vision");
 }
 
 /* ---------------------------------------------------------------- save */
@@ -546,7 +550,7 @@ static unsigned vlen(uint32_t v) /* bytes of a save.c variable-length number */
 }
 
 /* The same save as version 3 wrote it (no 'A' before the end): it loads, with the state the map
- * starts with. */
+ * starts with. (The 'A' section's length is version 5's.) */
 static void test_old_save(const uint8_t *s, uint32_t slen, const uint8_t *d, size_t len, const AdvState *a)
 {
     static World x;
@@ -558,6 +562,12 @@ static void test_old_save(const uint8_t *s, uint32_t slen, const uint8_t *d, siz
         alen += vlen((uint32_t)a->boats[k].tile) + 1;
     for (k = 0; k < a->nguards; k++)
         alen += vlen((uint32_t)a->guards[k].tile) + 1 + vlen(a->guards[k].count);
+    for (k = 0; k < 6; k++) {
+        int j;
+        alen += vlen(a->nvision[k]);
+        for (j = 0; j < a->nvision[k]; j++)
+            alen += vlen((uint32_t)a->vision[k][j]);
+    }
     if (slen < alen + 5 || s[slen - 5] != 'E' || s[slen - 5 - alen] != 'A') {
         CHECK(0, "old save: the 'A' section is not where expected");
         return;
@@ -594,6 +604,7 @@ static void test_save(World *w, const char *path, const uint8_t *d, size_t len)
     memset(&fog, 0, sizeof fog);
     if (fog_init(&fog, w->map.w, w->map.h, w->human) != 0)
         return;
+    advmap_vision_add(w, 1, 5), advmap_vision_add(w, 1, w->map.w * w->map.h - 1); /* the Visions list saved */
     mf.name = path;
     mf.mp2 = d;
     mf.len = (uint32_t)len;
@@ -608,7 +619,8 @@ static void test_save(World *w, const char *path, const uint8_t *d, size_t len)
             CHECK(b && !memcmp(a->modes, b->modes, sizeof a->modes) && !memcmp(a->puzzle, b->puzzle, sizeof a->puzzle) &&
                       a->ultimate_tile == b->ultimate_tile && a->ultimate_found == b->ultimate_found && a->nboats == b->nboats &&
                       !memcmp(a->boats, b->boats, sizeof a->boats[0] * (size_t)a->nboats) && a->nguards == b->nguards &&
-                      !memcmp(a->guards, b->guards, sizeof a->guards[0] * (size_t)a->nguards),
+                      !memcmp(a->guards, b->guards, sizeof a->guards[0] * (size_t)a->nguards) &&
+                      !memcmp(a->nvision, b->nvision, sizeof a->nvision) && b->nvision[1] == 2 && b->vision[1][1] == a->vision[1][1],
                   "load: the adventure state differs");
             printf("  save: %lu bytes, %d boats with an owner, %d guarded mines, loaded the same\n", (unsigned long)slen, a->nboats, a->nguards);
             world_free(&x);

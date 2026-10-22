@@ -79,6 +79,9 @@ enum {
     BANK_XPRIMARY,
     /* Dimension Door's radar panel and its exit button (also the view world's and puzzle's buttons). */
     BANK_VIEWDDOR, BANK_LGNDXTRA,
+    /* The map's right-click information (Dialog::QuickInfo): the windows of a tile, a hero and a
+     * castle, the hero's small luck and morale icons. */
+    BANK_QWIKINFO, BANK_QWIKHERO, BANK_QWIKTOWN, BANK_MINILKMR,
     BANK_COUNT
 };
 /* A hero's portrait (Hero.portrait, the fheroes2 hero id: 0 is UNKNOWN) as the frame of

@@ -29,7 +29,8 @@
  *   'F'  (only with flag 1) u16 w h, u8 view, runs (v length, u8 bits) covering w * h tiles
  *   'A'  (version 4:) the advmap.h state: 6 x (u8 modes, 6 puzzle bytes), i32 ultimate tile,
  *        u8 ultimate artifact found, i8 dx dy, v nboats, per boat v tile u8 color, v nguards,
- *        per guard v tile u8 spell v count
+ *        per guard v tile u8 spell v count; (version 5:) 6 x (v n, n x v tile): the monsters
+ *        under the Visions spell
  *   'E'  end. */
 #include "save.h"
 
@@ -699,6 +700,12 @@ static void w_adv(Wr *o, const AdvState *a)
         w8(o, a->guards[i].spell);
         wv(o, a->guards[i].count);
     }
+    for (i = 0; i < 6; i++) {
+        int k;
+        wv(o, a->nvision[i]);
+        for (k = 0; k < a->nvision[i]; k++)
+            wv(o, (uint32_t)a->vision[i][k]);
+    }
 }
 
 static int r_adv(Rd *r, AdvState *a, const World *w)
@@ -729,6 +736,21 @@ static int r_adv(Rd *r, AdvState *a, const World *w)
         a->guards[i].tile = (int32_t)rv(r);
         a->guards[i].spell = (uint8_t)r8(r);
         a->guards[i].count = (uint16_t)rv(r);
+    }
+    for (i = 0; i < 6; i++) {
+        uint32_t j;
+        a->nvision[i] = 0;
+        if (r->version < 5)
+            continue; /* before: none (they last a day) */
+        k = rv(r);
+        if (k > ADV_VISION)
+            return SAVE_ERR_FORMAT;
+        a->nvision[i] = (uint8_t)k;
+        for (j = 0; j < k; j++) {
+            a->vision[i][j] = (int32_t)rv(r);
+            if (a->vision[i][j] >= n)
+                return SAVE_ERR_FORMAT;
+        }
     }
     return r->err ? SAVE_ERR_FORMAT : SAVE_OK;
 }

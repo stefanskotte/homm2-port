@@ -125,21 +125,33 @@ static unsigned on_map_dirs(const AiPath *p, int x, int y)
     return d;
 }
 
+/* Tile::isSuitableForSummoningBoat */
+static int summon_tile(const World *w, int32_t t)
+{
+    unsigned ty = w->types[t];
+    return (w->pass[t] & PF_WATER) && (w->pass[t] & PF_SUMMON_PARTS) && ty != OBJ_HERO && ty != OBJ_EVENT;
+}
+
 static void refresh_one(AiPath *p, const World *w, int32_t i, int x, int y)
 {
-    uint8_t m = 0, g = w->types[i] == OBJ_MONSTER;
+    uint8_t m = 0, sm = 0, g = w->types[i] == OBJ_MONSTER;
     unsigned ok = on_map_dirs(p, x, y), exits = PASS_DIRS(w->pass[i]) & ok;
-    int k;
+    int k, land = !(w->pass[i] & PF_WATER);
     for (k = 0; k < 8; k++) {
         unsigned d = pass_dirs[k];
+        int32_t to;
         if (!(ok & d))
             continue;
-        if (w->types[i + p->off[k]] == OBJ_MONSTER)
+        to = i + p->off[k];
+        if (w->types[to] == OBJ_MONSTER)
             g = 1;
         if ((exits & d) && can_step(p, w, i, k))
             m |= (uint8_t)(1u << k);
+        else if (land && (exits & d) && summon_tile(w, to) && (w->pass[to] & pass_dirs[reflect_k[k]]))
+            sm |= (uint8_t)(1u << k); /* isMovementAllowedForColor's Summon Boat case */
     }
     p->mask[i] = m;
+    p->smask[i] = sm;
     p->guard[i] = g;
     p->mstr[i] = 0;
 }
@@ -217,6 +229,7 @@ int aipath_init(AiPath *p, const World *w)
     p->n = p->w * p->h;
     p->start = -1;
     p->mask = malloc((size_t)p->n);
+    p->smask = malloc((size_t)p->n);
     p->guard = malloc((size_t)p->n);
     p->xs = malloc((size_t)p->n);
     p->bw = (p->w + 7) / 8;
@@ -230,7 +243,7 @@ int aipath_init(AiPath *p, const World *w)
     p->nodes = calloc((size_t)p->n, sizeof *p->nodes);
     p->qcap = (size_t)p->n * 2;
     p->queue = malloc(p->qcap * sizeof *p->queue);
-    if (!p->mask || !p->guard || !p->fogblk || !p->xs || !p->ys || !p->pen || !p->mstr || !p->snap_pass || !p->snap_types || !p->nodes || !p->queue) {
+    if (!p->mask || !p->smask || !p->guard || !p->fogblk || !p->xs || !p->ys || !p->pen || !p->mstr || !p->snap_pass || !p->snap_types || !p->nodes || !p->queue) {
         aipath_free(p);
         return -1;
     }
@@ -255,6 +268,7 @@ int aipath_init(AiPath *p, const World *w)
 void aipath_free(AiPath *p)
 {
     free(p->mask);
+    free(p->smask);
     free(p->guard);
     free(p->xs);
     free(p->fogblk);
@@ -418,20 +432,24 @@ int aipath_player_walk_through(const World *w, int32_t i, int from_water)
 }
 
 /* isTileAccessibleForAIWithArmy */
+static int accessible_raw(AiPath *p, const World *w, int32_t i)
+{
+    int ok = 1;
+    if (p->guard[i] && w->types[i] != OBJ_MONSTER) {
+        int32_t m[9];
+        int n = protecting(p, w, i, m), k;
+        for (k = 0; k < n && ok; k++)
+            if (!beats(aipath_monster_strength(p, w, m[k]), p->adv10, p->strength))
+                ok = 0; /* isTileProtectionStrongerThan(strength / advantage) */
+    }
+    return ok;
+}
+
 static int accessible(AiPath *p, const World *w, int32_t i)
 {
     AiNode *nd = &p->nodes[i];
-    if (!(nd->flags & AIN_ACC_KNOWN)) {
-        int ok = 1;
-        if (p->guard[i] && w->types[i] != OBJ_MONSTER) {
-            int32_t m[9];
-            int n = protecting(p, w, i, m), k;
-            for (k = 0; k < n && ok; k++)
-                if (!beats(aipath_monster_strength(p, w, m[k]), p->adv10, p->strength))
-                    ok = 0; /* isTileProtectionStrongerThan(strength / advantage) */
-        }
-        nd->flags |= (uint8_t)(AIN_ACC_KNOWN | (ok ? AIN_ACC : 0));
-    }
+    if (!(nd->flags & AIN_ACC_KNOWN))
+        nd->flags |= (uint8_t)(AIN_ACC_KNOWN | (accessible_raw(p, w, i) ? AIN_ACC : 0));
     return (nd->flags & AIN_ACC) != 0;
 }
 
@@ -470,7 +488,7 @@ static int walk_through_rule(AiPath *p, const World *w, int32_t i, int from_wate
     if (t == OBJ_BARRIER)
         return 0; /* TODO: barriers whose tent the kingdom visited */
     if (t == OBJ_BOAT)
-        return 0; /* TODO: boats */
+        return !from_water; /* boats overcome the water: boarding is a step of the route */
     if (tclass(t) & TC_STAY_FRONT)
         return 0;
     if (t == OBJ_CASTLE)
@@ -530,7 +548,9 @@ static void search(AiPath *p, const World *w)
     const uint8_t fogbit = p->fog ? FOG_BIT(p->color) : 0, *pen_s = p->pen + p->skill;
     const uint16_t *pass = w->pass;
     const int32_t start = p->start, *off = p->off;
-    const uint32_t cap = p->cap ? p->cap : UINT32_MAX, maxp = p->max_points;
+    const uint32_t cap = p->cap ? p->cap : UINT32_MAX, maxl = p->max_points, maxw = p->max_water;
+    const uint16_t *types = w->types;
+    const uint8_t *smask = p->summon ? p->smask : NULL;
     int32_t *queue;
     uint16_t gen;
 
@@ -546,6 +566,21 @@ static void search(AiPath *p, const World *w)
     s->remaining = (uint16_t)(p->start_points > 65535 ? 65535 : p->start_points);
     p->qn = 0;
     push(p, start);
+    {
+        /* processTownPortal: the castles of Town Gate / Town Portal */
+        int i;
+        for (i = 0; i < p->ntown; i++) {
+            int32_t ct = p->town[i];
+            AiNode *t;
+            if (ct == start || ct < 0 || ct >= p->n || p->town_cost > cap || nodes[ct].gen == gen)
+                continue;
+            t = &nodes[ct];
+            t->gen = gen, t->flags = 0, t->from = start, t->cost = p->town_cost;
+            t->remaining = (uint16_t)(p->start_points < p->town_cost ? 0 : p->start_points - p->town_cost);
+            p->reached++;
+            push(p, ct);
+        }
+    }
     p->searches++;
     queue = p->queue;
     qn = p->qn;
@@ -555,8 +590,8 @@ static void search(AiPath *p, const World *w)
         AiNode *c = &nodes[cur];
         uint8_t m;
         int k;
-        uint32_t base, straight, extra = 0, left = c->remaining, ccost;
-        int road;
+        uint32_t base, straight, extra = 0, left = c->remaining, ccost, maxp;
+        int road, cwater;
         if (cur != start) {
             unsigned t;
             if (!(c->flags & AIN_ACC_KNOWN) ? !accessible(p, w, cur) : !(c->flags & AIN_ACC)) {
@@ -578,8 +613,12 @@ static void search(AiPath *p, const World *w)
         }
         p->expanded++;
         m = p->mask[cur];
+        if (smask)
+            m |= smask[cur];
         if (!m)
             continue;
+        cwater = (pass[cur] & PF_WATER) != 0;
+        maxp = cwater ? maxw : maxl;
         if (qn + 8 > p->qcap) {
             size_t ncap = p->qcap * 2;
             int32_t *nq = realloc(p->queue, ncap * sizeof *nq);
@@ -607,7 +646,12 @@ static void search(AiPath *p, const World *w)
             if (maxp && left >= straight && left < pen)
                 pen = left; /* the last move of the turn */
             pen += extra;
-            /* TODO: boarding and disembarking spend all points (no boats for the AI yet). */
+            if (maxp && cwater != ((pass[to] & PF_WATER) != 0) &&
+                (cwater || types[to] == OBJ_BOAT || !((p->mask[cur] >> k) & 1))) {
+                /* boarding a boat (or one summoned) and going ashore spend all points left, or
+                 * a whole day's when they are not enough */
+                pen = pen > left ? maxp : left;
+            }
             cost = ccost + pen;
             if (cost > cap)
                 continue;
@@ -627,15 +671,14 @@ static void search(AiPath *p, const World *w)
     p->qn = qn;
 }
 
-void aipath_search_hero(AiPath *p, const World *w, int hero, unsigned adv10, uint32_t cap, uint32_t max_points)
+void aipath_search_hero(AiPath *p, const World *w, int hero, unsigned adv10, uint32_t cap, uint32_t max_land, uint32_t max_water)
 {
     const Hero *h = &w->heroes[hero];
     unsigned i, full = 1;
     p->start = world_index(w, h->x, h->y);
     p->start_points = h->move_points;
-    p->max_points = max_points ? max_points : world_max_move_points(w, h);
-    if (!p->max_points)
-        p->max_points = 1;
+    p->max_points = max_land ? max_land : 1;
+    p->max_water = max_water ? max_water : 1;
     p->strength = army_strength_bonus(&h->st.army, (unsigned)herostats_attack(&h->st), (unsigned)herostats_defense(&h->st));
     p->skill = (uint8_t)herostats_skill_level(&h->st, SK_PATHFINDING);
     if (p->skill > 3)
@@ -654,7 +697,9 @@ void aipath_search_army(AiPath *p, const World *w, int32_t start, uint32_t stren
 {
     p->start = start;
     p->start_points = 0;
-    p->max_points = 0;
+    p->max_points = p->max_water = 0;
+    p->summon = 0;
+    p->ntown = 0;
     p->strength = strength;
     p->skill = 3;
     p->adv10 = (uint8_t)adv10;
@@ -682,7 +727,10 @@ int aipath_build(const AiPath *p, const World *w, int32_t target, int nearest_ob
         chain[n++] = cur;
         cur = p->nodes[cur].from;
     }
-    /* chain[n-1] is the first step; keep the steps up to last_valid. */
+    /* chain[n-1] is the first step; keep the steps up to last_valid. A first step by Town Gate /
+     * Town Portal is not a route to walk (aipath_first_step). */
+    if (n && (abs(p->xs[chain[n - 1]] - p->xs[p->start]) > 1 || abs(p->ys[chain[n - 1]] - p->ys[p->start]) > 1))
+        return 0;
     for (i = n - 1; i >= 0; i--)
         if (chain[i] == last_valid)
             break;
@@ -699,6 +747,82 @@ int aipath_build(const AiPath *p, const World *w, int32_t target, int nearest_ob
         out->dest = last_valid;
         return len;
     }
+}
+
+int32_t aipath_first_step(const AiPath *p, int32_t target)
+{
+    int32_t cur = target, guard = 0;
+    if (target < 0 || p->start < 0 || !aipath_cost(p, target))
+        return -1;
+    while (p->nodes[cur].from != p->start) {
+        cur = p->nodes[cur].from;
+        if (cur < 0 || ++guard > MAX_PATH * 4)
+            return -1;
+    }
+    return cur;
+}
+
+/* Maps::isValidForDimensionDoor */
+static int dd_valid(const World *w, int32_t t, int water)
+{
+    return (w->pass[t] & D_CENTER) && ((w->pass[t] & PF_WATER) != 0) == water && !obj_is_ingame_action(w->types[t], 0);
+}
+
+int aipath_dd_path(AiPath *p, const World *w, int32_t target, uint32_t sp, uint32_t sp_cost, uint32_t uses, uint32_t mp, uint32_t dd_mp,
+                   int32_t *out, int max)
+{
+    int water, cx, cy, tx, ty, n = 0, limit = 7; /* Spell::CalculateDimensionDoorDistance() / 2 */
+    uint32_t casts, used;
+    if (p->start < 0 || target == p->start || !sp_cost || !dd_mp)
+        return 0;
+    if (!accessible_raw(p, w, target))
+        return 0;
+    casts = sp / sp_cost;
+    if (mp / dd_mp < casts)
+        casts = mp / dd_mp;
+    if (uses < casts)
+        casts = uses;
+    water = (w->pass[p->start] & PF_WATER) != 0;
+    cx = p->xs[p->start], cy = p->ys[p->start];
+    tx = p->xs[target], ty = p->ys[target];
+    for (used = 0; used < casts; used++) {
+        int dx = tx - cx, dy = ty - cy, ax, ay;
+        int32_t another;
+        ax = cx + (dx > 0 ? (dx < limit ? dx : limit) : (dx > -limit ? dx : -limit));
+        ay = cy + (dy > 0 ? (dy < limit ? dy : limit) : (dy > -limit ? dy : -limit));
+        another = ay * p->w + ax;
+        if (!dd_valid(w, another, water)) {
+            int k, best = -1, bdx = 0, bdy = 0;
+            unsigned ok = on_map_dirs(p, ax, ay);
+            for (k = 0; k < 8; k++) {
+                int32_t ni;
+                int ddx, ddy;
+                if (!(ok & pass_dirs[k]))
+                    continue;
+                ni = another + p->off[k];
+                if (!dd_valid(w, ni, water))
+                    continue;
+                /* near the destination: the target must be reachable from there (fog ignored) */
+                if (another == target && !aipath_step_ok(p, ni, reflect_k[k]))
+                    continue;
+                ddx = abs(cx - p->xs[ni]), ddy = abs(cy - p->ys[ni]);
+                if (ddx > limit || ddy > limit)
+                    continue;
+                if (best < 0 || bdx + bdy > ddx + ddy)
+                    best = ni, bdx = ddx, bdy = ddy;
+            }
+            if (best < 0)
+                return 0;
+            another = best;
+        }
+        if (n >= max)
+            return 0;
+        out[n++] = another;
+        cx = p->xs[another], cy = p->ys[another];
+        if (abs(tx - cx) <= 1 && abs(ty - cy) <= 1)
+            return n;
+    }
+    return 0;
 }
 
 void aipath_walk(const AiPath *p, int32_t target, void (*fn)(int32_t tile, void *user), void *user)

@@ -28,6 +28,9 @@
  *   hero banks <ICN>.obj: the hero screen, the meeting, the monster info (see hero.h)
  *   adventure banks <ICN>.obj and tan.bin: the view world, the puzzle, the adventure options
  *                (see adventure.h)
+ *   video/<NAME>.cdxl  the videos (see video.h): -step video converts all of them, -step
+ *                video:NAME one; -anim <drawer> is a second drawer to look for them in (the
+ *                game CD), -vfps N drops frames down to N per second
  * All multi-byte values in the .bin files are big-endian. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -47,6 +50,9 @@
 #include "town.h"
 #include "../common/layout.h"
 #include "ui.h"
+#include "video.h"
+
+#include <sys/stat.h>
 
 #define TILE 32
 
@@ -59,6 +65,34 @@ static int have_dark;
 static Quant q;
 static char outdir[512];
 static int sprite_panel;
+
+static const char *outpath(const char *name);
+
+/* The videos (video.h): all of video_names, or just one (only != NULL). */
+static const char *anim_dir;
+static VideoOpts vopts = { 320, 240, 0 };
+
+static int convert_videos(const char *game, const char *only)
+{
+    const char *dirs[2];
+    char vdir[600];
+    int n = 0, i, rc = 0, done = 0;
+    unsigned long total = 0, b;
+    dirs[n++] = game;
+    if (anim_dir)
+        dirs[n++] = anim_dir;
+    snprintf(vdir, sizeof vdir, "%s", outpath("video"));
+    mkdir(vdir, 0755); /* there already: fine */
+    for (i = 0; only ? i == 0 : video_names[i] != NULL; i++) {
+        int r = video_convert(only ? only : video_names[i], dirs, n, vdir, &vopts, &b);
+        if (r < 0)
+            rc = r;
+        else if (r == 0)
+            done++, total += b;
+    }
+    printf("videos: %d converted, %lu KB\n", done, total / 1024);
+    return rc < 0 ? 10 : 0;
+}
 
 static const char *outpath(const char *name)
 {
@@ -555,6 +589,15 @@ int main(int argc, char **argv)
         argc--;
         argv++;
     }
+    /* the videos' options: -anim <drawer>, -vfps N */
+    while (argc > 2 && (!strcmp(argv[1], "-anim") || !strcmp(argv[1], "-vfps"))) {
+        if (!strcmp(argv[1], "-anim"))
+            anim_dir = argv[2];
+        else
+            vopts.max_fps = atoi(argv[2]);
+        argc -= 2;
+        argv += 2;
+    }
     /* -step NAME: one step of the conversion, for the installer's progress bar. "palette"
      * first (it writes pal.bin and remap.bin, which the other steps read back), then
      * "ground", "objects K/N" for K = 1..N, "fog", "battle", "town", "menu", "hero", "adventure", "ui". */
@@ -568,10 +611,12 @@ int main(int argc, char **argv)
         argv += 2;
     }
     if (argc < 3) {
-        fprintf(stderr, "usage: h2conv [-s] [-step palette|ground|objectsK/N|fog|battle|town|menu|hero|adventure|ui] <game dir> <out dir> [map file]\n");
+        fprintf(stderr, "usage: h2conv [-s] [-anim drawer] [-vfps n] [-step palette|ground|objectsK/N|fog|battle|town|menu|hero|adventure|ui|video[:NAME]] <game dir> <out dir> [map file]\n");
         return 10;
     }
     snprintf(outdir, sizeof outdir, "%s", argv[2]);
+    if (!strncmp(step, "video", 5)) /* the videos need neither the archives nor the palette */
+        return convert_videos(argv[1], step[5] == ':' ? step + 6 : NULL);
 
     join(path, sizeof path, argv[1], "DATA/HEROES2X.AGG");
     if (agg_open(&agg_x, path) == 0)
@@ -682,6 +727,8 @@ int main(int argc, char **argv)
     else
         ui_build(aggs, naggs, &q, NULL, NULL, 0, 0, sprite_panel, outpath);
     free(til);
+    if (argc <= 3 && !sprite_panel && convert_videos(argv[1], NULL)) /* -s: the sprite panel variant only */
+        return 10;
 
     for (i = 0; i < 64; i++)
         free(icn_data[i]);

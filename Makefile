@@ -28,7 +28,7 @@ PTPLAYER_O := build/obj/ptplayer_os.o
 # The game rules linked into the engine (an explicit list: work in progress stays out).
 GAME_SRC := src/game/action.c src/game/acttext.c src/game/advmap.c src/game/advspell.c src/game/ai.c src/game/aibattle.c src/game/aipath.c src/game/army.c src/game/castle.c src/game/fight.c src/game/fog.c src/game/fogtile.c src/game/gameover.c \
             src/game/ground.c src/game/herodata.c src/game/heroinfo.c src/game/kingdom.c src/game/mageguild.c src/game/mapedit.c src/game/mapinfo.c src/game/monster.c src/game/objinfo.c \
-            src/game/objtab.c src/game/pass.c src/game/path.c src/game/randobj.c src/game/randtab.c src/game/rnd.c src/game/save.c \
+            src/game/objtab.c src/game/pass.c src/game/path.c src/game/qinfo.c src/game/randobj.c src/game/randtab.c src/game/rnd.c src/game/save.c \
             src/game/battle.c src/game/battle_ai.c src/game/battle_board.c src/game/battle_path.c src/game/battle_siege.c src/game/battle_spell.c \
             src/game/battle_unit.c src/game/route.c src/game/tilestate.c src/game/townrules.c src/game/turn.c src/game/world.c
 SCROLL_SRC := src/amiga/scroll.c src/amiga/assets.c src/conv/mp2.c src/conv/io.c src/amiga/blit.c src/amiga/display.c src/amiga/mapcomp.c \
@@ -36,8 +36,9 @@ SCROLL_SRC := src/amiga/scroll.c src/amiga/assets.c src/conv/mp2.c src/conv/io.c
               src/amiga/text.c src/amiga/panelinfo.c src/amiga/dialog.c src/amiga/fogdraw.c src/amiga/panellist.c \
               src/amiga/battlegfx.c src/amiga/battlescreen.c src/amiga/battlespell.c src/amiga/battlebook.c src/amiga/castlescreen.c src/amiga/castleinfo.c src/conv/battledef.c \
               src/amiga/audio.c src/amiga/fscreen.c src/amiga/gamefiles.c src/amiga/menuscreen.c src/amiga/recruitdlg.c src/amiga/heroscreen.c \
-              src/amiga/kingdomscreen.c src/amiga/optionscreen.c src/amiga/settings.c src/amiga/hiscore.c src/amiga/fpsmeter.c src/amiga/advscreen.c \
+              src/amiga/kingdomscreen.c src/amiga/optionscreen.c src/amiga/settings.c src/amiga/hiscore.c src/amiga/fpsmeter.c src/amiga/advscreen.c src/amiga/quickinfo.c \
               $(PTPLAYER_O) $(GAME_SRC)
+SCROLL_SRC += src/amiga/video.c
 AMIGA_H  := $(wildcard src/amiga/*.h) $(wildcard src/game/*.h) src/common/layout.h
 
 all: build/host/h2conv build/hd/scroll build/hd/h2conv build/host/h2sound build/hd/h2sound build/hd/Heroes2
@@ -95,7 +96,7 @@ battleplay: build/hd/battleplay
 
 # The spells (book, hero dialog, the animations) and the sieges on the battle screen.
 battlespells: build/hd/battleplay
-	emu/run.sh tests/battlespells.autorun 1500 bspell
+	emu/run.sh tests/battlespells.autorun 2400 bspell
 battlesiege: build/hd/battleplay
 	emu/run.sh tests/battlesiege.autorun 900 bsiege
 
@@ -135,7 +136,7 @@ soundtest: build/hd/soundtest build/host/h2sound
 
 convert: build/host/h2conv build/host/h2sound
 	@mkdir -p build/hd/data build/hd/data-spr build/hd/maps build/conv-out
-	build/host/h2conv orig/gog build/hd/data
+	build/host/h2conv $(if $(wildcard $(ANIMDIR)),-anim $(ANIMDIR)) orig/gog build/hd/data
 	build/host/h2conv -s orig/gog build/hd/data-spr
 	rm -f build/hd/data/*.ppm build/hd/data-spr/*.ppm
 	find orig/gog/MAPS \( -iname '*.mp2' -o -iname '*.mx2' \) -exec cp {} build/hd/maps/ \;
@@ -196,12 +197,39 @@ optionstest: all
 fpstest: all
 	emu/run.sh tests/fps.autorun 600 fps
 
+# The videos (src/amiga/video.c, h2conv -step video): the intro at the start, WIN.SMK and LOSE.SMK
+# at the end of a game, with their figures (fps, late frames, reading speed, memory) in bench.txt
+# and screenshots in emu/shots/video-*.png. ANIMDIR: the game CD's videos (ANIM drawer's parent).
+ANIMDIR ?= orig/cd
+videotest: all build/hd/inclick
+	@mkdir -p build/hd/data
+	build/host/h2conv $(if $(wildcard $(ANIMDIR)),-anim $(ANIMDIR)) -step video orig/gog build/hd/data
+	@mkdir -p build/hd/vsrc/ANIM
+	cp $(firstword $(wildcard $(ANIMDIR)/ANIM/WIN.SMK orig/gog/ANIM/WIN.SMK)) build/hd/vsrc/ANIM/
+	emu/run.sh tests/video.autorun 1500 video
+
+# The same intro read from a hard disk file on the emulated A1200 IDE port (emu/a1200-030-ide.uae):
+# build/vid.hdf, an RDB disk with an FFS partition holding video/*.cdxl (amitools' rdbtool, xdftool).
+AMITOOLS ?= tools/.venv/bin
+videoidetest: all
+	build/host/h2conv $(if $(wildcard $(ANIMDIR)),-anim $(ANIMDIR)) -step video orig/gog build/hd/data
+	rm -f build/vid.hdf
+	$(AMITOOLS)/rdbtool build/vid.hdf create size=100Mi + init + add size=100% name=VID dostype=DOS3
+	$(AMITOOLS)/xdftool build/vid.hdf open part=VID + format VID ffs + makedir video
+	for f in build/hd/data/video/*.cdxl; do $(AMITOOLS)/xdftool build/vid.hdf open part=VID + write $$f video/; done
+	UAE_CONFIG=a1200-030-ide.uae emu/run.sh tests/video-ide.autorun 600 vide
+
 # The adventure map's spells, world view, puzzle, digging and boats by script on Alteris
 # (ADVTEST=SPELLS, BOATS; screenshots in emu/shots/adv-s-*.png, adv-b-*.png), then the view world
 # on a small and an extra large map (emu/shots/advw-*.png).
 advtest: all
 	emu/run.sh tests/advmap.autorun 1200 adv
 	emu/run.sh tests/advworld.autorun 600 advw
+
+# The right-click information on the map, the panel's lists, the radar and the buttons by script
+# (ADVTEST=QINFO on BROKENA and Alteris; screenshots in emu/shots/qi-q-*.png, qi-alt-q-*.png).
+qinfotest: all
+	emu/run.sh tests/qinfo.autorun 900 qi
 
 # The battle options dialog (O) in a human battle (emu/shots/bo-options-*.png).
 battleopts: build/hd/battleplay
@@ -211,4 +239,4 @@ clean:
 	rm -rf build/host build/hd/scroll build/hd/Heroes2 build/hd/Heroes2.game build/hd/h2conv build/hd/copdump build/hd/disptest build/hd/battleview build/hd/battleplay build/hd/data build/hd/data-spr \
 	       build/hd/maps build/conv-out build/host/h2sound build/hd/h2sound build/hd/soundtest build/obj
 
-.PHONY: advtest hotseattest optionstest fpstest battleopts heroscreentest battletest battleplay battlespells battlesiege soundtest all convert scrolltest herotest castletest menutest launchtest package installtest clean
+.PHONY: qinfotest advtest hotseattest optionstest fpstest battleopts heroscreentest battletest battleplay battlespells battlesiege soundtest all convert scrolltest herotest castletest menutest launchtest package installtest clean

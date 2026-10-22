@@ -9,10 +9,8 @@
  * The rules decide and apply; the screens (the view world, the town list, the tile chosen for
  * Dimension Door, the Visions dialogs) are the caller's. Spell ids are battle.h's SPELL_*.
  *
- * Not ported: the Visions spell's list of monsters under vision and Identify Hero's effect are
- * for the right-click information of the map (Dialog::QuickInfo), which the Amiga map does not
- * have yet: the kingdom's mode is kept, the list is not. The AI does not cast adventure spells
- * (ai.c). */
+ * The Visions spell's list of monsters under vision (advmap_vision_*) and Identify Hero's mode
+ * (KM_IDENTIFYHERO) are what the right-click information of the map (Dialog::QuickInfo) reads. */
 #ifndef H2_ADVSPELL_H
 #define H2_ADVSPELL_H
 
@@ -66,9 +64,17 @@ int advspell_boat_position(const World *w, int hero);
 /* Maps::getVisibleMonstersAroundHero (fog: the hero's colour in fog, may be NULL), nearest
  * first; returns how many (at most max). */
 int advspell_visions(const World *w, const Fog *fog, int hero, int32_t *out, int max);
+/* ActionSpellVisions: Kingdom::addMonstersUnderVisionSpell( getVisibleMonstersAroundHero ) for the
+ * hero's colour (advmap_vision_add); returns how many monsters. */
+int advspell_visions_mark(World *w, const Fog *fog, int hero);
 /* ActionSpellVisions' dialog for the monsters on tile: title "%{count} %{monster}", the join
  * text, the monster's icon (AR_MONSTER). */
 void advspell_vision_message(const World *w, int hero, int tile, ActMessage *m);
+/* AI::HeroesCastSummonBoat: the summonable boat (advspell_summonable_boat) to water tile dst next to
+ * the hero (the AI's route goes there; the player's spell takes advspell_boat_position), facing
+ * right, in the hero's colour; the spell points spent. r: the changed tiles (both). 0 if there
+ * is no boat to summon. */
+int advspell_summon_boat_to(World *w, int hero, int dst, ActionResult *r);
 /* getGuardianMonsterCount: extra value x spell power. */
 unsigned advspell_guardians(const World *w, int hero, unsigned spell);
 
