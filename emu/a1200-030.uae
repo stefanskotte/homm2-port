@@ -1,4 +1,7 @@
-; A1200 + 68030/25 MHz + 16 MB fast, AGA, Kickstart 3.2 -- the project's baseline machine
+; A1200 + 68030/25 MHz + 16 MB fast, AGA, Kickstart 3.2 -- the project's baseline machine.
+; The CPU at the real speed: cpu_multiplier=7 (7 x 3.546895 MHz = 24.8 MHz) with cycle_exact.
+; cpu_frequency=25000000 made this WinUAE run the 68030 as fast as it can (a DBRA loop 65 times
+; faster than a real 68030); that config is kept as a1200-030-maxcpu.uae for quick functional runs.
 use_gui=no
 kickstart_rom_file=/Users/sfs/Devel/webadf/docs/kickstart3.2.rom
 chipset=aga
@@ -11,7 +14,8 @@ cpu_24bit_addressing=false
 cpu_compatible=true
 cpu_cycle_exact=true
 cpu_memory_cycle_exact=true
-cpu_frequency=25000000
+cpu_multiplier=7
+cycle_exact=true
 cpu_data_cache=true
 cachesize=0
 chipmem_size=4
