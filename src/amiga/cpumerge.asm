@@ -8,9 +8,9 @@
 ; at every column's byte (the callers keep the row edges for themselves). The row pointers in
 ; *r are moved on to the next row as it goes (r->dest, r->mask, r->img, r->shadow).
 ;
-; Size rule (68020/030 256-byte instruction cache): the whole routine, all three loops, is
-; under 256 bytes (see the listing in the report); the plane loop is unrolled twice only
-; (4 passes for 8 planes).
+; Size rule (68020/030 256-byte instruction cache): the row loop with everything in it (the
+; column loop, the plane loops) is under 256 bytes; the merging plane loop is unrolled twice
+; only (4 passes for 8 planes). Columns the mask covers wholly are copied without merging.
 
 	xdef	_merge_run
 
@@ -70,6 +70,9 @@ _merge_run:
 	beq.s	.noplanes
 	move.l	a2,a5
 	move.l	a0,a6
+	moveq	#-1,d1
+	cmp.l	d1,d0
+	beq.s	.opaque			; all 32 pixels: no merging
 	moveq	#3,d2
 .plane:					; two planes per pass
 	move.l	(a5),d1
@@ -99,6 +102,20 @@ _merge_run:
 	add.l	d4,a5
 	add.l	a4,a6
 	dbf	d2,.plane
+	bra.s	.noplanes
+.opaque:				; d = the image's bits, plane by plane
+	moveq	#7,d2
+.oplane:
+	move.l	(a5),d1
+	lsl.l	d6,d1
+	moveq	#0,d3
+	move.b	4(a5),d3
+	lsr.l	d5,d3
+	or.l	d3,d1
+	move.l	d1,(a6)
+	add.l	d4,a5
+	add.l	a4,a6
+	dbf	d2,.oplane
 .noplanes:
 	addq.l	#4,a2
 
@@ -142,3 +159,54 @@ _merge_run:
 	addq.l	#8,sp
 	movem.l	(sp)+,d2-d7/a2-a6
 	rts
+
+; ---------------------------------------------------------------- the blitter copy list (blitq.h)
+; bq_func: graphics.library's blitter queue calls it (QBlit) whenever the blitter is free for
+; this node, A0 the custom chips, A1 the node (&bq). It starts the next copy of the list and
+; returns non-zero (Z clear: call again when that blit is done), or zero when the list is
+; done (Z set); then bq_cleanup clears bq.busy. Interrupt code: d0/d1/a0/a1 only, plus a2 saved.
+
+	xdef	_bq_func
+	xdef	_bq_cleanup
+	xdef	_bq
+
+BQ_NEXT		equ	18
+BQ_N		equ	20
+BQ_BUSY		equ	22
+BQ_JOB		equ	26
+BQ_MAX		equ	128
+
+_bq_func:
+	moveq	#0,d0
+	move.w	BQ_NEXT(a1),d0
+	cmp.w	BQ_N(a1),d0
+	bhs.s	.end
+	addq.w	#1,BQ_NEXT(a1)
+	move.l	a2,-(sp)
+	lsl.l	#4,d0
+	lea	BQ_JOB(a1,d0.l),a2
+	move.w	#$09f0,$40(a0)		; BLTCON0: A -> D
+	clr.w	$42(a0)			; BLTCON1
+	moveq	#-1,d0
+	move.l	d0,$44(a0)		; BLTAFWM, BLTALWM
+	move.l	(a2)+,$50(a0)		; BLTAPT
+	move.l	(a2)+,$54(a0)		; BLTDPT
+	move.w	(a2),$64(a0)		; BLTAMOD
+	move.w	(a2)+,$66(a0)		; BLTDMOD
+	move.w	(a2)+,$5c(a0)		; BLTSIZV
+	move.w	(a2),$5e(a0)		; BLTSIZH: starts it
+	move.l	(sp)+,a2
+	moveq	#1,d0
+	rts
+.end:
+	moveq	#0,d0
+	rts
+
+_bq_cleanup:
+	clr.w	_bq+BQ_BUSY
+	moveq	#0,d0
+	rts
+
+	section	bqdata,bss
+	cnop	0,4
+_bq:	ds.b	BQ_JOB+BQ_MAX*16

@@ -305,31 +305,60 @@ void ring_shadow(Ring *r, WORD x, WORD y, UWORD w, UWORD h, const UWORD *mask, c
     place(r, (LONG)(y + sy) * RING_W + j.sp.dstart * 2, (ULONG)(n - 1) * RING_W + j.sp.words * 2, emit_shadow, &j);
 }
 
+/* One plane row of n bytes between the ring (plane pl, mirror mi or NULL) at offset a (no
+ * wrap within it) and l: longwords where a allows, only those that differ written through
+ * the mirror. */
+static void copy_seg(UBYTE *pl, UBYTE *mi, ULONG a, UBYTE *l, ULONG n, BOOL to_ring)
+{
+    ULONG k = 0;
+    if (!to_ring) {
+        const UBYTE *src = mi ? mi : pl;
+        for (; k < n; k++)
+            l[k] = src[a + k];
+        return;
+    }
+    for (; k < n && ((a + k) & 3); k++) /* to a longword boundary */
+        if (!mi || mi[a + k] != l[k]) {
+            if (mi)
+                mi[a + k] = l[k];
+            pl[a + k] = l[k];
+            if (a + k < RING_W)
+                pl[a + k + RING_N] = l[k];
+        }
+    for (; k + 4 <= n; k += 4) {
+        ULONG v = *(const ULONG *)(l + k);
+        if (mi) {
+            if (*(ULONG *)(mi + a + k) == v)
+                continue;
+            *(ULONG *)(mi + a + k) = v;
+        }
+        *(ULONG *)(pl + a + k) = v;
+        if (a + k < RING_W) /* the guard mirrors the start (RING_W is a multiple of 4) */
+            *(ULONG *)(pl + a + k + RING_N) = v;
+    }
+    for (; k < n; k++)
+        if (!mi || mi[a + k] != l[k]) {
+            if (mi)
+                mi[a + k] = l[k];
+            pl[a + k] = l[k];
+            if (a + k < RING_W)
+                pl[a + k + RING_N] = l[k];
+        }
+}
+
 void ring_copy_rect(Ring *r, LONG x, LONG y, UWORD wbytes, UWORD h, UBYTE *const lin[8], UWORD bpr, BOOL to_ring)
 {
-    UWORD row, k;
+    UWORD row;
     int p;
     for (row = 0; row < h; row++) {
         ULONG a0 = ring_addr(x, y + row);
+        ULONG n0 = a0 + wbytes > RING_N ? RING_N - a0 : wbytes; /* up to the end of the ring, the rest from its start */
         for (p = 0; p < 8; p++) {
             UBYTE *pl = r->plane[p], *l = lin[p] + (ULONG)row * bpr;
             UBYTE *mi = r->mirror ? r->mirror + p * RING_N : NULL;
-            ULONG a = a0;
-            for (k = 0; k < wbytes; k++, a++) {
-                if (a >= RING_N)
-                    a -= RING_N;
-                if (to_ring) {
-                    if (mi) {
-                        if (mi[a] == l[k])
-                            continue;
-                        mi[a] = l[k];
-                    }
-                    pl[a] = l[k];
-                    if (a < RING_W)
-                        pl[a + RING_N] = l[k]; /* the guard mirrors the start */
-                } else
-                    l[k] = mi ? mi[a] : pl[a];
-            }
+            copy_seg(pl, mi, a0, l, n0, to_ring);
+            if (n0 < wbytes)
+                copy_seg(pl, mi, 0, l + n0, wbytes - n0, to_ring);
         }
     }
 }

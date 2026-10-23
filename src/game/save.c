@@ -1096,6 +1096,11 @@ static int read_body(Rd *r, World *w, Fog *fog, const SaveInfo *info, int *fog_i
 
 int save_read(World *w, Fog *fog, const uint8_t *data, uint32_t len, const uint8_t *mp2, uint32_t mp2_len)
 {
+    return save_read_ex(w, fog, data, len, mp2, mp2_len, 0);
+}
+
+int save_read_ex(World *w, Fog *fog, const uint8_t *data, uint32_t len, const uint8_t *mp2, uint32_t mp2_len, int map_checked)
+{
     SaveInfo info;
     Rd r;
     int e, fog_inited = 0;
@@ -1107,7 +1112,7 @@ int save_read(World *w, Fog *fog, const uint8_t *data, uint32_t len, const uint8
     memset(w, 0, sizeof *w);
     if ((e = read_header(&r, data, len, &info)) != SAVE_OK)
         return e;
-    if (mp2_len != info.map_len || save_crc32(0, mp2, mp2_len) != info.map_crc)
+    if (mp2_len != info.map_len || (!map_checked && save_crc32(0, mp2, mp2_len) != info.map_crc))
         return SAVE_ERR_MAP;
     /* a campaign scenario: its state first, the map loads as it did (the Ultimate Artifact,
      * the alliances) */

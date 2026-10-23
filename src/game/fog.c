@@ -11,6 +11,8 @@
 int fog_init(Fog *f, int w, int h, uint8_t view_colour)
 {
     size_t n = (size_t)w * h, i;
+    if (w > FOG_MAX_W)
+        return -1;
     f->w = w;
     f->h = h;
     f->view = view_colour < 6 ? FOG_BIT(view_colour) : 0;
@@ -169,35 +171,34 @@ void fog_update_dirs(Fog *f, int x0, int y0, int x1, int y1)
         x1 = f->w - 1;
     if (y1 > f->h - 1)
         y1 = f->h - 1;
-    /* dir_of row by row (the whole map at a hot seat player's change): the rows above and
-     * below at hand, the map's edges fogged. No view colour: every tile fogged (all of no
-     * colours' bits are set). */
-    for (y = y0; y <= y1; y++) {
-        const uint8_t *row = f->bits + (size_t)y * f->w;
-        const uint8_t *up = y > 0 ? row - f->w : NULL, *dn = y < f->h - 1 ? row + f->w : NULL;
-        uint16_t *d = f->dir + (size_t)y * f->w;
-        if (!m) {
-            for (x = x0; x <= x1; x++)
-                d[x] = DIRECTION_ALL;
-            continue;
-        }
-        for (x = x0; x <= x1; x++) {
-            int l = x > 0, r = x < f->w - 1;
-            uint16_t v;
-            if (!fogged_all(row[x], m)) {
-                d[x] = 0;
+    /* dir_of row by row (the whole map at a hot seat player's change). Per column a 3-bit code
+     * (bit 0 the tile above fogged, 1 the tile, 2 the one below; off the map counts as fogged),
+     * then each tile's direction from its own and its two neighbours' codes by table. No view
+     * colour: every tile fogged (all of no colours' bits are set). */
+    {
+        static const uint16_t tl[8] = { 0, D_TOP_LEFT, D_LEFT, D_TOP_LEFT | D_LEFT, D_BOTTOM_LEFT, D_TOP_LEFT | D_BOTTOM_LEFT,
+                                        D_LEFT | D_BOTTOM_LEFT, D_TOP_LEFT | D_LEFT | D_BOTTOM_LEFT };
+        static const uint16_t tm[8] = { 0, D_TOP, 0, D_TOP, D_BOTTOM, D_TOP | D_BOTTOM, D_BOTTOM, D_TOP | D_BOTTOM };
+        static const uint16_t tr[8] = { 0, D_TOP_RIGHT, D_RIGHT, D_TOP_RIGHT | D_RIGHT, D_BOTTOM_RIGHT, D_TOP_RIGHT | D_BOTTOM_RIGHT,
+                                        D_RIGHT | D_BOTTOM_RIGHT, D_TOP_RIGHT | D_RIGHT | D_BOTTOM_RIGHT };
+        uint8_t code[FOG_MAX_W + 2], *c = code + 1;
+        if (x0 > x1)
+            return;
+        for (y = y0; y <= y1; y++) {
+            const uint8_t *row = f->bits + (size_t)y * f->w;
+            const uint8_t *up = y > 0 ? row - f->w : NULL, *dn = y < f->h - 1 ? row + f->w : NULL;
+            uint16_t *d = f->dir + (size_t)y * f->w;
+            int xa = x0 > 0 ? x0 - 1 : 0, xb = x1 < f->w - 1 ? x1 + 1 : f->w - 1;
+            if (!m) {
+                for (x = x0; x <= x1; x++)
+                    d[x] = DIRECTION_ALL;
                 continue;
             }
-            v = D_CENTER;
-            if (!up || !l || fogged_all(up[x - 1], m)) v |= D_TOP_LEFT;
-            if (!up || fogged_all(up[x], m)) v |= D_TOP;
-            if (!up || !r || fogged_all(up[x + 1], m)) v |= D_TOP_RIGHT;
-            if (!l || fogged_all(row[x - 1], m)) v |= D_LEFT;
-            if (!r || fogged_all(row[x + 1], m)) v |= D_RIGHT;
-            if (!dn || !l || fogged_all(dn[x - 1], m)) v |= D_BOTTOM_LEFT;
-            if (!dn || fogged_all(dn[x], m)) v |= D_BOTTOM;
-            if (!dn || !r || fogged_all(dn[x + 1], m)) v |= D_BOTTOM_RIGHT;
-            d[x] = v;
+            c[xa - 1] = c[xb + 1] = 7; /* (only read when off the map) */
+            for (x = xa; x <= xb; x++)
+                c[x] = (uint8_t)((up ? fogged_all(up[x], m) : 1) | (fogged_all(row[x], m) << 1) | ((dn ? fogged_all(dn[x], m) : 1) << 2));
+            for (x = x0; x <= x1; x++)
+                d[x] = (c[x] & 2) ? (uint16_t)(D_CENTER | tl[c[x - 1]] | tm[c[x]] | tr[c[x + 1]]) : 0;
         }
     }
 }

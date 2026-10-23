@@ -53,9 +53,8 @@ static inline UBYTE bits8(const UBYTE *row, LONG n, LONG off)
     return (UBYTE)(v >> (8 - sh));
 }
 
-/* Rows sy0..sy1 of a sprite with its top left at (x, y) of the canvas, its own offsets
- * ignored; clipped. Image through its mask, shadow pixels darkened (bit 7). */
-static void blit_rows(Canvas *cv, const SpriteRec *r, WORD x, WORD y, WORD sy0, WORD sy1)
+/* blit_rows byte by byte (any size). */
+static void blit_rows_bytes(Canvas *cv, const SpriteRec *r, WORD x, WORD y, WORD sy0, WORD sy1)
 {
     UWORD srow = r->srow;
     WORD sy, bx0, bx1, bx;
@@ -89,6 +88,116 @@ static void blit_rows(Canvas *cv, const SpriteRec *r, WORD x, WORD y, WORD sy0, 
             }
             if (r->shadow != NO_DATA)
                 cv->plane[7][o + bx] |= bits8(r->fast + r->shadow + (ULONG)sy * srow, srow, off);
+        }
+    }
+}
+
+/* out[k] = bits8(row, n, off + 8 * k) for k < cnt: a shift per byte, the bounds checked only
+ * at the row's ends. */
+static void shift_row(const UBYTE *row, LONG n, LONG off, UBYTE *out, int cnt)
+{
+    LONG b = off >= 0 ? off >> 3 : -((7 - off) >> 3);
+    UWORD sh = (UWORD)(off - b * 8), rs = (UWORD)(8 - sh);
+    int k = 0, k1;
+    /* the bytes reaching left of the row (b < 0), then those inside, then past its end */
+    for (; k < cnt && b + k < 0; k++) {
+        LONG j = b + k + 1;
+        out[k] = sh && j >= 0 && j < n ? (UBYTE)(row[j] >> rs) : 0;
+    }
+    k1 = (int)(n - 1 - b); /* while byte b + k + 1 lies inside */
+    if (k1 > cnt)
+        k1 = cnt;
+    if (!sh)
+        for (; k < k1; k++)
+            out[k] = row[b + k];
+    else {
+        const UBYTE *q = row + b;
+        for (; k < k1; k++)
+            out[k] = (UBYTE)((q[k] << sh) | (q[k + 1] >> rs));
+    }
+    for (; k < cnt; k++) {
+        LONG j = b + k;
+        out[k] = j >= 0 && j < n ? (UBYTE)(row[j] << sh) : 0;
+    }
+}
+
+/* d[k] through mask byte m[k] from bits8(row, n, off + 8 * k), k < cnt: shift_row and the
+ * masked merge in one pass (the bounds checked at the row's ends only). */
+static void merge_row(UBYTE *d, const UBYTE *row, LONG n, LONG off, const UBYTE *m, int cnt)
+{
+    LONG b = off >= 0 ? off >> 3 : -((7 - off) >> 3);
+    UWORD sh = (UWORD)(off - b * 8), rs = (UWORD)(8 - sh);
+    int k = 0, k1;
+#define MERGE(v) do { UBYTE mk = m[k], vv = (v); if (mk == 0xFF) d[k] = vv; else if (mk) d[k] = (UBYTE)((d[k] & ~mk) | (vv & mk)); } while (0)
+    for (; k < cnt && b + k < 0; k++) {
+        LONG j = b + k + 1;
+        MERGE(sh && j >= 0 && j < n ? (UBYTE)(row[j] >> rs) : 0);
+    }
+    k1 = (int)(n - 1 - b);
+    if (k1 > cnt)
+        k1 = cnt;
+    if (!sh)
+        for (; k < k1; k++)
+            MERGE(row[b + k]);
+    else {
+        const UBYTE *q = row + b;
+        for (; k < k1; k++)
+            MERGE((UBYTE)((q[k] << sh) | (q[k + 1] >> rs)));
+    }
+    for (; k < cnt; k++) {
+        LONG j = b + k;
+        MERGE(j >= 0 && j < n ? (UBYTE)(row[j] << sh) : 0);
+    }
+#undef MERGE
+}
+
+/* Rows sy0..sy1 of a sprite with its top left at (x, y) of the canvas, its own offsets
+ * ignored; clipped. Image through its mask, shadow pixels darkened (bit 7). A row at a time:
+ * its mask, then each plane, shifted to the canvas' bytes once (shift_row). */
+static void blit_rows(Canvas *cv, const SpriteRec *r, WORD x, WORD y, WORD sy0, WORD sy1)
+{
+    UBYTE mrow[96], vrow[96];
+    UWORD srow;
+    WORD sy, bx0, bx1, k, cnt;
+    LONG off0;
+    int p;
+    if (!r)
+        return;
+    srow = r->srow;
+    if (sy1 > (WORD)r->h)
+        sy1 = (WORD)r->h;
+    bx0 = x < 0 ? 0 : (WORD)(x >> 3);
+    bx1 = (WORD)((x + (WORD)r->w + 7) >> 3);
+    if (bx1 > (WORD)cv->bpr)
+        bx1 = (WORD)cv->bpr;
+    cnt = (WORD)(bx1 - bx0);
+    off0 = (LONG)bx0 * 8 - x;
+    if (cnt <= 0)
+        return;
+    if (cnt > (WORD)sizeof mrow) {
+        blit_rows_bytes(cv, r, x, y, sy0, sy1);
+        return;
+    }
+    for (sy = sy0; sy < sy1; sy++) {
+        WORD dy = (WORD)(y + sy - sy0);
+        ULONG o = (ULONG)dy * cv->bpr + bx0;
+        if (dy < 0 || dy >= (WORD)cv->h)
+            continue;
+        if (r->img != NO_DATA) {
+            const UBYTE *s = r->fast + r->img + (ULONG)sy * srow * 8;
+            BOOL any = FALSE;
+            shift_row(r->fast + r->mask + (ULONG)sy * srow, srow, off0, mrow, cnt);
+            for (k = 0; k < cnt && !any; k++)
+                any = mrow[k] != 0;
+            if (any)
+                for (p = 0; p < 8; p++, s += srow)
+                    merge_row(cv->plane[p] + o, s, srow, off0, mrow, cnt);
+        }
+        if (r->shadow != NO_DATA) {
+            UBYTE *d = cv->plane[7] + o;
+            shift_row(r->fast + r->shadow + (ULONG)sy * srow, srow, off0, vrow, cnt);
+            for (k = 0; k < cnt; k++)
+                d[k] |= vrow[k];
         }
     }
 }

@@ -2,6 +2,7 @@
 
 #include <exec/memory.h>
 #include <proto/exec.h>
+#include <stddef.h>
 #include <string.h>
 
 #include "../common/layout.h"
@@ -29,6 +30,10 @@ typedef struct {
 #define UI_FIELD_DEF_M(id, x, y, w, h, font, colour, align) { (x) + UI_PANEL_PLANE_X, y, w, h, font, colour, align, 1 },
 static const FieldDef defs[NFIELDS] = { UI_PANEL_FIELDS(UI_FIELD_DEF_P) UI_MINI_FIELDS(UI_FIELD_DEF_M) };
 
+static BOOL last_ok; /* panelinfo_draw drew last_pi (and the fields are valid since) */
+static PanelInfo last_pi;
+static char last_name[TEXT_MAX], last_info[TEXT_MAX];
+static BOOL last_ai;
 static Field fields[NFIELDS];
 static UBYTE *planes[2][8];
 static UWORD plane_bpr[2];
@@ -209,11 +214,14 @@ void panelinfo_free(void)
     glass_ok = FALSE;
     glass_colour = -1;
     memset(fields, 0, sizeof fields);
+    last_ok = FALSE;
 }
+
 
 void panelinfo_invalidate(void)
 {
     int i;
+    last_ok = FALSE;
     glass_full = TRUE;
     for (i = 0; i < NFIELDS; i++)
         fields[i].valid = FALSE;
@@ -294,6 +302,20 @@ void panelinfo_draw(const PanelInfo *pi)
     Str s;
     int i;
     BOOL hero = pi->hero_name != NULL;
+    /* the same as drawn last (a hero's every step asks): nothing to do */
+    if (last_ok && last_ai == ai_turn && !memcmp(&pi->move, &last_pi.move, sizeof *pi - offsetof(PanelInfo, move)) &&
+        (pi->hero_name != NULL) == (last_pi.hero_name != NULL) && (pi->hero_info != NULL) == (last_pi.hero_info != NULL) &&
+        (!pi->hero_name || !strcmp(pi->hero_name, last_name)) && (!pi->hero_info || !strcmp(pi->hero_info, last_info)))
+        return;
+    last_pi = *pi;
+    last_ai = ai_turn;
+    last_name[0] = last_info[0] = 0;
+    if (pi->hero_name)
+        strncpy(last_name, pi->hero_name, TEXT_MAX - 1);
+    if (pi->hero_info)
+        strncpy(last_info, pi->hero_info, TEXT_MAX - 1);
+    last_name[TEXT_MAX - 1] = last_info[TEXT_MAX - 1] = 0;
+    last_ok = TRUE;
 
     set_field(PF_CASTLES, s_num(s_clear(&s), pi->castles)->buf);
     set_field(PF_TOWNS, s_num(s_clear(&s), pi->towns)->buf);
@@ -395,6 +417,7 @@ void panelinfo_ai_turn(int colour, unsigned progress, ULONG grains)
         }
         ai_turn = FALSE;
         fields[PF_DATE].valid = fields[PF_DAY].valid = FALSE;
+        last_ok = FALSE;
         return;
     }
     if (!status_save && !(status_save = AllocVec(32UL * (STATUS_W / 8) * STATUS_H, MEMF_ANY)))

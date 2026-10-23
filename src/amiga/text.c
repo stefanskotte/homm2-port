@@ -280,7 +280,13 @@ void rect_copy(UBYTE *const dst[8], UWORD dbpr, WORD dx, WORD dy, UBYTE *const s
                 UWORD nb = (UWORD)(db1 - db0);
                 d[0] = (UBYTE)((d[0] & ~lm) | (s[0] & lm));
                 if (nb) {
-                    for (b = 1; b < nb; b++)
+                    /* the middle bytes as longwords where it can (the destination is often chip
+                     * RAM: a quarter of the accesses) */
+                    for (b = 1; b < nb && ((ULONG)(d + b) & 3); b++)
+                        d[b] = s[b];
+                    for (; b + 4 <= nb; b += 4)
+                        *(ULONG *)(d + b) = *(const ULONG *)(s + b);
+                    for (; b < nb; b++)
                         d[b] = s[b];
                     d[nb] = (UBYTE)((d[nb] & ~rm) | (s[nb] & rm));
                 }

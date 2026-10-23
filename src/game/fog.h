@@ -26,6 +26,7 @@
 #include "world.h"
 
 #define FOG_BIT(c) ((uint8_t)(1u << (c))) /* colour C_* -> fog bit */
+#define FOG_MAX_W 144 /* the widest map (XL) */
 #define FOG_ALL_COLOURS 0x3F              /* Color::allPlayerColors() */
 
 /* GameStatic::getFogDiscoveryDistance */

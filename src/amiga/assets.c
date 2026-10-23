@@ -31,6 +31,7 @@ static UBYTE *bank[BANK_COUNT]; /* graphics banks (<ICN>.obj) by bank number, lo
 static UWORD *id_of;            /* [BANK_COUNT][256]: sprite id + 1 */
 static UWORD *src_of;           /* per sprite id: bank << 8 | image index */
 static char bank_dir[128];
+ULONG bank_read_us, bank_reads, bank_read_bytes; /* (statistics: assets.h) */
 static UWORD *anim_ids;     /* frame ids of all animations */
 static UWORD nanims, nanim_ids;
 static UBYTE **tile_chip;   /* chip copy per ground variant (index | flips) */
@@ -154,9 +155,15 @@ static LONG sprite_for(const char *dir, unsigned t, unsigned i)
         const char *base = bank_icn_name(t);
         if (!base)
             return -1;
+        ULONG t0 = TimerBase ? now() : 0;
         strcpy(name, base);
         strcat(name, ".obj");
-        if (!(bank[t] = load_data(dir, name, &len, MEMF_ANY)) || memcmp(bank[t], "H2OB", 4))
+        bank[t] = load_data(dir, name, &len, MEMF_ANY);
+        if (TimerBase)
+            bank_read_us += us_since(t0);
+        bank_reads++;
+        bank_read_bytes += bank[t] ? len : 0;
+        if (!bank[t] || memcmp(bank[t], "H2OB", 4))
             return -1;
     }
     b = bank[t];
@@ -216,7 +223,7 @@ static ULONG scene_tile(const Map *m, ULONG i, ULONG np)
     const MapTile *t = &m->tiles[i];
     SceneTile *s = &scene[i];
     int k;
-    s->variant = (UWORD)((t->terrain % nground) | ((t->terrain_flags & 1) ? TILE_VFLIP : 0) |
+    s->variant = (UWORD)((t->terrain < nground ? t->terrain : t->terrain % nground) | ((t->terrain_flags & 1) ? TILE_VFLIP : 0) |
                          ((t->terrain_flags & 2) ? TILE_HFLIP : 0));
     s->first = np;
     s->nparts = 0;
@@ -227,7 +234,8 @@ static ULONG scene_tile(const Map *m, ULONG i, ULONG np)
             continue; /* hero markers and monster icons: drawn as movers (mapcomp.h) */
         if (p->icn_type == ICN_BOAT32 || (t->object_type == OBJ_BOAT_TYPE && p == mp2_main_part(m, t)))
             continue; /* boats too (the map file's own are another sprite: fheroes2 draws BOAT32) */
-        id = sprite_for(bank_dir, p->icn_type, p->index);
+        id = id_of[p->icn_type * 256 + p->index]; /* known: no call (sprite_for's own first test) */
+        id = id ? id - 1 : sprite_for(bank_dir, p->icn_type, p->index);
         if (id < 0)
             continue;
         parts[np++] = (UWORD)((p->layer << 13) | id);
@@ -370,7 +378,7 @@ void ground_tile(UWORD v, ULONG *out)
         }
     }
     if (!(v & TILE_VFLIP)) {
-        CopyMemQuick((APTR)t, out, 1024);
+        copy_1k(out, t);
         return;
     }
     for (p = 0; p < 8; p++, t += TILE, out += TILE)

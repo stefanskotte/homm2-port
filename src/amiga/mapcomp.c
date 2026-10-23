@@ -11,20 +11,27 @@
 #include "fogdraw.h"
 
 #define COMP_LONGS (8 * TILE)
+/* COMP_PARTIAL 0: rows-only composing off (see compose_box) */
+#ifndef COMP_PARTIAL
+#define COMP_PARTIAL 0
+#endif
 #define SLOTS 1024 /* 1 MB of composites: the ring window holds 374 tiles */
 
 /* Composites are cached in a fixed number of slots, reused in turn: an XL map has 20736
  * tiles, far more than fast RAM holds. An evicted tile is just composed again when a
  * strip needs it (the ring keeps its pixels meanwhile). */
 static ULONG *store;      /* SLOTS composites */
+static ULONG **slot_buf;  /* per slot: its composite (in store or prep_mem: a prepared one is swapped in, not copied) */
 static UWORD *slot_of;    /* per map tile: slot + 1, 0 if not cached */
 static ULONG *slot_tile;  /* per slot: map tile + 1, 0 if free */
 static UWORD next_slot;
 static UBYTE *animated;   /* the tile or the one above it has an animated part */
+static UBYTE *anim_box;   /* per tile 4 bytes: x0, y0, x1, y1 (tile pixels, x1/y1 excluded) its animation frames cover */
 static ULONG *made_tick;  /* per slot: the tick an animated tile was composed for */
 /* per slot: to be composed again (comp_dirty). A flag of its own: the old marker made_tick =
  * tick + 1 read as fresh once the tick had moved on before the tile was drawn. */
-static UBYTE *slot_dirty;
+static UBYTE *slot_dirty;  /* 1: compose again; 2: only the rows in slot_rows (the fog changed there) */
+static UBYTE slot_rows[SLOTS][2];
 static ULONG tick;
 static ULONG blank[COMP_LONGS];
 static ULONG ncomposed;
@@ -43,29 +50,55 @@ static UBYTE **padded[2];
 
 /* Animated tiles composed ahead for the next tick (comp_prepare), taken by comp_get when the
  * tick comes; any change to a tile (comp_dirty) drops its prepared composite. */
-#define NPREP 128
+#define NPREP 256
 #define PREP_TICK 0xFFFF         /* prep_tag of the next tick's composites */
 static ULONG *prep_mem;          /* NPREP composites */
+static ULONG *prep_buf[NPREP];   /* per prepared slot: its composite (swapped with slot_buf's) */
 static ULONG prep_tile[NPREP];   /* map tile + 1, 0: free */
 static ULONG prep_tick[NPREP];   /* the tick it was composed for (PREP_TICK) or at (a step) */
 static UWORD prep_tag[NPREP];    /* PREP_TICK, or the mover a step was composed for (comp_prepare_step) */
 
+static UBYTE *prep_n;            /* per map tile: how many prepared composites it has (no search when 0) */
+
+static void prep_set(UWORD k, ULONG i) /* prepared slot k now holds tile i */
+{
+    if (prep_tile[k] && prep_n)
+        prep_n[prep_tile[k] - 1]--;
+    prep_tile[k] = i + 1;
+    if (prep_n)
+        prep_n[i]++;
+}
+
+static void prep_clear(UWORD k)
+{
+    if (prep_tile[k] && prep_n)
+        prep_n[prep_tile[k] - 1]--;
+    prep_tile[k] = 0;
+}
+
+static BOOL prep_none(ULONG i) { return prep_n && !prep_n[i]; }
+
 static void prep_drop(ULONG i)
 {
     UWORD k;
+    if (prep_none(i))
+        return;
     for (k = 0; k < NPREP; k++)
         if (prep_tile[k] == i + 1)
-            prep_tile[k] = 0;
+            prep_clear(k);
 }
 
 static void prep_drop_all(void)
 {
-    memset(prep_tile, 0, sizeof prep_tile);
+    UWORD k;
+    for (k = 0; k < NPREP; k++)
+        prep_clear(k);
 }
 
 /* The mover-free layers (see compose_layered). */
 #define NLAYER 160 /* 3.5 KB each */
-#define OV_LONGS (8 * TILE + 2 * TILE) /* image planes, mask, shadow */
+#define OV_LONGS (8 * TILE + 2 * TILE + 1) /* image planes, mask, shadow; the rows they touch (y0 << 16 | y1) */
+#define OV_ROWS (8 * TILE + 2 * TILE)
 #define LAYER_LONGS (COMP_LONGS + 2 * OV_LONGS)
 static ULONG *layer_mem;
 static ULONG layer_tile[NLAYER]; /* map tile + 1, 0: free */
@@ -80,14 +113,62 @@ static void layer_drop(ULONG i)
 }
 
 
+/* The rectangle of tile i's own animated parts' frames, and of what they reach into the tile
+ * below, added to the tiles' anim_box (it only grows). */
+static void add_anim_box(ULONG i)
+{
+    ULONG n = (ULONG)map_w * map_h;
+    UWORD k, f;
+    if (!anim_box)
+        return;
+    for (k = 0; k < scene[i].nparts; k++) {
+        UWORD a = anim_of[parts[scene[i].first + k] & 0x1FFF];
+        if (!a)
+            continue;
+        for (f = 0; f < anims[a - 1].n; f++) {
+            const SpriteRec *r = &sprites[anims[a - 1].ids[f]];
+            int d;
+            for (d = 0; d < 2; d++) { /* this tile, the tile below */
+                LONG x0 = r->ox, y0 = r->oy - d * TILE, x1 = x0 + r->w, y1 = y0 + r->h;
+                UBYTE *b;
+                if (d && i + map_w >= n)
+                    break;
+                if (x0 < 0) x0 = 0;
+                if (y0 < 0) y0 = 0;
+                if (x1 > TILE) x1 = TILE;
+                if (y1 > TILE) y1 = TILE;
+                if (x0 >= x1 || y0 >= y1)
+                    continue;
+                b = anim_box + (i + d * map_w) * 4;
+                if (x0 < b[0]) b[0] = (UBYTE)x0;
+                if (y0 < b[1]) b[1] = (UBYTE)y0;
+                if (x1 > b[2]) b[2] = (UBYTE)x1;
+                if (y1 > b[3]) b[3] = (UBYTE)y1;
+            }
+        }
+    }
+}
+
+BOOL comp_anim_box(LONG tx, LONG ty, RClip *box)
+{
+    const UBYTE *b;
+    if (!anim_box || tx < 0 || ty < 0 || tx >= map_w || ty >= map_h)
+        return FALSE;
+    b = anim_box + ((ULONG)ty * map_w + tx) * 4;
+    box->x0 = (WORD)(tx * TILE + b[0]), box->y0 = (WORD)(ty * TILE + b[1]);
+    box->x1 = (WORD)(tx * TILE + b[2]), box->y1 = (WORD)(ty * TILE + b[3]);
+    return TRUE; /* (an empty box: nothing moves there) */
+}
+
 BOOL comp_init(void)
 {
     ULONG n = (ULONG)map_w * map_h;
     ULONG i, k;
     store = AllocVec(SLOTS * COMP_LONGS * 4, MEMF_ANY);
-    slot_of = AllocVec(n * sizeof(UWORD), MEMF_ANY | MEMF_CLEAR);
-    slot_tile = AllocVec(SLOTS * sizeof(ULONG), MEMF_ANY | MEMF_CLEAR);
-    comp_anim_map = animated = AllocVec(n, MEMF_ANY | MEMF_CLEAR);
+    /* (a few blocks: every allocation searches the free memory) */
+    slot_of = AllocVec(n * (sizeof(UWORD) + 1), MEMF_ANY | MEMF_CLEAR); /* + prep_n */
+    slot_tile = AllocVec(SLOTS * (sizeof(ULONG) + sizeof(ULONG *)), MEMF_ANY | MEMF_CLEAR); /* + slot_buf */
+    comp_anim_map = animated = AllocVec(n * 5, MEMF_ANY | MEMF_CLEAR); /* + anim_box (n is a multiple of 4) */
     made_tick = AllocVec(SLOTS * sizeof(ULONG), MEMF_ANY | MEMF_CLEAR);
     slot_dirty = AllocVec(SLOTS, MEMF_ANY | MEMF_CLEAR);
     padded[0] = AllocVec(MAX_SPRITES * sizeof(UBYTE *), MEMF_ANY | MEMF_CLEAR); /* none: the slow way */
@@ -95,7 +176,8 @@ BOOL comp_init(void)
     prep_mem = AllocVec(NPREP * COMP_LONGS * 4, MEMF_ANY); /* none: nothing is prepared */
     layer_mem = AllocVec(NLAYER * (ULONG)LAYER_LONGS * 4, MEMF_ANY); /* none: no layers */
     memset(layer_tile, 0, sizeof layer_tile);
-    prep_drop_all();
+    memset(prep_tile, 0, sizeof prep_tile); /* (an earlier map's: no counts to keep) */
+    prep_n = slot_of ? (UBYTE *)(slot_of + n) : NULL; /* none: always searched */
     ncomposed = 0;
     next_slot = 0;
     for (i = 0; i < 256; i++) {
@@ -106,14 +188,25 @@ BOOL comp_init(void)
         rev8[i] = v;
     }
     tick = 0;
-    if (!store || !slot_of || !slot_tile || !animated || !made_tick || !slot_dirty)
+    slot_buf = slot_tile ? (ULONG **)(slot_tile + SLOTS) : NULL;
+    if (!store || !slot_of || !slot_tile || !animated || !made_tick || !slot_dirty || !slot_buf)
         return FALSE;
+    for (i = 0; i < SLOTS; i++)
+        slot_buf[i] = store + i * (ULONG)COMP_LONGS;
+    for (k = 0; k < NPREP; k++)
+        prep_buf[k] = prep_mem ? prep_mem + k * (ULONG)COMP_LONGS : NULL;
+    if ((anim_box = animated + n) != NULL) {
+        ULONG *b = (ULONG *)anim_box, e = (ULONG)TILE << 24 | (ULONG)TILE << 16; /* empty: x0 = y0 = 32, x1 = y1 = 0 */
+        for (i = 0; i < n; i++)
+            b[i] = e;
+    }
     for (i = 0; i < n; i++)
         for (k = 0; k < scene[i].nparts; k++)
             if (anim_of[parts[scene[i].first + k] & 0x1FFF]) {
                 animated[i] = 1;
                 if (i + map_w < n)
                     animated[i + map_w] = 1; /* its parts may reach into the tile below */
+                add_anim_box(i);
                 break;
             }
     return TRUE;
@@ -124,15 +217,19 @@ void comp_free(void)
     ULONG i;
     int k;
     FreeVec(store);
+    slot_buf = NULL; /* (in slot_tile's block) */
     FreeVec(slot_of);
     FreeVec(slot_tile);
     FreeVec(animated);
+    anim_box = NULL; /* (in animated's block) */
     comp_anim_map = NULL;
     FreeVec(made_tick);
     FreeVec(slot_dirty);
     slot_dirty = NULL;
     FreeVec(prep_mem);
     prep_mem = NULL;
+    prep_n = NULL; /* (in slot_of's block) */
+    memset(prep_tile, 0, sizeof prep_tile);
     FreeVec(layer_mem);
     layer_mem = NULL;
     for (k = 0; k < 2; k++)
@@ -151,6 +248,14 @@ void comp_free(void)
     slot_tile = NULL;
     animated = NULL;
     made_tick = NULL;
+}
+
+ULONG comp_prep_used(void)
+{
+    UWORD k, n = 0;
+    for (k = 0; k < NPREP; k++)
+        n += prep_tile[k] != 0 && prep_tick[k] >= tick;
+    return n;
 }
 
 ULONG comp_composed(void)
@@ -183,6 +288,9 @@ void comp_set_tick(ULONG t)
 
 UBYTE *comp_anim_map;
 
+/* The rows of the composite being made (compose_rows): the others keep what they hold. */
+static WORD clip_y0 = 0, clip_y1 = TILE;
+
 static inline ULONG row32(const UBYTE *p, UWORD srow)
 {
     return srow >= 4 ? *(const ULONG *)p : (ULONG) * (const UWORD *)p << 16;
@@ -198,6 +306,10 @@ static void compose_part(ULONG *c, UWORD id, WORD ox, WORD oy)
     WORD y0 = oy < 0 ? -oy : 0, y1 = oy + (WORD)r->h > TILE ? TILE - oy : (WORD)r->h, y;
     int p;
 
+    if (y0 < clip_y0 - oy)
+        y0 = (WORD)(clip_y0 - oy);
+    if (y1 > clip_y1 - oy)
+        y1 = (WORD)(clip_y1 - oy);
     if (r->img != NO_DATA) {
         const UBYTE *img = base + r->img, *mask = base + r->mask;
         for (y = y0; y < y1; y++) {
@@ -298,6 +410,11 @@ static void compose_sprite(ULONG *c, UWORD id, WORD x, WORD y, BOOL flip, UWORD 
     LONG off = -x;
     UBYTE tmp[64];
     int p;
+
+    if (y0 < clip_y0 - y)
+        y0 = (WORD)(clip_y0 - y);
+    if (y1 > clip_y1 - y)
+        y1 = (WORD)(clip_y1 - y);
 
     if (x >= TILE || x + (WORD)r->w <= 0 || y0 >= y1 || srow > sizeof tmp)
         return;
@@ -586,6 +703,42 @@ BOOL comp_mover_changed_tiles(const Mover *a, const Mover *b, LONG *tx0, LONG *t
     return *tx0 <= *tx1 && *ty0 <= *ty1;
 }
 
+static void pix_span(RClip *b, LONG bx, LONG by, WORD at_x, WORD at_y, UWORD w, UWORD h)
+{
+    LONG x0 = bx + at_x, y0 = by + at_y, x1 = x0 + w, y1 = y0 + h;
+    if (!w || !h)
+        return;
+    if (x0 < b->x0) b->x0 = (WORD)x0;
+    if (y0 < b->y0) b->y0 = (WORD)y0;
+    if (x1 > b->x1) b->x1 = (WORD)x1;
+    if (y1 > b->y1) b->y1 = (WORD)y1;
+}
+
+static void mover_box(const Mover *m, BOOL body, BOOL flag, BOOL shadow, RClip *b)
+{
+    LONG bx = m->tx * TILE, by = m->ty * TILE;
+    if (body && m->body != MV_NONE)
+        pix_span(b, bx, by, m->bx, m->by, sprites[m->body].w, sprites[m->body].h);
+    if (flag && m->flag != MV_NONE)
+        pix_span(b, bx, by, m->fx, m->fy, sprites[m->flag].w, sprites[m->flag].h);
+    if (shadow && m->shadow != MV_NONE)
+        pix_span(b, bx, by, m->sx, m->sy, sprites[m->shadow].w, sprites[m->shadow].h);
+}
+
+BOOL comp_mover_changed_box(const Mover *a, const Mover *b, RClip *box)
+{
+    BOOL all = a->kind != b->kind || a->tx != b->tx || a->ty != b->ty || a->nx != b->nx || a->ny != b->ny || a->flip != b->flip ||
+               a->in_castle != b->in_castle;
+    BOOL body = all || a->body != b->body || a->bx != b->bx || a->by != b->by;
+    BOOL flag = all || a->flag != b->flag || a->fx != b->fx || a->fy != b->fy;
+    BOOL shadow = all || a->shadow != b->shadow || a->sx != b->sx || a->sy != b->sy;
+    box->x0 = box->y0 = 0x7FFF;
+    box->x1 = box->y1 = -0x7FFF;
+    mover_box(a, body, flag, shadow, box);
+    mover_box(b, body, flag, shadow, box);
+    return box->x0 < box->x1 && box->y0 < box->y1;
+}
+
 void comp_tile_changed(LONG tx, LONG ty)
 {
     ULONG i = (ULONG)ty * map_w + tx;
@@ -597,6 +750,7 @@ void comp_tile_changed(LONG tx, LONG ty)
             animated[i] = 1;
             if (i + map_w < (ULONG)map_w * map_h)
                 animated[i + map_w] = 1;
+            add_anim_box(i);
             break;
         }
     layer_drop(i);
@@ -615,6 +769,35 @@ void comp_dirty(LONG tx, LONG ty)
     s = slot_of[(ULONG)ty * map_w + tx];
     if (s)
         slot_dirty[s - 1] = 1;
+}
+
+void comp_fog_changed(LONG tx, LONG ty, UWORD old_dir)
+{
+    ULONG i;
+    UWORD s, nd;
+    int fl, a0, a1, b0, b1;
+    if (tx < 0 || ty < 0 || tx >= map_w || ty >= map_h)
+        return;
+    i = (ULONG)ty * map_w + tx;
+    s = slot_of[i];
+    nd = fog_dir ? fog_dir[i] : 0;
+    if (!COMP_PARTIAL || !s || slot_dirty[s - 1] || (animated[i] && made_tick[s - 1] != tick) || old_dir == DIRECTION_ALL || nd == DIRECTION_ALL) {
+        comp_dirty(tx, ty);
+        return;
+    }
+    fogdraw_rows(old_dir ? fog_tile_for(old_dir, (int)tx, (int)ty, &fl) : -1, &a0, &a1);
+    fogdraw_rows(nd ? fog_tile_for(nd, (int)tx, (int)ty, &fl) : -1, &b0, &b1);
+    if (a0 >= a1)
+        a0 = b0, a1 = b1;
+    else if (b0 < b1) {
+        if (b0 < a0) a0 = b0;
+        if (b1 > a1) a1 = b1;
+    }
+    prep_drop(i);
+    if (a0 >= a1)
+        return; /* the same picture */
+    slot_dirty[s - 1] = 2; /* the overlays' rows: the rest is as it was */
+    slot_rows[s - 1][0] = (UBYTE)a0, slot_rows[s - 1][1] = (UBYTE)a1;
 }
 
 void comp_dirty_all(void)
@@ -706,11 +889,27 @@ static void ov_part(ULONG *ov, UWORD id, WORD ox, WORD oy)
     }
 }
 
+static void ov_parts(ULONG *ov, LONG tx, LONG ty, int pass);
+
 static void ov_pass(ULONG *ov, LONG tx, LONG ty, int pass)
+{
+    memset(ov, 0, OV_LONGS * 4);
+    ov_parts(ov, tx, ty, pass);
+    {
+        const ULONG *M = ov + 8 * TILE, *S = M + TILE;
+        int y0 = 0, y1 = TILE;
+        while (y0 < TILE && !M[y0] && !S[y0])
+            y0++;
+        while (y1 > y0 && !M[y1 - 1] && !S[y1 - 1])
+            y1--;
+        ov[OV_ROWS] = (ULONG)y0 << 16 | (ULONG)y1; /* (y0 == y1: nothing to apply) */
+    }
+}
+
+static void ov_parts(ULONG *ov, LONG tx, LONG ty, int pass)
 {
     int k;
     UWORD n;
-    memset(ov, 0, OV_LONGS * 4);
     for (k = (ty > 0 ? -1 : 0); k <= 0; k++) {
         const SceneTile *s = &scene[(ty + k) * map_w + tx];
         const UWORD *pp = parts + s->first;
@@ -727,8 +926,12 @@ static void ov_pass(ULONG *ov, LONG tx, LONG ty, int pass)
 static void ov_apply(ULONG *c, const ULONG *ov)
 {
     const ULONG *M = ov + 8 * TILE, *S = M + TILE;
-    int y, p;
-    for (y = 0; y < TILE; y++) {
+    int y, p, y0 = (int)(ov[OV_ROWS] >> 16), y1 = (int)(ov[OV_ROWS] & 0xFFFF);
+    if (y0 < clip_y0)
+        y0 = clip_y0;
+    if (y1 > clip_y1)
+        y1 = clip_y1;
+    for (y = y0; y < y1; y++) { /* the rows the overlay touches (and are being made) */
         ULONG m = M[y];
         if (m) {
             ULONG k = ~m;
@@ -752,11 +955,16 @@ static const ULONG *layers(ULONG i, LONG tx, LONG ty)
     k = layer_next;
     layer_next = (UWORD)((layer_next + 1) % NLAYER);
     l = layer_mem + k * (ULONG)LAYER_LONGS;
-    ground_tile(scene[i].variant, l);
-    draw_pass(l, tx, ty, 0);
-    draw_pass(l, tx, ty, 1);
-    ov_pass(l + COMP_LONGS, tx, ty, 2);
-    ov_pass(l + COMP_LONGS + OV_LONGS, tx, ty, 3);
+    {
+        WORD y0 = clip_y0, y1 = clip_y1; /* the layers whole, also while a composite is made in part */
+        clip_y0 = 0, clip_y1 = TILE;
+        ground_tile(scene[i].variant, l);
+        draw_pass(l, tx, ty, 0);
+        draw_pass(l, tx, ty, 1);
+        ov_pass(l + COMP_LONGS, tx, ty, 2);
+        ov_pass(l + COMP_LONGS + OV_LONGS, tx, ty, 3);
+        clip_y0 = y0, clip_y1 = y1;
+    }
     layer_tile[k] = i + 1;
     return l;
 }
@@ -778,19 +986,29 @@ BOOL comp_layer_build(LONG tx, LONG ty)
 }
 
 /* Tile (tx, ty) with its movers from the layers; FALSE: compose it the long way. */
+static BOOL no_layers; /* comp_use_layers(FALSE): the long way (a whole ring at once) */
+
+void comp_use_layers(BOOL on)
+{
+    no_layers = !on;
+}
+
 static BOOL compose_layered(ULONG *c, LONG tx, LONG ty)
 {
     ULONG i = (ULONG)ty * map_w + tx;
     const ULONG *l;
     UWORD k;
-    if (animated[i] || near_all)
+    if (animated[i] || near_all || no_layers)
         return FALSE;
     for (k = 0; k < near_n; k++)
         if (movers[near_k[k]].kind == MK_STATIC && ty > movers[near_k[k]].ty)
             return FALSE; /* MP_BOTTOM_BACK: between passes 0 and 1 */
     if (!(l = layers(i, tx, ty)))
         return FALSE;
-    CopyMemQuick((APTR)l, c, COMP_LONGS * 4);
+    if (clip_y0 == 0 && clip_y1 == TILE)
+        copy_1k(c, l); /* (COMP_LONGS) */
+    else
+        comp_copy_rows(c, l, clip_y0, clip_y1);
     compose_movers(c, tx, ty, MP_SHADOW);
     compose_movers(c, tx, ty, MP_HERO_BACK);
     compose_movers(c, tx, ty, MP_LOW);
@@ -809,7 +1027,7 @@ static void compose(ULONG *c, LONG tx, LONG ty)
 
     if (fog_dir && fog_dir[ty * map_w + tx] == DIRECTION_ALL) {
         int flip, k = fog_tile_for(DIRECTION_ALL, (int)tx, (int)ty, &flip);
-        fogdraw_tile(c, k, flip); /* fully fogged: the cloud covers it all */
+        fogdraw_tile_rows(c, k, flip, clip_y0, clip_y1); /* fully fogged: the cloud covers it all */
         return;
     }
     if (nmovers)
@@ -817,7 +1035,13 @@ static void compose(ULONG *c, LONG tx, LONG ty)
     else
         near_n = 0, near_all = FALSE;
     if (!near_n || !compose_layered(c, tx, ty)) {
-        ground_tile(t->variant, c);
+        if (clip_y0 == 0 && clip_y1 == TILE)
+            ground_tile(t->variant, c);
+        else {
+            static ULONG g[COMP_LONGS];
+            ground_tile(t->variant, g);
+            comp_copy_rows(c, g, clip_y0, clip_y1);
+        }
         for (pass = 0; pass < 4; pass++) {
             draw_pass(c, tx, ty, pass);
             switch (near_n ? pass : -1) {
@@ -844,8 +1068,28 @@ static void compose(ULONG *c, LONG tx, LONG ty)
     if (fog_dir && fog_dir[ty * map_w + tx]) {
         int flip, k = fog_tile_for(fog_dir[ty * map_w + tx], (int)tx, (int)ty, &flip);
         if (k >= 0)
-            fogdraw_tile(c, k, flip);
+            fogdraw_tile_rows(c, k, flip, clip_y0, clip_y1);
     }
+}
+
+/* Tile (tx, ty) composed into c in the rows box covers (map pixels; NULL: all), the others as c
+ * has them: c holds the tile's composite as it was, and only what lies in box changed (every
+ * step of composing is row by row). */
+/* COMP_PARTIAL 0: the rows-only composing is off (a RING_VERIFY run of the boats test found a
+ * composite that differed from a full compose: not yet understood); every compose_box and fog
+ * change composes the whole tile. */
+static void compose_box(ULONG *c, LONG tx, LONG ty, const RClip *box)
+{
+    LONG y0 = box && COMP_PARTIAL ? box->y0 - ty * TILE : 0, y1 = box && COMP_PARTIAL ? box->y1 - ty * TILE : TILE;
+    if (y0 < 0)
+        y0 = 0;
+    if (y1 > TILE)
+        y1 = TILE;
+    if (y0 >= y1)
+        return; /* (nothing changes in this tile) */
+    clip_y0 = (WORD)y0, clip_y1 = (WORD)y1;
+    compose(c, tx, ty);
+    clip_y0 = 0, clip_y1 = TILE;
 }
 
 BOOL comp_prepared(LONG tx, LONG ty)
@@ -872,7 +1116,7 @@ BOOL comp_prepare(LONG tx, LONG ty)
     i = (ULONG)ty * map_w + tx;
     if (!animated[i] || (fog_dir && fog_dir[i] == DIRECTION_ALL))
         return FALSE;
-    for (k = 0; k < NPREP; k++) {
+    for (k = 0; k < NPREP && (free_k == NPREP || !prep_none(i)); k++) { /* (none of this tile's: the first free will do) */
         if (prep_tile[k] == i + 1 && prep_tick[k] == tick + 1 && prep_tag[k] == PREP_TICK)
             return FALSE; /* ready */
         if (free_k == NPREP && (!prep_tile[k] || prep_tick[k] < tick || (prep_tag[k] == PREP_TICK && prep_tick[k] != tick + 1)))
@@ -883,9 +1127,9 @@ BOOL comp_prepare(LONG tx, LONG ty)
     prep_drop(i);
     save = tick;
     tick = save + 1; /* the parts' animation frames of the next tick (movers: as they are now) */
-    compose(prep_mem + free_k * (ULONG)COMP_LONGS, tx, ty);
+    compose(prep_buf[free_k], tx, ty);
     tick = save;
-    prep_tile[free_k] = i + 1;
+    prep_set(free_k, i);
     prep_tick[free_k] = tick + 1;
     prep_tag[free_k] = PREP_TICK;
     ncomposed++;
@@ -911,6 +1155,11 @@ static UWORD slot_for(ULONG i)
 
 BOOL comp_prepare_step(LONG tx, LONG ty, UWORD tag, UWORD ahead)
 {
+    return comp_prepare_step_box(tx, ty, tag, ahead, NULL);
+}
+
+BOOL comp_prepare_step_box(LONG tx, LONG ty, UWORD tag, UWORD ahead, const RClip *box)
+{
     ULONG i, save = tick, at = tick + ahead;
     UWORD k, free_k = NPREP;
     if (!prep_mem || tx < 0 || ty < 0 || tx >= map_w || ty >= map_h)
@@ -918,7 +1167,7 @@ BOOL comp_prepare_step(LONG tx, LONG ty, UWORD tag, UWORD ahead)
     i = (ULONG)ty * map_w + tx;
     if (fog_dir && fog_dir[i] == DIRECTION_ALL)
         return FALSE;
-    for (k = 0; k < NPREP; k++) {
+    for (k = 0; k < NPREP && (free_k == NPREP || !prep_none(i)); k++) {
         if (prep_tile[k] == i + 1 && prep_tag[k] == tag && prep_tick[k] == at)
             return FALSE; /* ready */
         if (free_k == NPREP && (!prep_tile[k] || prep_tick[k] < tick || (prep_tag[k] == PREP_TICK && prep_tick[k] != tick + 1)))
@@ -927,30 +1176,75 @@ BOOL comp_prepare_step(LONG tx, LONG ty, UWORD tag, UWORD ahead)
     if (free_k == NPREP)
         return FALSE;
     tick = at; /* the parts' animation frames of that tick */
-    compose(prep_mem + free_k * (ULONG)COMP_LONGS, tx, ty);
+    if (box && (!ahead || !animated[i]) && comp_ready(tx, ty) && slot_of[i]) {
+        /* only box's rows: the rest is the tile's composite now (an animated tile's other
+         * rows would change with the tick) */
+        copy_1k(prep_buf[free_k], slot_buf[slot_of[i] - 1]);
+        compose_box(prep_buf[free_k], tx, ty, box);
+    } else
+        compose(prep_buf[free_k], tx, ty);
     tick = save;
-    prep_tile[free_k] = i + 1;
+    prep_set(free_k, i);
     prep_tick[free_k] = at;
     prep_tag[free_k] = tag;
     ncomposed++;
     return TRUE;
 }
 
+void comp_redo_box(LONG tx, LONG ty, const RClip *box)
+{
+    ULONG i;
+    UWORD s;
+    if (tx < 0 || ty < 0 || tx >= map_w || ty >= map_h)
+        return;
+    i = (ULONG)ty * map_w + tx;
+    if (!box || !comp_ready(tx, ty) || !(s = slot_of[i]) || (fog_dir && fog_dir[i] == DIRECTION_ALL)) {
+        comp_dirty(tx, ty);
+        return;
+    }
+    prep_drop(i);
+    compose_box(slot_buf[s - 1], tx, ty, box);
+    ncomposed++;
+    made_tick[s - 1] = tick;
+    slot_dirty[s - 1] = 0;
+}
+
 BOOL comp_take_step(LONG tx, LONG ty, UWORD tag)
+{
+    return comp_take_step_box(tx, ty, tag, NULL);
+}
+
+BOOL comp_take_step_box(LONG tx, LONG ty, UWORD tag, const RClip *box)
 {
     ULONG i;
     UWORD k, s;
     if (tx < 0 || ty < 0 || tx >= map_w || ty >= map_h)
         return FALSE;
     i = (ULONG)ty * map_w + tx;
-    for (k = 0; k < NPREP && !(prep_tile[k] == i + 1 && prep_tag[k] == tag && prep_tick[k] == tick); k++)
-        ;
+    k = NPREP;
+    if (!prep_none(i))
+        for (k = 0; k < NPREP && !(prep_tile[k] == i + 1 && prep_tag[k] == tag && prep_tick[k] == tick); k++)
+            ;
     if (k == NPREP || (fog_dir && fog_dir[i] == DIRECTION_ALL)) {
+        if (box && k == NPREP && comp_ready(tx, ty) && slot_of[i] && !(fog_dir && fog_dir[i] == DIRECTION_ALL)) {
+            /* not made ahead, but the tile is as it was but for box: those rows now, in place */
+            s = slot_of[i];
+            prep_drop(i);
+            compose_box(slot_buf[s - 1], tx, ty, box);
+            ncomposed++;
+            made_tick[s - 1] = tick;
+            slot_dirty[s - 1] = 0;
+            return FALSE;
+        }
         comp_dirty(tx, ty);
         return FALSE;
     }
     s = slot_for(i);
-    CopyMemQuick(prep_mem + k * (ULONG)COMP_LONGS, store + (s - 1) * (ULONG)COMP_LONGS, COMP_LONGS * 4);
+    {
+        ULONG *t = slot_buf[s - 1]; /* the prepared composite becomes the slot's */
+        slot_buf[s - 1] = prep_buf[k];
+        prep_buf[k] = t;
+    }
     prep_drop(i); /* this one, and any other made before the change */
     made_tick[s - 1] = tick;
     slot_dirty[s - 1] = 0;
@@ -981,19 +1275,29 @@ const ULONG *comp_get(LONG tx, LONG ty)
     s = slot_for(i);
     if (slot_dirty[s - 1] || (animated[i] && made_tick[s - 1] != tick)) {
         UWORD k;
-        for (k = 0; k < NPREP && !(prep_tile[k] == i + 1 && prep_tick[k] == tick && prep_tag[k] == PREP_TICK); k++)
-            ;
-        if (k < NPREP) { /* composed ahead (comp_prepare) */
-            CopyMemQuick(prep_mem + k * (ULONG)COMP_LONGS, store + (s - 1) * (ULONG)COMP_LONGS, COMP_LONGS * 4);
-            prep_tile[k] = 0;
+        k = NPREP;
+        if (!prep_none(i))
+            for (k = 0; k < NPREP && !(prep_tile[k] == i + 1 && prep_tick[k] == tick && prep_tag[k] == PREP_TICK); k++)
+                ;
+        if (k < NPREP) { /* composed ahead (comp_prepare): swapped in */
+            ULONG *t = slot_buf[s - 1];
+            slot_buf[s - 1] = prep_buf[k];
+            prep_buf[k] = t;
+            prep_clear(k);
+        } else if (slot_dirty[s - 1] == 2 && !(animated[i] && made_tick[s - 1] != tick)) {
+            RClip box; /* the fog changed in these rows only */
+            box.x0 = (WORD)(tx * TILE), box.x1 = (WORD)(tx * TILE + TILE);
+            box.y0 = (WORD)(ty * TILE + slot_rows[s - 1][0]), box.y1 = (WORD)(ty * TILE + slot_rows[s - 1][1]);
+            compose_box(slot_buf[s - 1], tx, ty, &box);
+            ncomposed++;
         } else {
-            compose(store + (s - 1) * (ULONG)COMP_LONGS, tx, ty);
+            compose(slot_buf[s - 1], tx, ty);
             ncomposed++;
         }
     }
     made_tick[s - 1] = tick;
     slot_dirty[s - 1] = 0;
-    return store + (s - 1) * (ULONG)COMP_LONGS;
+    return slot_buf[s - 1];
 }
 
 /* One plane's column of n longwords (n > 0) from s into the ring at offset a, through the
@@ -1050,6 +1354,59 @@ static void put_col_word(UBYTE *pl, UBYTE *mi, ULONG a, const ULONG *s, LONG n, 
     }
     *writes += w;
 }
+
+void ring_put_comp_box(Ring *r, LONG tx, LONG ty, const ULONG *comp, const RClip *win, const RClip *box)
+{
+    RClip c = *win;
+    WORD bx0 = (WORD)(box->x0 & ~15), bx1 = (WORD)((box->x1 + 15) & ~15); /* whole 16-pixel words */
+    if (bx0 > c.x0) c.x0 = bx0;
+    if (box->y0 > c.y0) c.y0 = box->y0;
+    if (bx1 < c.x1) c.x1 = bx1;
+    if (box->y1 < c.y1) c.y1 = box->y1;
+    if (c.x0 < c.x1 && c.y0 < c.y1)
+        ring_put_comp(r, tx, ty, comp, &c);
+}
+
+#ifdef RING_VERIFY
+/* The tile's composite against a full compose now: the longwords that differ. */
+ULONG comp_check_full(LONG tx, LONG ty, const ULONG *c)
+{
+    static ULONG t[COMP_LONGS];
+    ULONG k, bad = 0;
+    if (tx < 0 || ty < 0 || tx >= map_w || ty >= map_h || (fog_dir && fog_dir[(ULONG)ty * map_w + tx] == DIRECTION_ALL))
+        return 0;
+    compose(t, tx, ty);
+    for (k = 0; k < COMP_LONGS; k++)
+        bad += t[k] != c[k];
+    return bad;
+}
+#endif
+
+#ifdef RING_VERIFY
+#include <proto/dos.h>
+ULONG ring_check_comp(const Ring *r, LONG tx, LONG ty, const ULONG *comp, const RClip *c)
+{
+    LONG x = tx * TILE, y = ty * TILE, yy, bad = 0;
+    int p, w;
+    if (!r->mirror)
+        return 0;
+    for (p = 0; p < 8; p++)
+        for (yy = y; yy < y + TILE; yy++)
+            for (w = 0; w < 2; w++) {
+                LONG px = x + w * 16;
+                if (yy < c->y0 || yy >= c->y1 || px < c->x0 || px + 16 > c->x1)
+                    continue;
+                if (*(const UWORD *)(r->mirror + p * RING_N + ring_addr(px, yy)) != (UWORD)(comp[p * TILE + yy - y] >> (w ? 0 : 16))) {
+                    if (bad < 4)
+                        Printf("  plane %ld row %ld word %ld: ring %04lx composite %04lx; animated %ld\n", (LONG)p, yy - y, (LONG)w,
+                               (ULONG)*(const UWORD *)(r->mirror + p * RING_N + ring_addr(px, yy)), (ULONG)(UWORD)(comp[p * TILE + yy - y] >> (w ? 0 : 16)),
+                               (LONG)animated[ty * map_w + tx]);
+                    bad++;
+                }
+            }
+    return (ULONG)bad;
+}
+#endif
 
 void ring_put_comp(Ring *r, LONG tx, LONG ty, const ULONG *comp, const RClip *c)
 {

@@ -202,7 +202,7 @@ void audio_set_sfx_budget(ULONG bytes) { sfx_budget = bytes; }
 
 BOOL sfx_available(int id) { return st.sfx && id >= 0 && id < M82_COUNT && sfx_len[id] != 0; }
 
-BOOL sfx_preload(int id) { return sfx_available(id) && cache_get(id) >= 0; }
+BOOL sfx_preload(int id) { return sfx_available(id) && (slot_of[id] || cache_get(id) >= 0); }
 
 static BOOL music_check(void);
 static void cd_stop(void);
@@ -363,6 +363,9 @@ static const char *track_file(int t)
     return NULL;
 }
 
+static int pend_track = MUS_UNUSED; /* music_play_async: the track whose module is being read */
+static void ld_close(void);
+
 static void mod_free(void)
 {
     if (mod_on || mod_fast) {
@@ -379,6 +382,8 @@ static void mod_free(void)
     mod_chip_len = mod_fast_len = 0;
     mod_file[0] = 0;
     st.mod_chip = st.mod_fast = 0;
+    ld_close();
+    pend_track = MUS_UNUSED;
 }
 
 /* A once-played song that ended: silence what still rings. */
@@ -399,15 +404,31 @@ static BOOL music_check(void)
     return mod_on;
 }
 
+/* Loading a module: mod_begin opens it and takes its memory, mod_step reads the rest in
+ * chunks (music_play_async: a few per frame in the frame's spare time, see audio_load_step). */
+static BPTR ld_fh;             /* the module being read, 0 if none */
+static ULONG ld_done, ld_total, ld_t0; /* bytes of patterns + samples read so far, of; when it began */
+static char ld_file[32];
+static ULONG ld_chunk_us = 2000; /* the last chunk's reading time */
+#define LD_CHUNK 2048
+
+static void ld_close(void)
+{
+    if (ld_fh)
+        Close(ld_fh);
+    ld_fh = 0;
+    ld_file[0] = 0;
+}
+
 /* Load a 4-channel module: header and patterns to fast RAM, the samples to chip RAM. */
-static BOOL mod_load(const char *file)
+static BOOL mod_begin(const char *file)
 {
     static UBYTE hdr[1084];
     char path[192];
     BPTR fh;
     LONG size, pat;
-    ULONG t0 = time_now();
     int i, npat = 0;
+    ld_t0 = time_now();
     path_of(path, sizeof path, "music", file);
     if (!(fh = Open(path, MODE_OLDFILE)))
         return FALSE;
@@ -429,23 +450,57 @@ static BOOL mod_load(const char *file)
     if (!mod_chip_len)
         mod_chip_len = 2;
     mod_fast = AllocVec(mod_fast_len, MEMF_ANY);
-    mod_chip = AllocMem(mod_chip_len, MEMF_CHIP | MEMF_CLEAR);
+    /* (not cleared: the samples are read over all of it; clearing 200 KB of chip RAM takes 40 ms) */
+    mod_chip = AllocMem(mod_chip_len, MEMF_CHIP | (size - 1084 - pat ? 0 : MEMF_CLEAR));
     if (!mod_fast || !mod_chip)
         goto bad;
     CopyMem(hdr, mod_fast, 1084);
-    if (Read(fh, mod_fast + 1084, pat) != pat || Read(fh, mod_chip, size - 1084 - pat) != size - 1084 - pat)
-        goto bad;
-    Close(fh);
-    strcpy(mod_file, file);
-    st.mod_chip = mod_chip_len;
-    st.mod_fast = mod_fast_len;
-    st.mod_load_us = time_us(t0);
-    st.mod_loads++;
+    ld_fh = fh;
+    ld_done = 0;
+    ld_total = (ULONG)size - 1084;
+    strcpy(ld_file, file);
     return TRUE;
 bad:
     Close(fh);
     mod_free();
     return FALSE;
+}
+
+/* The next chunks of the module begun, until it is all read or max_us have passed since t0
+ * (~0UL: all of it). 1: complete, 0: more to read, -1: failed (freed). */
+static int mod_step(ULONG t0, ULONG max_us)
+{
+    ULONG pat = mod_fast_len - 1084;
+    while (ld_done < ld_total) {
+        ULONG n = ld_total - ld_done, c0;
+        if (max_us != ~0UL && time_us(t0) + ld_chunk_us > max_us)
+            return 0; /* the next chunk would not fit */
+        UBYTE *to = ld_done < pat ? mod_fast + 1084 + ld_done : mod_chip + (ld_done - pat);
+        if (ld_done < pat && n > pat - ld_done)
+            n = pat - ld_done;
+        if (n > LD_CHUNK && max_us != ~0UL)
+            n = LD_CHUNK; /* (all at once: two reads, as before) */
+        c0 = time_now();
+        if (Read(ld_fh, to, (LONG)n) != (LONG)n) {
+            mod_free();
+            return -1;
+        }
+        if (max_us != ~0UL)
+            ld_chunk_us = time_us(c0); /* what the next one will take, about */
+        ld_done += n;
+    }
+    strcpy(mod_file, ld_file);
+    ld_close();
+    st.mod_chip = mod_chip_len;
+    st.mod_fast = mod_fast_len;
+    st.mod_load_us = time_us(ld_t0);
+    st.mod_loads++;
+    return 1;
+}
+
+static BOOL mod_load(const char *file)
+{
+    return mod_begin(file) && mod_step(0, ~0UL) > 0;
 }
 
 /* fheroes2 Music::PlaybackMode: RESUME_AND_PLAY_INFINITE, REWIND_AND_PLAY_INFINITE, PLAY_ONCE,
@@ -516,11 +571,27 @@ static BOOL cd_play_track(int track, int mode, int prev)
     return TRUE;
 }
 
-static void play(int track, int mode)
+/* The module loaded: it plays (as fheroes2's Music::Play would have started it). */
+static void mod_start(int track, int mode, int prev)
+{
+    UBYTE pos = mode == PM_RESUME && track > MUS_UNUSED && track < MUS_COUNT ? resume_pos[track] : 0;
+    mt_Enable = 0;
+    mt_init(CUSTOM, mod_fast, mod_chip, pos); /* a position past the song's end starts it over */
+    mt_mastervol(CUSTOM, (UWORD)mus_vol);
+    if (mode == PM_ONCE || mode == PM_EVENT)
+        mt_SongEnd = 0xFF; /* mt_init cleared it: stop at the end of the song */
+    if (mode == PM_EVENT)
+        restore_track = prev;
+    mod_on = TRUE;
+    mt_MusicChannels = MUSIC_CHANNELS;
+    mt_Enable = 1;
+}
+
+/* async: a module that is not loaded yet is read by audio_load_step (silence meanwhile). */
+static void play_ex(int track, int mode, BOOL async)
 {
     const char *file;
     int prev = (mod_on || cd_on) && (cur_mode == PM_RESUME || cur_mode == PM_REWIND) ? cur_track : MUS_UNUSED;
-    UBYTE pos;
     if (!installed)
         return;
     music_check();
@@ -538,27 +609,65 @@ static void play(int track, int mode)
         mod_free();
         return;
     }
-    if (mod_fast && !strcmp(file, mod_file)) {
+    if (pend_track != MUS_UNUSED && !strcmp(file, ld_file)) { /* being read already */
+        char f[32];
+        if (async) {
+            pend_track = track;
+            return;
+        }
+        strcpy(f, ld_file);
+        if (ld_fh ? mod_step(0, ~0UL) <= 0 : (mod_free(), !mod_load(f)))
+            return;
+    } else if (mod_fast && !strcmp(file, mod_file)) {
         if (mod_on && mode == PM_RESUME) {
             mt_SongEnd = 0; /* the same module goes on */
             return;
         }
     } else {
         mod_free();
+        if (async) { /* opened and read by audio_load_step */
+            strncpy(ld_file, file, sizeof ld_file - 1);
+            ld_file[sizeof ld_file - 1] = 0;
+            pend_track = track;
+            return;
+        }
         if (!mod_load(file))
             return;
     }
-    pos = mode == PM_RESUME && track > MUS_UNUSED && track < MUS_COUNT ? resume_pos[track] : 0;
-    mt_Enable = 0;
-    mt_init(CUSTOM, mod_fast, mod_chip, pos); /* a position past the song's end starts it over */
-    mt_mastervol(CUSTOM, (UWORD)mus_vol);
-    if (mode == PM_ONCE || mode == PM_EVENT)
-        mt_SongEnd = 0xFF; /* mt_init cleared it: stop at the end of the song */
-    if (mode == PM_EVENT)
-        restore_track = prev;
-    mod_on = TRUE;
-    mt_MusicChannels = MUSIC_CHANNELS;
-    mt_Enable = 1;
+    pend_track = MUS_UNUSED;
+    mod_start(track, mode, prev);
+}
+
+static void play(int track, int mode) { play_ex(track, mode, FALSE); }
+
+void music_play_async(int track) { play_ex(track, PM_RESUME, TRUE); }
+
+BOOL audio_load_step(ULONG t0, ULONG max_us)
+{
+    int r;
+    if (!installed || pend_track == MUS_UNUSED)
+        return FALSE;
+    if (!ld_fh) {
+        char f[32];
+        int t = pend_track;
+        if (max_us != ~0UL && time_us(t0) + 2 * ld_chunk_us > max_us)
+            return TRUE; /* opening it takes about two chunks' time: next frame */
+        strcpy(f, ld_file);
+        if (!mod_begin(f)) {
+            pend_track = MUS_UNUSED;
+            ld_file[0] = 0;
+            return FALSE;
+        }
+        pend_track = t;
+        if (time_us(t0) >= max_us)
+            return TRUE;
+    }
+    if ((r = mod_step(t0, max_us)) > 0) {
+        int t = pend_track;
+        pend_track = MUS_UNUSED;
+        mod_start(t, PM_RESUME, MUS_UNUSED);
+    }
+    return r == 0;
 }
 
 void music_play(int track) { play(track, PM_RESUME); }

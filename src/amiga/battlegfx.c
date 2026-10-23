@@ -12,6 +12,8 @@
 
 #include "../common/layout.h"
 #include "assets.h"
+#include "blitq.h"
+#include "cpumerge.h"
 #include "display.h"
 #include "fpsmeter.h"
 #include "pointer.h"
@@ -179,6 +181,13 @@ static UWORD *null_sprite;
 static int back;
 static ULONG shown_at;
 static BOOL showing;
+/* The copper list pair in use (lists[lp]: the other one is free from the next frame on) and
+ * what each pair was built from (cop_sig): a frame with nothing new to draw shows the same
+ * buffer and, if only the colours changed, new lists for it. */
+static int lp;
+static ULONG cop_sig[2];
+static ULONG frame_at;
+static ULONG copper_sig(void);
 
 static BgfxScene bscene;
 static BUnit units[BGFX_MAX_UNITS];
@@ -463,23 +472,32 @@ static BOOL bank_load(Bank *b, const char *icn)
     return TRUE;
 }
 
+/* Each row's bits reversed and moved left by the row's padding (srow * 8 - w < 16 bits). The
+ * reversed row goes to tmp, zeros after it, so the shift needs no bounds checks. */
 static void mirror_rows(const UBYTE *s, UBYTE *d, UWORD srow, UWORD w, ULONG rows)
 {
-    UBYTE tmp[256];
-    UWORD sh = (UWORD)(srow * 8 - w), by = sh >> 3, bi = sh & 7, i;
+    UBYTE tmp[256 + 4];
+    UWORD sh = (UWORD)(srow * 8 - w), by = sh >> 3, bi = sh & 7, nb = (UWORD)(8 - bi), i;
+    tmp[srow] = tmp[srow + 1] = tmp[srow + 2] = 0;
     while (rows--) {
-        for (i = 0; i < srow; i++)
-            tmp[i] = rev8[s[srow - 1 - i]];
-        for (i = 0; i < srow; i++) {
-            UWORD a = (UWORD)(i + by) < srow ? tmp[i + by] : 0, c = (UWORD)(i + by + 1) < srow ? tmp[i + by + 1] : 0;
-            d[i] = (UBYTE)(bi ? (a << bi) | (c >> (8 - bi)) : a);
-        }
+        const UBYTE *e = s + srow;
+        UBYTE *t = tmp, *o = d;
+        for (i = srow; i; i--)
+            *t++ = rev8[*--e];
+        t = tmp + by;
+        if (bi)
+            for (i = srow; i; i--, t++)
+                *o++ = (UBYTE)((t[0] << bi) | (t[1] >> nb));
+        else
+            for (i = srow; i; i--)
+                *o++ = *t++;
         s += srow;
         d += srow;
     }
 }
 
 /* Mirror an image's data from (img, mask, shadow) into dst (same layout, back to back). */
+
 static void mirror_img(const Img *im, const UBYTE *img, const UBYTE *mask, const UBYTE *shadow, UBYTE *dimg,
                        UBYTE *dmask, UBYTE *dshadow)
 {
@@ -735,8 +753,8 @@ static BOOL unit_contains(const BUnit *u, int cell) { return u->head == cell || 
 /* Draw a w x h image at (x, y) into buf, clipped to c. img NULL with colour >= 0: fill the
  * mask with that colour; mask NULL: only the shadow. Each source word covers two
  * destination words, written as one longword at a word address. */
-static void put_img(UBYTE *buf, const UBYTE *img, const UBYTE *mask, const UBYTE *shadow, UWORD w, UWORD h,
-                    UWORD srow, WORD x, WORD y, WORD colour, const BRect *c)
+static void put_img_c(UBYTE *buf, const UBYTE *img, const UBYTE *mask, const UBYTE *shadow, UWORD w, UWORD h,
+                      UWORD srow, WORD x, WORD y, WORD colour, const BRect *c)
 {
     WORD r0 = 0, r1 = (WORD)h, ws = (WORD)(x >> 4), sh = (WORD)(16 - (x & 15)), nw = (WORD)(srow >> 1);
     WORD cw0 = (WORD)(c->x0 >> 4), cw1 = (WORD)(c->x1 >> 4), k0, k1, k, r, p;
@@ -806,6 +824,65 @@ static void put_img(UBYTE *buf, const UBYTE *img, const UBYTE *mask, const UBYTE
         }
     }
 }
+
+/* put_img by merge_run (cpumerge.asm), one destination longword at a time (each written once,
+ * where put_img_c merges every source word into two): the left edge column, the middle, the
+ * right edge column, each edge through its mask. merge_run reads up to 4 bytes before and after
+ * a row: inside the image's block or its neighbours (load_data's 4 spare bytes at the end), the
+ * bits from there masked off. Clipped as put_img_c (to c's 16-pixel words). Images with a
+ * fill colour: put_img_c. */
+static void put_img(UBYTE *buf, const UBYTE *img, const UBYTE *mask, const UBYTE *shadow, UWORD w, UWORD h,
+                    UWORD srow, WORD x, WORD y, WORD colour, const BRect *c)
+{
+    WORD r0 = 0, r1 = (WORD)h, px0, px1, j0, j1, part;
+    WORD cx0 = (WORD)(c->x0 & ~15), cx1 = (WORD)(c->x1 & ~15);
+    ULONG em0, em1;
+    LONG off0;
+    MergeRun mr;
+    if (img == NULL && colour >= 0) {
+        put_img_c(buf, img, mask, shadow, w, h, srow, x, y, colour, c);
+        return;
+    }
+    if (!mask)
+        img = NULL;
+    if (!mask && !shadow)
+        return;
+    if (y < c->y0)
+        r0 = (WORD)(c->y0 - y);
+    if (y + r1 > c->y1)
+        r1 = (WORD)(c->y1 - y);
+    px0 = x > cx0 ? x : cx0;
+    px1 = x + (WORD)(srow * 8) < cx1 ? (WORD)(x + srow * 8) : cx1;
+    if (r0 >= r1 || px0 >= px1)
+        return;
+    j0 = (WORD)(px0 >> 5), j1 = (WORD)((px1 - 1) >> 5);
+    em0 = 0xFFFFFFFFUL >> (px0 & 31);
+    em1 = 0xFFFFFFFFUL << (31 - ((px1 - 1) & 31));
+    if (j0 == j1)
+        em0 &= em1;
+    off0 = (LONG)j0 * 32 - x;
+    for (part = 0; part < 3; part++) {
+        WORD ca = part == 0 ? j0 : part == 1 ? (WORD)(j0 + 1) : j1, cb = part == 0 ? j0 : part == 1 ? (WORD)(j1 - 1) : j1;
+        LONG off = off0 + 32L * (ca - j0), b = off >= 0 ? off >> 3 : -((7 - off) >> 3);
+        if (ca > cb || (part == 2 && j1 == j0))
+            continue;
+        mr.dest = (ULONG *)(buf + (LONG)(y + r0) * LINE) + ca;
+        mr.dstep = PROW;
+        mr.mask = mask ? mask + (LONG)r0 * srow + b : NULL;
+        mr.img = mask ? img + (LONG)r0 * srow * 8 + b : NULL;
+        mr.shadow = shadow ? shadow + (LONG)r0 * srow + b : NULL;
+        mr.sstep = srow;
+        mr.n = (UWORD)(cb - ca + 1);
+        mr.sh = (UWORD)(off - b * 8);
+        mr.emask = part == 0 ? em0 : part == 2 ? em1 : 0xFFFFFFFFUL;
+        mr.rows = (UWORD)(r1 - r0);
+        mr.dnext = LINE;
+        mr.mnext = srow;
+        mr.inext = (LONG)srow * 8;
+        merge_run(&mr);
+    }
+}
+
 
 static void draw_img(UBYTE *buf, Img *im, WORD x, WORD y, BOOL flip, WORD colour, const BRect *c)
 {
@@ -1820,6 +1897,8 @@ static void units_release(void);
 static void draw_effect(const Item *it, const BRect *c);
 static void draw_unit_fx(const Item *it, const BRect *c);
 static void apply_wave(const BRect *r);
+static BOOL rect_and(BRect *a, const BRect *b);
+static WORD wave_strength;
 
 /* the castle piece of each row (RedrawArmies' wallCellIds) */
 static const UBYTE wall_cell[BATTLE_ROWS] = { 8, 19, 29, 40, 50, 62, 73, 85, 96 };
@@ -1897,11 +1976,23 @@ void bgfx_siege(const BgfxSiege *st) { siege_st = *st; }
 void bgfx_catapult_frame(int f) { cat_frame = f < 0 ? 0 : f; }
 void bgfx_bridge_frame(int f) { bridge_frame = f; }
 
+/* The high obstacle on each cell (COBJ bank index, -1 none), from the scene. */
+static BYTE cell_hobj[BATTLE_CELLS];
+
 /* Interface::RedrawArmies */
 static void build_items(void)
 {
     int row, col, i;
+    BYTE first[BATTLE_CELLS], next[BGFX_MAX_UNITS]; /* the units on each cell, in index order */
     nitems = nunder = 0;
+    memset(first, -1, sizeof first);
+    for (i = nunits - 1; i >= 0; i--) {
+        int h = units[i].head;
+        if (h >= 0 && h < BATTLE_CELLS) {
+            next[i] = first[h];
+            first[h] = (BYTE)i;
+        }
+    }
     /* RedrawCover: reachable cells, the bridge, the cursor */
     for (i = 0; i < BATTLE_CELLS; i++)
         if (shade[i] && i != cursor_cell) {
@@ -1933,9 +2024,9 @@ static void build_items(void)
         UBYTE troop[BGFX_MAX_UNITS], down[BGFX_MAX_UNITS], up[BGFX_MAX_UNITS];
         int nt = 0, nd = 0, nu = 0;
         for (col = 0; col < BATTLE_COLS; col++) {
-            int cell = row * BATTLE_COLS + col, o = battle_cobj_of(bscene.cell_obj[cell]);
+            int cell = row * BATTLE_COLS + col, o = cell_hobj[cell];
             /* _redrawHighObjects */
-            if (o >= 0 && !battle_cobj_is_ground(bscene.cell_obj[cell]) && b_cobj[o].n) {
+            if (o >= 0) {
                 Item *it = add_item(items, &nitems, K_OBJ, cell);
                 WORD x, y;
                 Img *im = &b_cobj[o].img[0];
@@ -1947,10 +2038,10 @@ static void build_items(void)
         }
         for (col = 0; col < BATTLE_COLS; col++) {
             int cell = row * BATTLE_COLS + col;
-            for (i = 0; i < nunits; i++) {
+            for (i = first[cell]; i >= 0; i = next[i]) {
                 BUnit *u = &units[i];
                 WORD cx, cy;
-                if (u->head != cell || u->act == A_DEAD || u->act == A_GONE || u->flying)
+                if (u->act == A_DEAD || u->act == A_GONE || u->flying)
                     continue;
                 if (!u->moving) {
                     troop[nt++] = (UBYTE)i;
@@ -2104,7 +2195,8 @@ static void draw_item(const Item *it, const BRect *c)
     }
 }
 
-static void compose(const BRect *r)
+/* The background and the items in r (x 32-aligned). */
+static void compose_part(const BRect *r)
 {
     int i;
     copy_rect(comp, bg, r);
@@ -2114,7 +2206,30 @@ static void compose(const BRect *r)
     for (i = 0; i < nitems; i++)
         if (rect_hit(&items[i].r, r))
             draw_item(&items[i], r);
-    apply_wave(r);
+}
+
+static void compose(const BRect *r)
+{
+    BRect in;
+    /* What the overlay covers (it is opaque) needs no drawing under it: only the parts of r
+     * around its 32-aligned inside are composed (not while the death wave moves columns). */
+    in.x0 = (WORD)((overlay.r.x0 + 31) & ~31), in.x1 = (WORD)(overlay.r.x1 & ~31);
+    in.y0 = overlay.r.y0, in.y1 = overlay.r.y1;
+    if (overlay.on && !wave_strength && rect_and(&in, r)) {
+        BRect p;
+        if (r->y0 < in.y0)
+            p = *r, p.y1 = in.y0, compose_part(&p);
+        if (in.y1 < r->y1)
+            p = *r, p.y0 = in.y1, compose_part(&p);
+        p.y0 = in.y0, p.y1 = in.y1;
+        if (r->x0 < in.x0)
+            p.x0 = r->x0, p.x1 = in.x0, compose_part(&p);
+        if (in.x1 < r->x1)
+            p.x0 = in.x1, p.x1 = r->x1, compose_part(&p);
+    } else {
+        compose_part(r);
+        apply_wave(r);
+    }
     if (overlay.on && rect_hit(&overlay.r, r)) {
         WORD x0 = r->x0 > overlay.r.x0 ? r->x0 : overlay.r.x0, x1 = r->x1 < overlay.r.x1 ? r->x1 : overlay.r.x1;
         WORD y0 = r->y0 > overlay.r.y0 ? r->y0 : overlay.r.y0, y1 = r->y1 < overlay.r.y1 ? r->y1 : overlay.r.y1, y;
@@ -2136,19 +2251,27 @@ static void compose(const BRect *r)
     stats.pixels += (ULONG)(r->x1 - r->x0) * (r->y1 - r->y0);
 }
 
-/* Compare the new lists with the last frame's and mark what changed. */
+/* Compare the new lists with the last frame's and mark what changed. The keys valid in prev
+ * are kept in vkeys (no scan of all MAX_KEYS entries); the ones gone are marked in ascending
+ * key order, as a scan would. */
+static UWORD vkeys[4 * MAX_ITEMS];
+static int nvkeys;
 static void diff_items(void)
 {
     static UBYTE seen[MAX_KEYS];
-    int i, k;
-    memset(seen, 0, sizeof seen);
+    static UWORD gone[2 * MAX_ITEMS];
+    int i, k, ngone = 0, n0 = nvkeys;
     for (k = 0; k < 2; k++) {
         Item *list = k ? items : under;
         int n = k ? nitems : nunder;
         for (i = 0; i < n; i++) {
             Item *it = &list[i];
             Prev *p = &prev[it->key];
-            seen[it->key] = 1;
+            if (!seen[it->key]) {
+                seen[it->key] = 1;
+                if (!p->valid) /* a new key: kept after the old ones */
+                    vkeys[nvkeys++] = it->key;
+            }
             if (!p->valid || p->sig != it->sig || p->r.x0 != it->r.x0 || p->r.y0 != it->r.y0 || p->r.x1 != it->r.x1 ||
                 p->r.y1 != it->r.y1) {
                 if (p->valid)
@@ -2160,11 +2283,29 @@ static void diff_items(void)
             }
         }
     }
-    for (i = 0; i < MAX_KEYS; i++)
-        if (prev[i].valid && !seen[i]) {
-            mark(&prev[i].r);
-            prev[i].valid = 0;
+    /* the old keys not seen this time go, in ascending order */
+    for (i = 0; i < n0; i++)
+        if (!seen[vkeys[i]]) {
+            UWORD key = vkeys[i];
+            int j = ngone;
+            while (j > 0 && gone[j - 1] > key) {
+                gone[j] = gone[j - 1];
+                j--;
+            }
+            gone[j] = key;
+            ngone++;
         }
+    for (i = 0; i < ngone; i++) {
+        mark(&prev[gone[i]].r);
+        prev[gone[i]].valid = 0;
+    }
+    /* the valid keys are the ones seen; seen is cleared for the next frame */
+    for (i = k = 0; i < nvkeys; i++)
+        if (seen[vkeys[i]]) {
+            seen[vkeys[i]] = 0;
+            vkeys[k++] = vkeys[i];
+        }
+    nvkeys = k;
 }
 
 /* ---------------------------------------------------------------- display */
@@ -2179,9 +2320,13 @@ static UWORD scroll_bits(UWORD d)
     return (UWORD)(v | ((v & 15) << 4) | ((sh & 3) << 12) | (((sh >> 6) & 3) << 14));
 }
 
+/* The copper list for buf's field, written straight (no cop_move calls: two lists a frame).
+ * It always fits: about 620 moves with the whole palette, COP_WORDS 1300. */
+#define CM(reg, val) (c[0] = (UWORD)(reg), c[1] = (UWORD)(val), c += 2)
+#define CP(reg, ptr) (c[0] = (UWORD)(reg), c[1] = (UWORD)((ULONG)(ptr) >> 16), c[2] = (UWORD)((reg) + 2), c[3] = (UWORD)(ULONG)(ptr), c += 4)
 static void build_list(UWORD *list, UBYTE *buf, int field)
 {
-    Cop c;
+    UWORD *c = list;
     int p, n;
     /* Shaking: the picture moves right by shake_x with the early fetch and a delay (as
      * scroll.c scrolls), down or up by shake_y lines with the display window and the
@@ -2196,19 +2341,18 @@ static void build_list(UWORD *list, UBYTE *buf, int field)
         down = shake_y & ~1;
     else if (shake_y < 0)
         up = (-shake_y) & ~1;
-    cop_init(&c, list, COP_WORDS);
-    cop_move(&c, R_FMODE, 0x000F);
-    cop_move(&c, R_BPLCON0, DISP_BPLCON0);
-    cop_move(&c, R_BPLCON1, scroll_bits(d));
-    cop_move(&c, R_BPLCON2, 0x0224);
-    cop_move(&c, R_BPLCON3, 0x0C80);
-    cop_move(&c, R_COLOR, color0_hi);
+    CM(R_FMODE, 0x000F);
+    CM(R_BPLCON0, DISP_BPLCON0);
+    CM(R_BPLCON1, scroll_bits(d));
+    CM(R_BPLCON2, 0x0224);
+    CM(R_BPLCON3, 0x0C80);
+    CM(R_COLOR, color0_hi);
     for (p = 1; p <= 17; p++)
-        cop_move(&c, R_COLOR + 2 * p, cycle_hi[p]);
-    cop_move(&c, R_BPLCON3, 0x0E80);
-    cop_move(&c, R_COLOR, color0_lo);
+        CM(R_COLOR + 2 * p, cycle_hi[p]);
+    CM(R_BPLCON3, 0x0E80);
+    CM(R_COLOR, color0_lo);
     for (p = 1; p <= 17; p++)
-        cop_move(&c, R_COLOR + 2 * p, cycle_lo[p]);
+        CM(R_COLOR + 2 * p, cycle_lo[p]);
     if (pal_frames) {
         /* a palette effect: every colour register (but the reserved pointer colours) from
          * the vertical blank on */
@@ -2216,32 +2360,33 @@ static void build_list(UWORD *list, UBYTE *buf, int field)
         for (bank = 0; bank < 8; bank++) {
             const UBYTE *pc = cur_pal + bank * 32 * 3;
             int i0 = bank ? 0 : 18, i1 = (bank == 3 || bank == 7) ? 24 : 32;
-            cop_move(&c, R_BPLCON3, (UWORD)(0x0C80 | (bank << 13)));
+            CM(R_BPLCON3, 0x0C80 | (bank << 13));
             for (p = i0; p < i1; p++)
-                cop_move(&c, R_COLOR + 2 * p, (UWORD)(((pc[p * 3] & 0xF0) << 4) | (pc[p * 3 + 1] & 0xF0) | (pc[p * 3 + 2] >> 4)));
-            cop_move(&c, R_BPLCON3, (UWORD)(0x0E80 | (bank << 13)));
+                CM(R_COLOR + 2 * p, ((pc[p * 3] & 0xF0) << 4) | (pc[p * 3 + 1] & 0xF0) | (pc[p * 3 + 2] >> 4));
+            CM(R_BPLCON3, 0x0E80 | (bank << 13));
             for (p = i0; p < i1; p++)
-                cop_move(&c, R_COLOR + 2 * p,
-                         (UWORD)(((pc[p * 3] & 0x0F) << 8) | ((pc[p * 3 + 1] & 0x0F) << 4) | (pc[p * 3 + 2] & 0x0F)));
+                CM(R_COLOR + 2 * p, ((pc[p * 3] & 0x0F) << 8) | ((pc[p * 3 + 1] & 0x0F) << 4) | (pc[p * 3 + 2] & 0x0F));
         }
     }
-    cop_move(&c, R_BPLCON3, 0x0C80);
-    cop_move(&c, R_BPLCON4, fps_bplcon4()); /* the pointer's bank, the FPS counter's */
-    cop_move(&c, R_DIWSTRT, (UWORD)(DISP_DIWSTRT + ((down / 2) << 8)));
-    cop_move(&c, R_DIWSTOP, (UWORD)(DISP_DIWSTOP - ((up / 2) << 8)));
-    cop_move(&c, R_DIWHIGH, DISP_DIWHIGH);
-    cop_move(&c, R_DDFSTRT, shake_x ? 0x0028 : DISP_DDFSTRT);
-    cop_move(&c, R_DDFSTOP, shake_x ? 0x00C8 : DISP_DDFSTOP);
+    CM(R_BPLCON3, 0x0C80);
+    CM(R_BPLCON4, fps_bplcon4()); /* the pointer's bank, the FPS counter's */
+    CM(R_DIWSTRT, DISP_DIWSTRT + ((down / 2) << 8));
+    CM(R_DIWSTOP, DISP_DIWSTOP - ((up / 2) << 8));
+    CM(R_DIWHIGH, DISP_DIWHIGH);
+    CM(R_DDFSTRT, shake_x ? 0x0028 : DISP_DDFSTRT);
+    CM(R_DDFSTOP, shake_x ? 0x00C8 : DISP_DDFSTOP);
     /* The fetch is 704 pixels (88 bytes) per line; interlace skips the other field's line. */
-    cop_move(&c, R_BPL1MOD, (UWORD)(2 * LINE - PROW));
-    cop_move(&c, R_BPL2MOD, (UWORD)(2 * LINE - PROW));
+    CM(R_BPL1MOD, 2 * LINE - PROW);
+    CM(R_BPL2MOD, 2 * LINE - PROW);
     for (p = 0; p < 8; p++)
-        cop_ptr(&c, R_BPLPT + 4 * p, buf + (field + up) * LINE + p * PROW + q / 8);
+        CP(R_BPLPT + 4 * p, buf + (field + up) * LINE + p * PROW + q / 8);
     for (n = 0; n < 8; n++)
-        cop_ptr(&c, R_SPRPT + 4 * n, n == UI_POINTER_SPRITE && use_pointer ? pointer_sprite(field)
-                                     : n == FPS_SPRITE && fps_sprite(field) ? fps_sprite(field) : null_sprite);
-    cop_end(&c);
+        CP(R_SPRPT + 4 * n, n == UI_POINTER_SPRITE && use_pointer ? pointer_sprite(field)
+                            : n == FPS_SPRITE && fps_sprite(field) ? fps_sprite(field) : null_sprite);
+    c[0] = 0xFFFF, c[1] = 0xFFFE; /* cop_end */
 }
+#undef CM
+#undef CP
 
 /* The colour cycling of palette entries 1..17 (as on the adventure map). */
 static void cycle_colours(ULONG step)
@@ -2271,6 +2416,7 @@ static UBYTE nearest(UBYTE r, UBYTE g, UBYTE b)
     }
     return (UBYTE)bi;
 }
+
 
 BOOL bgfx_open(const char *dir, const UBYTE *pal_rgb, BOOL pointer)
 {
@@ -2370,6 +2516,8 @@ static void free_scene(void)
 void bgfx_close(void)
 {
     int b, k;
+    bq_wait(); /* nothing blits into the buffers any more */
+    showing = FALSE;
     free_scene();
     bank_free(&b_misc);
     bank_free(&b_textbar);
@@ -2428,6 +2576,10 @@ BOOL bgfx_set_scene(const BgfxScene *s, const BgfxUnitDesc *ud, int n)
             name[8] = 0;
             bank_load(&b_cobj[o], name);
         }
+    }
+    for (i = 0; i < BATTLE_CELLS; i++) {
+        int o = battle_cobj_of(s->cell_obj[i]);
+        cell_hobj[i] = (BYTE)(o >= 0 && !battle_cobj_is_ground(s->cell_obj[i]) && b_cobj[o].n ? o : -1);
     }
     /* Monsters: mirrored at load if no unit of theirs faces right. */
     memset(need, 0, sizeof need);
@@ -2491,6 +2643,7 @@ BOOL bgfx_set_scene(const BgfxScene *s, const BgfxUnitDesc *ud, int n)
     status_top[0] = status_bottom[0] = 0;
     build_background();
     memset(prev, 0, sizeof prev);
+    nvkeys = 0;
     ndirty = npend[0] = npend[1] = 0;
     mark(&screen_rect);
     return ok;
@@ -2509,10 +2662,12 @@ void bgfx_set_grid(BOOL on)
 void bgfx_show(void)
 {
     display_palette(palette);
-    build_list(lists[back ^ 1][0], chip[back ^ 1], 0);
-    build_list(lists[back ^ 1][1], chip[back ^ 1], 1);
-    display_show(lists[back ^ 1][0], lists[back ^ 1][1]);
-    shown_at = display_frames();
+    lp = back ^ 1;
+    build_list(lists[lp][0], chip[back ^ 1], 0);
+    build_list(lists[lp][1], chip[back ^ 1], 1);
+    cop_sig[lp] = copper_sig();
+    display_show(lists[lp][0], lists[lp][1]);
+    frame_at = shown_at = display_frames();
     showing = TRUE;
 }
 
@@ -2577,39 +2732,112 @@ static void update(ULONG t)
     }
 }
 
+
+/* The hidden buffer's pending rectangles copied from the one on screen (front) by the
+ * blitter, in bands of BQ_BAND lines, so that the CPU can take over the ones not started yet
+ * (steal_catch_up). What does not fit the list stays pending. */
+#define BQ_BAND 32
+static BRect bq_rect[BQ_MAX];
+static void catch_up(int front)
+{
+    int i, k = 0;
+    bq_reset();
+    for (i = 0; i < npend[back]; i++) {
+        BRect r = pend[back][i];
+        WORD y;
+        for (y = r.y0; y < r.y1; y += BQ_BAND) {
+            BRect b = r;
+            b.y0 = y;
+            if (b.y1 > y + BQ_BAND)
+                b.y1 = (WORD)(y + BQ_BAND);
+            if (bq.n >= BQ_MAX)
+                break;
+            bq_rect[bq.n] = b;
+            bq_add(chip[front], chip[back], PROW, b.x0, b.y0, b.x1, b.y1);
+            r.y0 = b.y1;
+        }
+        if (r.y0 < r.y1) /* the rest stays the CPU's */
+            pend[back][k++] = r;
+    }
+    npend[back] = k;
+    bq_start();
+}
+
+/* Before the CPU writes the hidden buffer: the copies the blitter has not started yet it does
+ * itself, from the composite (what the buffer is to show in the end). They do not overlap the
+ * one running (the pending rectangles never overlap). */
+static void steal_catch_up(void)
+{
+    int i, n;
+    if (!bq_busy())
+        return;
+    for (i = bq_steal(&n); i < n; i++) {
+        to_chip(back, &bq_rect[i]);
+        stats.chip_bytes += (ULONG)((bq_rect[i].x1 - bq_rect[i].x0) >> 3) * 8 * (bq_rect[i].y1 - bq_rect[i].y0);
+    }
+}
+
+/* What the copper lists depend on besides the buffer. */
+static ULONG copper_sig(void)
+{
+    return cycle_step * 2654435761u ^ ((ULONG)(UWORD)shake_x << 16) ^ (UWORD)shake_y ^ ((ULONG)fps_bplcon4() << 8) ^
+           (ULONG)fps_sprite(0) ^ (pal_frames ? 0x80000000UL : 0);
+}
+
 void bgfx_frame(UWORD budget_ms)
 {
-    ULONG t0, us, f0;
-    int i;
-    /* the buffer drawn last time must be on screen, so the other one is free */
-    while (showing && display_frames() == shown_at)
+    ULONG t0, us, f0, sig;
+    int i, front = back ^ 1;
+    BOOL flip;
+    /* one frame on from the last (the buffer drawn last time is on screen, so the other one
+     * and the other list pair are free) */
+    while (showing && display_frames() == frame_at)
         display_wait_frame();
     f0 = display_frames();
     t0 = now();
     prof_begin();
+    /* The hidden buffer catches up with the one on screen by the blitter, while this frame
+     * is composed: the one on screen is the composite then (nothing pending for it). */
+    if (showing && npend[back] && !npend[front] && !bq_busy())
+        catch_up(front);
     update(now_ms());
     build_items();
     diff_items();
+    flip = ndirty > 0 || !showing;
     for (i = 0; i < ndirty; i++) {
         compose(&dirty[i]);
         add_rect(pend[0], &npend[0], MAX_PEND, dirty[i]);
         add_rect(pend[1], &npend[1], MAX_PEND, dirty[i]);
     }
     ndirty = 0;
-    for (i = 0; i < npend[back]; i++) {
-        to_chip(back, &pend[back][i]);
-        stats.chip_bytes += (ULONG)((pend[back][i].x1 - pend[back][i].x0) >> 3) * 8 * (pend[back][i].y1 - pend[back][i].y0);
-    }
-    npend[back] = 0;
     cycle_colours(cycle_step);
-    build_list(lists[back][0], chip[back], 0);
-    build_list(lists[back][1], chip[back], 1);
-    if (pal_frames && cur_pal == palette)
-        pal_frames--; /* the normal palette is back in the registers after two frames */
-    display_show(lists[back][0], lists[back][1]);
-    shown_at = display_frames();
-    showing = TRUE;
-    back ^= 1;
+    sig = copper_sig();
+    if (pal_frames)
+        flip = TRUE; /* the palette goes into both buffers' lists */
+    if (flip) {
+        steal_catch_up(); /* the copies the blitter has not started: the CPU's */
+        bq_wait();        /* the blitter is done with this buffer */
+        for (i = 0; i < npend[back]; i++) {
+            to_chip(back, &pend[back][i]);
+            stats.chip_bytes += (ULONG)((pend[back][i].x1 - pend[back][i].x0) >> 3) * 8 * (pend[back][i].y1 - pend[back][i].y0);
+        }
+        npend[back] = 0;
+    }
+    if (flip || sig != cop_sig[lp]) {
+        int b = flip ? back : front;
+        lp ^= 1;
+        build_list(lists[lp][0], chip[b], 0);
+        build_list(lists[lp][1], chip[b], 1);
+        cop_sig[lp] = sig;
+        if (pal_frames && cur_pal == palette)
+            pal_frames--; /* the normal palette is back in the registers after two frames */
+        display_show(lists[lp][0], lists[lp][1]);
+        shown_at = display_frames();
+        showing = TRUE;
+        if (flip)
+            back ^= 1;
+    }
+    frame_at = display_frames();
     us = us_since(t0);
     prof_end();
     stats.frames++;

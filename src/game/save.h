@@ -95,6 +95,9 @@ int save_peek(const uint8_t *data, uint32_t len, SaveInfo *info);
  * map file named in the save (save_peek). Calls ai_release(). On failure w and fog are left
  * freed. SAVE_OK or SAVE_ERR_*. */
 int save_read(World *w, Fog *fog, const uint8_t *data, uint32_t len, const uint8_t *mp2, uint32_t mp2_len);
+/* The same; map_checked: the caller has checked mp2 against the save's map_len and map_crc
+ * already (save_peek), its checksum is not computed again. */
+int save_read_ex(World *w, Fog *fog, const uint8_t *data, uint32_t len, const uint8_t *mp2, uint32_t mp2_len, int map_checked);
 
 /* The seed world_load was given for this game (recovered from World.world_seed). */
 uint32_t save_load_seed(const World *w);

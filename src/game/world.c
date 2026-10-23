@@ -302,8 +302,11 @@ int world_load_setup(World *w, const uint8_t *mp2, size_t len, int expansion, ui
     }
     for (i = 0; i < n; i++) {
         const MapTile *t = &w->map.tiles[i];
-        const MapPart *p = mp2_main_part(&w->map, t);
-        if (t->object_type == OBJ_HERO_TILE && p && p->icn_type == ICN_MINIHERO)
+        const MapPart *p;
+        if (t->object_type != OBJ_HERO_TILE)
+            continue; /* (the main part only for hero tiles) */
+        p = mp2_main_part(&w->map, t);
+        if (p && p->icn_type == ICN_MINIHERO)
             place_hero(w, i, p->index);
     }
     /* On the unchanged map: it takes the heroes' marker parts out itself. */

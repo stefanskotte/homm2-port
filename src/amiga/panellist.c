@@ -72,15 +72,22 @@ void panellist_free(void)
 /* The palette entry closest to fheroes2's marker colour (0xA0, 0xE0, 0xE0). */
 static UBYTE marker_colour(void)
 {
+    static UBYTE known[3], kc;
+    static BOOL have;
     UWORD i;
     ULONG best = 0xFFFFFFFFUL;
     UBYTE c = 0;
+    if (have && !memcmp(known, pal + 18 * 3, 3)) /* (the palette does not change: once) */
+        return kc;
     for (i = 18; i < 120; i++) {
         LONG r = pal[i * 3] - 0xA0, g = pal[i * 3 + 1] - 0xE0, b = pal[i * 3 + 2] - 0xE0;
         ULONG d = (ULONG)(r * r + g * g + b * b);
         if (d < best)
             best = d, c = (UBYTE)i;
     }
+    memcpy(known, pal + 18 * 3, 3);
+    kc = c;
+    have = TRUE;
     return c;
 }
 
@@ -102,8 +109,13 @@ static void restore(UWORD b0, UWORD nb, UWORD y0, UWORD h)
     int p;
     UWORD y;
     for (p = 0; p < 8; p++)
-        for (y = y0; y < y0 + h; y++)
-            CopyMem(save + ((ULONG)p * save_h + y) * save_bpr + b0, fcv.plane[p] + (ULONG)y * save_bpr + b0, nb);
+        for (y = y0; y < y0 + h; y++) {
+            const UBYTE *f = save + ((ULONG)p * save_h + y) * save_bpr + b0;
+            UBYTE *t = fcv.plane[p] + (ULONG)y * save_bpr + b0;
+            UWORD b;
+            for (b = 0; b < nb; b++) /* (8 bytes: no CopyMem call per row) */
+                t[b] = f[b];
+        }
 }
 
 static void flush(UWORD b0, UWORD nb, UWORD y0, UWORD h)
@@ -115,8 +127,17 @@ static void flush(UWORD b0, UWORD nb, UWORD y0, UWORD h)
             const UBYTE *f = fcv.plane[p] + (ULONG)y * save_bpr;
             UBYTE *sh = shown + ((ULONG)p * save_h + y) * save_bpr;
             UBYTE *d = cv.plane[p] + (ULONG)(LIST_Y + y) * cv.bpr + LX / 8;
+            if (!shown_ok) { /* all of it: longwords where the panel's address allows */
+                for (b = b0; b < b0 + nb && ((ULONG)(d + b) & 3); b++)
+                    d[b] = sh[b] = f[b];
+                for (; b + 4 <= b0 + nb; b += 4)
+                    *(ULONG *)(d + b) = *(ULONG *)(sh + b) = *(const ULONG *)(f + b);
+                for (; b < b0 + nb; b++)
+                    d[b] = sh[b] = f[b];
+                continue;
+            }
             for (b = b0; b < b0 + nb; b++)
-                if (f[b] != sh[b] || !shown_ok)
+                if (f[b] != sh[b])
                     d[b] = sh[b] = f[b];
         }
 }

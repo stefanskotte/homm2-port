@@ -48,6 +48,13 @@ void music_play_once(int track);  /* once, then silence (PLAY_ONCE: BATTLEWIN, B
  * NEW_WEEK, NEW_MONTH, the object themes). Needs audio_poll() (or any audio call) now and
  * then to notice the end. */
 void music_play_event(int track);
+/* music_play without the wait (the map's terrain themes as a hero walks): a module that is not
+ * loaded yet is read a piece at a time by audio_load_step in the frames' spare time; the old
+ * one stops at once, the new one starts when it is in. Any other music call settles it. */
+void music_play_async(int track);
+/* Read on at the module music_play_async asked for until max_us after t0 (E-clock now());
+ * TRUE while there is more to read. */
+BOOL audio_load_step(ULONG t0, ULONG max_us);
 void audio_poll(void); /* cheap: call once per frame or so */
 void music_stop(void); /* and free its chip RAM */
 void music_volume(int vol); /* 0..64 (default 64): the music only, not the effects */

@@ -12,6 +12,7 @@
  * dialog/dialog_buyboat.cpp and castle/castle_well.cpp (_openWell, _wellRedrawBackground). */
 #include <hardware/custom.h>
 #include "blit.h"
+#include "blitq.h"
 #define CUSTOM_CS ((volatile struct Custom *)0xdff000)
 #include "cpumerge.h"
 #include "profile.h"
@@ -118,22 +119,9 @@ static int race, guest;
 static UBYTE palette[768];
 
 static UBYTE *chip_mem[2];
-/* What each chip buffer holds, in fast RAM: the frames' copies compare with it and write only
- * the longwords that changed (an animation frame changes a part of its rectangle; chip RAM
- * writes cost about 1 us each on the 68030). Valid after a whole-screen copy. */
-static UBYTE *chip_mirror[2];
-static BOOL mirror_ok[2];
-/* show_first's second buffer comes from the first by the blitter, while the CPU goes on;
- * anything that touches buffer 0 or the chip RAM waits for it first (copy_blit_done). */
-static BOOL copy_blit;
-
-static void copy_blit_done(void)
-{
-    if (copy_blit) {
-        blit_end(); /* waits */
-        copy_blit = FALSE;
-    }
-}
+/* The hidden buffer catches up with the one on screen by the blitter (blitq.h), while the
+ * CPU goes on; anything that writes or frees the chip buffers waits for it first. */
+static void copy_blit_done(void) { bq_wait(); }
 static UWORD *lists[2][2];
 static UBYTE *null_sprite;
 static UWORD *blank_mem;
@@ -141,6 +129,15 @@ static Surf comp, bot;
 static int back;
 static ULONG shown_at;
 static BOOL showing;
+/* The copper list pair in use and what each was built from (the battle screen's scheme): a
+ * frame with nothing new shows the same buffer, with new lists if only the colours changed. */
+static int lp;
+static ULONG cop_sig[2];
+static ULONG frame_at;
+/* Rectangles composed some other way (an overlay's background put back): to the chip
+ * buffers only. */
+static BRect fresh[MAX_RECTS];
+static int nfresh;
 static UWORD cycle_hi[18], cycle_lo[18], color0_hi, color0_lo;
 static ULONG cycle_step, cycle_vbl;
 
@@ -155,6 +152,8 @@ static struct {
     UBYTE *plane[8];
     UWORD bpr;
     BRect r;
+    UBYTE *save;  /* the composite under it when it came (interleaved rows of r), NULL: none */
+    BOOL stale;   /* what is under it changed since: composed afresh when it goes */
 } ov[MAX_OVERLAYS];
 
 static BRect anim_rect[MAX_ANIM];
@@ -299,22 +298,55 @@ static void add_rect(BRect *list, int *n, BRect r)
     list[(*n)++] = r;
 }
 
+/* Something under the overlays changed in r: their saved backgrounds there are stale. */
+static void ov_touch(const BRect *r, int above)
+{
+    int i;
+    for (i = 0; i < MAX_OVERLAYS; i++)
+        if (ov[i].on && ov[i].save && i != above && rect_hit(&ov[i].r, r))
+            ov[i].stale = TRUE;
+}
+
+/* r is to be composed again (the town, the bottom bar: under the overlays). */
+static void dirty_rect(BRect r)
+{
+    ov_touch(&r, -1);
+    add_rect(dirty, &ndirty, r);
+}
+
 static void mark(WORD x, WORD y, WORD w, WORD h)
 {
     BRect r;
     r.x0 = x, r.y0 = y, r.x1 = (WORD)(x + w), r.y1 = (WORD)(y + h);
-    add_rect(dirty, &ndirty, r);
+    dirty_rect(r);
 }
 
 /* ---------------------------------------------------------------- surfaces */
 
 /* prow 0: the width rounded up to 32 pixels */
+/* prow 0: rows of w pixels (cleared); else rows of prow bytes, not cleared (the composite:
+ * composed whole before it is shown), only the bytes past w in each row zeroed. */
 static BOOL surf_alloc_prow(Surf *s, UWORD w, UWORD h, UWORD prow)
 {
     s->prow = prow ? prow : (UWORD)(((w + 31) & ~31) / 8);
     s->w = w;
     s->h = h;
-    s->mem = AllocVec((ULONG)s->prow * 8 * h + 2 * PAD, MEMF_ANY | MEMF_CLEAR);
+    s->mem = AllocVec((ULONG)s->prow * 8 * h + 2 * PAD, prow ? MEMF_ANY : MEMF_ANY | MEMF_CLEAR);
+    if (s->mem && prow) {
+        UWORD r, n = (UWORD)(h * 8), wb = (UWORD)(w >> 3);
+        UBYTE *t = s->mem + PAD + wb;
+        memset(s->mem, 0, PAD);
+        memset(s->mem + PAD + (ULONG)s->prow * n, 0, PAD);
+        if (!((prow - wb) & 3))
+            for (r = 0; r < n; r++, t += prow) {
+                UWORD k;
+                for (k = 0; k < prow - wb; k += 4)
+                    *(ULONG *)(t + k) = 0;
+            }
+        else
+            for (r = 0; r < n; r++, t += prow)
+                memset(t, 0, (ULONG)(prow - wb));
+    }
     s->base = s->mem ? s->mem + PAD : NULL;
     note_fast();
     return s->mem != NULL;
@@ -513,18 +545,29 @@ static const UBYTE *sprite_pad(const SpriteRec *sr)
             return b->pad[idx];
         pr = PAD_ROW(sr->srow);
         n = (ULONG)sr->h * 10;
-        if (!(f = AllocVec(n * pr, MEMF_ANY | MEMF_CLEAR)))
+        if (!(f = AllocVec(n * pr, MEMF_ANY)))
             return NULL;
-        for (k = 0; k < n; k++) {
+        for (k = 0; k < n; k++) { /* short rows: copied inline (no CopyMem call each), zeros around */
             const UBYTE *src;
+            UBYTE *d = f + k * pr;
+            UWORD j;
             if (k < (ULONG)sr->h * 8)
                 src = sr->img != NO_DATA ? sr->fast + sr->img + k * sr->srow : NULL;
             else if (k < (ULONG)sr->h * 9)
                 src = sr->img != NO_DATA ? sr->fast + sr->mask + (k - sr->h * 8UL) * sr->srow : NULL;
             else
                 src = sr->shadow != NO_DATA ? sr->fast + sr->shadow + (k - sr->h * 9UL) * sr->srow : NULL;
-            if (src)
-                CopyMem((APTR)src, f + k * pr + 4, sr->srow);
+            *(ULONG *)d = 0; /* pr is a multiple of 2: word-aligned longwords */
+            d += 4;
+            if (src) {
+                for (j = sr->srow; j >= 4; j -= 4, d += 4, src += 4)
+                    *(ULONG *)d = *(const ULONG *)src;
+                for (; j; j--)
+                    *d++ = *src++;
+            } else
+                for (j = sr->srow; j; j--)
+                    *d++ = 0;
+            *(ULONG *)d = 0;
         }
         return b->pad[idx] = f;
     }
@@ -921,11 +964,10 @@ static void copy_rows(UBYTE *dst, ULONG dline, UWORD dprow, const UBYTE *src, UL
             copy_bytes(dst + p * dprow + off, src + p * sprow + off, n);
 }
 
-/* Recompose rectangle r of the composite (x 32-aligned). */
-static void compose(const BRect *r)
+/* The town, the bottom bar and the name in r (x 32-aligned): what is under the overlays. */
+static void compose_under(const BRect *r)
 {
     BRect t = *r, nr;
-    int i;
     if (rect_and(&t, &town_rect)) {
         const SpriteRec *b = spr(town_bkg(), 0);
         if (b && b->img != NO_DATA && b->w >= SCR_W)
@@ -945,6 +987,36 @@ static void compose(const BRect *r)
         nr = *r;
         draw_name(&nr);
     }
+}
+
+/* Recompose rectangle r of the composite (x 32-aligned). The overlays are opaque: under the
+ * one that covers most of r nothing is drawn (only the parts of r around its 32-aligned
+ * inside are composed), then they all go on top. */
+static void compose(const BRect *r)
+{
+    BRect in, best;
+    LONG area = 0;
+    int i;
+    for (i = 0; i < MAX_OVERLAYS; i++)
+        if (ov[i].on) {
+            in.x0 = (WORD)((ov[i].r.x0 + 31) & ~31), in.x1 = (WORD)(ov[i].r.x1 & ~31);
+            in.y0 = ov[i].r.y0, in.y1 = ov[i].r.y1;
+            if (rect_and(&in, r) && (LONG)(in.x1 - in.x0) * (in.y1 - in.y0) > area)
+                area = (LONG)(in.x1 - in.x0) * (in.y1 - in.y0), best = in;
+        }
+    if (area) {
+        BRect p;
+        if (r->y0 < best.y0)
+            p = *r, p.y1 = best.y0, compose_under(&p);
+        if (best.y1 < r->y1)
+            p = *r, p.y0 = best.y1, compose_under(&p);
+        p.y0 = best.y0, p.y1 = best.y1;
+        if (r->x0 < best.x0)
+            p.x0 = r->x0, p.x1 = best.x0, compose_under(&p);
+        if (best.x1 < r->x1)
+            p.x0 = best.x1, p.x1 = r->x1, compose_under(&p);
+    } else
+        compose_under(r);
     for (i = 0; i < MAX_OVERLAYS; i++)
         if (ov[i].on && rect_hit(&ov[i].r, r)) {
             WORD x0 = r->x0 > ov[i].r.x0 ? r->x0 : ov[i].r.x0, x1 = r->x1 < ov[i].r.x1 ? r->x1 : ov[i].r.x1;
@@ -980,27 +1052,12 @@ static void copy_rect(UBYTE *dst, const UBYTE *src, const BRect *r)
         }
 }
 
-/* Rectangle r (x 32-aligned) of the composite into chip buffer b, through its mirror. */
+/* Rectangle r (x 32-aligned) of the composite into chip buffer b. (A fast RAM mirror of the
+ * chip buffers, to write only the longwords that changed, cost more than it saved once the
+ * second buffer came from the blitter: copying the mirror along with it.) */
 static void to_chip(int b, const BRect *r)
 {
-    WORD y, p, n = (WORD)((r->x1 - r->x0) >> 5);
-    ULONG off = (ULONG)r->y0 * LINE + (r->x0 >> 3);
-    if (!chip_mirror[b] || !mirror_ok[b] || (r->x0 == 0 && r->x1 == SCR_W && r->y0 == 0 && r->y1 == SCR_H)) {
-        copy_rect(chip_mem[b], comp.base, r);
-        if (chip_mirror[b])
-            copy_rect(chip_mirror[b], comp.base, r);
-        mirror_ok[b] = chip_mirror[b] && r->x0 == 0 && r->x1 == SCR_W && r->y0 == 0 && r->y1 == SCR_H ? TRUE : mirror_ok[b];
-        return;
-    }
-    for (y = r->y0; y < r->y1; y++, off += LINE)
-        for (p = 0; p < 8; p++) {
-            const ULONG *s = (const ULONG *)(comp.base + off + p * PROW);
-            ULONG *m = (ULONG *)(chip_mirror[b] + off + p * PROW), *d = (ULONG *)(chip_mem[b] + off + p * PROW);
-            WORD i;
-            for (i = n; i > 0; i--, s++, m++, d++)
-                if (*s != *m)
-                    *m = *d = *s;
-        }
+    copy_rect(chip_mem[b], comp.base, r);
 }
 
 /* ---------------------------------------------------------------- display */
@@ -1056,16 +1113,69 @@ static void cycle_colours(ULONG step)
 }
 
 /* One displayed frame: animate, recompose what changed, show it from the next blank on. */
+/* The hidden buffer's pending rectangles copied from the one on screen (front) by the
+ * blitter, in bands of BQ_BAND lines, so that the CPU can take over the ones not started yet
+ * (steal_catch_up). What does not fit the list stays pending. */
+#define BQ_BAND 32
+static BRect bq_rect[BQ_MAX];
+static void catch_up(int front)
+{
+    int i, k = 0;
+    bq_reset();
+    for (i = 0; i < npend[back]; i++) {
+        BRect r = pend[back][i];
+        WORD y;
+        for (y = r.y0; y < r.y1; y += BQ_BAND) {
+            BRect b = r;
+            b.y0 = y;
+            if (b.y1 > y + BQ_BAND)
+                b.y1 = (WORD)(y + BQ_BAND);
+            if (bq.n >= BQ_MAX)
+                break;
+            bq_rect[bq.n] = b;
+            bq_add(chip_mem[front], chip_mem[back], PROW, b.x0, b.y0, b.x1, b.y1);
+            r.y0 = b.y1;
+        }
+        if (r.y0 < r.y1) /* the rest stays the CPU's */
+            pend[back][k++] = r;
+    }
+    npend[back] = k;
+    bq_start();
+}
+
+/* Before the CPU writes the hidden buffer: the copies the blitter has not started yet it does
+ * itself, from the composite (what the buffer is to show in the end). They do not overlap
+ * the one running. */
+static void steal_catch_up(void)
+{
+    int i, n;
+    if (!bq_busy())
+        return;
+    for (i = bq_steal(&n); i < n; i++)
+        to_chip(back, &bq_rect[i]);
+}
+
+/* What the copper lists depend on besides the buffer. */
+static ULONG copper_sig(void)
+{
+    return cycle_step * 2654435761u ^ ((ULONG)fps_bplcon4() << 8) ^ (ULONG)fps_sprite(0);
+}
+
 static void cs_frame(void)
 {
-    copy_blit_done();
-    ULONG t0, us, f0, vbl;
-    int i;
-    while (showing && display_frames() == shown_at)
+    ULONG t0, us, f0, vbl, sig;
+    int i, front = back ^ 1;
+    BOOL flip;
+    /* one frame on from the last (the other buffer and list pair are free then) */
+    while (showing && display_frames() == frame_at)
         display_wait_frame();
     f0 = display_frames();
     t0 = now();
     prof_begin();
+    /* The hidden buffer catches up with the one on screen by the blitter while this frame
+     * is composed (the one on screen is the composite then: nothing pending for it). */
+    if (showing && npend[back] && !npend[front] && !bq_busy())
+        catch_up(front);
     vbl = display_frames();
     if (frozen)
         anim_vbl = vbl;
@@ -1073,28 +1183,46 @@ static void cs_frame(void)
         anim_vbl = vbl;
         anim_f++;
         for (i = 0; i < nanim; i++)
-            add_rect(dirty, &ndirty, anim_rect[i]);
+            dirty_rect(anim_rect[i]);
     }
     if (vbl - cycle_vbl >= 11) { /* 220 ms, as the map's */
         cycle_vbl = vbl;
         cycle_step++;
     }
+    flip = ndirty > 0 || nfresh > 0 || !showing;
     for (i = 0; i < ndirty; i++) {
         compose(&dirty[i]);
         add_rect(pend[0], &npend[0], dirty[i]);
         add_rect(pend[1], &npend[1], dirty[i]);
     }
     ndirty = 0;
-    for (i = 0; i < npend[back]; i++)
-        to_chip(back, &pend[back][i]);
-    npend[back] = 0;
+    for (i = 0; i < nfresh; i++) { /* composed already */
+        add_rect(pend[0], &npend[0], fresh[i]);
+        add_rect(pend[1], &npend[1], fresh[i]);
+    }
+    nfresh = 0;
+    if (flip) {
+        steal_catch_up(); /* the copies the blitter has not started: the CPU's */
+        bq_wait();        /* the blitter is done with this buffer */
+        for (i = 0; i < npend[back]; i++)
+            to_chip(back, &pend[back][i]);
+        npend[back] = 0;
+    }
     cycle_colours(cycle_step);
-    build_list(lists[back][0], chip_mem[back], 0);
-    build_list(lists[back][1], chip_mem[back], 1);
-    display_show(lists[back][0], lists[back][1]);
-    shown_at = display_frames();
-    showing = TRUE;
-    back ^= 1;
+    sig = copper_sig();
+    if (flip || sig != cop_sig[lp]) {
+        int b = flip ? back : front;
+        lp ^= 1;
+        build_list(lists[lp][0], chip_mem[b], 0);
+        build_list(lists[lp][1], chip_mem[b], 1);
+        cop_sig[lp] = sig;
+        display_show(lists[lp][0], lists[lp][1]);
+        shown_at = display_frames();
+        showing = TRUE;
+        if (flip)
+            back ^= 1;
+    }
+    frame_at = display_frames();
     us = us_since(t0);
     prof_end();
     st_frames++;
@@ -1209,6 +1337,23 @@ static int ov_push(UBYTE *const plane[8], UWORD bpr, WORD x, WORD y, UWORD w, UW
     if (ov[i].r.x1 > SCR_W) ov[i].r.x1 = SCR_W;
     if (ov[i].r.y1 > SCR_H) ov[i].r.y1 = SCR_H;
     if (ov[i].r.y0 < 0) ov[i].r.y0 = 0;
+    /* What it covers is kept, to be put back when it goes (if nothing under it changed
+     * meanwhile and nothing still covers it): no composing the town again for that. */
+    ov[i].stale = FALSE;
+    ov[i].save = NULL;
+    if (ov[i].r.x0 < ov[i].r.x1 && ov[i].r.y0 < ov[i].r.y1) {
+        UWORD wb = (UWORD)((ov[i].r.x1 - ov[i].r.x0) >> 3), y;
+        int p, k;
+        if ((ov[i].save = AllocVec((ULONG)wb * 8 * (ov[i].r.y1 - ov[i].r.y0), MEMF_ANY))) {
+            UBYTE *d = ov[i].save;
+            for (y = (UWORD)ov[i].r.y0; y < (UWORD)ov[i].r.y1; y++)
+                for (p = 0; p < 8; p++, d += wb)
+                    copy_bytes(d, comp.base + (ULONG)y * LINE + p * PROW + (ov[i].r.x0 >> 3), wb);
+            for (k = 0; k < ndirty; k++) /* not composed yet: the composite there is old */
+                if (rect_hit(&dirty[k], &ov[i].r))
+                    ov[i].stale = TRUE;
+        }
+    }
     ov[i].on = TRUE;
     add_rect(dirty, &ndirty, ov[i].r);
     return i;
@@ -1216,16 +1361,40 @@ static int ov_push(UBYTE *const plane[8], UWORD bpr, WORD x, WORD y, UWORD w, UW
 
 static void ov_redraw(int i)
 {
-    if (i >= 0 && ov[i].on)
-        add_rect(dirty, &ndirty, ov[i].r);
+    int k;
+    if (i < 0 || !ov[i].on)
+        return;
+    for (k = 0; k < MAX_OVERLAYS; k++) /* the ones above i saved i's old picture */
+        if (k != i && ov[k].on && ov[k].save && rect_hit(&ov[k].r, &ov[i].r))
+            ov[k].stale = TRUE;
+    add_rect(dirty, &ndirty, ov[i].r);
 }
 
 static void ov_pop(int i)
 {
+    int k;
+    BOOL put_back;
     if (i < 0 || !ov[i].on)
         return;
     ov[i].on = FALSE;
-    add_rect(dirty, &ndirty, ov[i].r);
+    ov_touch(&ov[i].r, i); /* the others above it saved its picture */
+    put_back = ov[i].save && !ov[i].stale;
+    for (k = 0; k < MAX_OVERLAYS; k++)
+        if (ov[k].on && rect_hit(&ov[k].r, &ov[i].r))
+            put_back = FALSE; /* still under another one */
+    if (put_back) {
+        UWORD wb = (UWORD)((ov[i].r.x1 - ov[i].r.x0) >> 3), y;
+        const UBYTE *sv = ov[i].save;
+        BRect r = ov[i].r;
+        int p;
+        for (y = (UWORD)r.y0; y < (UWORD)r.y1; y++)
+            for (p = 0; p < 8; p++, sv += wb)
+                copy_bytes(comp.base + (ULONG)y * LINE + p * PROW + (r.x0 >> 3), sv, wb);
+        add_rect(fresh, &nfresh, r);
+    } else
+        add_rect(dirty, &ndirty, ov[i].r);
+    FreeVec(ov[i].save);
+    ov[i].save = NULL;
 }
 
 /* What the screen shows at (x, y), w x h (x a multiple of 8), into separate planes. */
@@ -1632,7 +1801,7 @@ static BOOL buy_dialog(const BInfo *bi, BOOL buttons)
 static void town_changed(void)
 {
     anim_setup();
-    add_rect(dirty, &ndirty, town_rect);
+    dirty_rect(town_rect);
     draw_signs();
     draw_resources();
 }
@@ -2151,6 +2320,15 @@ static void recruit(unsigned level)
 
 static Surf full;      /* the mage guild's and the well's 640 x 480 picture */
 static int full_ov = -1;
+
+/* The window's picture changed (it is an overlay over the town). */
+static void full_redraw(void)
+{
+    if (full_ov >= 0)
+        ov_redraw(full_ov);
+    else
+        mark(0, 0, SCR_W, SCR_H);
+}
 static const char *full_status = "";
 static BOOL full_exit_down;
 
@@ -2378,7 +2556,7 @@ static void guild_render(void)
         }
     }
     guild_bar();
-    mark(0, 0, SCR_W, SCR_H);
+    full_redraw();
 }
 
 /* purchaseSpellBookIfNecessary + Heroes::BuySpellBook's dialogs */
@@ -2927,7 +3105,7 @@ static void well_render(void)
                  UI_FONT_SMALL, UI_TEXT_WHITE);
         }
     }
-    mark(0, 0, SCR_W, SCR_H);
+    full_redraw();
 }
 
 static int well_dwelling_at(WORD x, WORD y)
@@ -3184,7 +3362,7 @@ static void tg_render(void)
                 canvas_sprite(&cv, ICN_MONS32, (UWORD)(m - 1), (WORD)(264 + i * 68 - (WORD)sprites[id].w / 2),
                               (WORD)(y - (WORD)sprites[id].h / 2), FALSE);
         }
-    mark(0, 0, SCR_W, SCR_H);
+    full_redraw();
 }
 
 /* Dialog::ThievesGuild( false ) */
@@ -3528,6 +3706,11 @@ static void release(void)
 {
     copy_blit_done();
     int b, k;
+    for (k = 0; k < MAX_OVERLAYS; k++) {
+        FreeVec(ov[k].save);
+        ov[k].save = NULL;
+        ov[k].on = FALSE;
+    }
     for (b = 0; b < 2; b++) {
         if (chip_mem[b])
             FreeMem(chip_mem[b], BUF_BYTES + 16);
@@ -3540,11 +3723,6 @@ static void release(void)
     if (null_sprite)
         FreeMem(null_sprite, 64);
     null_sprite = NULL;
-    for (b = 0; b < 2; b++) {
-        FreeVec(chip_mirror[b]);
-        chip_mirror[b] = NULL;
-        mirror_ok[b] = FALSE;
-    }
     surf_free(&comp);
     surf_free(&bot);
     surf_free(&menu);
@@ -3559,7 +3737,6 @@ static BOOL chip_take(void)
     int b, k;
     for (b = 0; b < 2; b++) {
         /* AllocMem: the 64-bit fetch needs 8-byte aligned bitplanes */
-        mirror_ok[b] = FALSE;
         /* not cleared (175 ms of CPU writes to chip RAM): show_first fills it all before it is shown */
         if (!(chip_mem[b] = AllocMem(BUF_BYTES + 16, MEMF_CHIP)))
             return FALSE;
@@ -3590,8 +3767,6 @@ static BOOL open_screen(void)
 {
     if (!chip_take() || !(null_sprite = AllocMem(64, MEMF_CHIP | MEMF_CLEAR)))
         return FALSE;
-    chip_mirror[0] = AllocVec(BUF_BYTES, MEMF_ANY); /* none: plain copies */
-    chip_mirror[1] = AllocVec(BUF_BYTES, MEMF_ANY);
     /* the composite has the display's rows: 88 bytes per plane */
     return surf_alloc_prow(&comp, SCR_W, SCR_H, PROW) && surf_alloc(&bot, SCR_W, BOT_H);
 }
@@ -3607,31 +3782,20 @@ static void show_first(void)
     ndirty = 0;
     copy_blit_done();
     to_chip(1, &screen_rect); /* the one shown first, by the CPU */
-    blit_begin(FALSE);        /* and the blitter makes the other one from it */
-    blit_wait();
-    CUSTOM_CS->bltcon0 = 0x09F0; /* A -> D */
-    CUSTOM_CS->bltcon1 = 0;
-    CUSTOM_CS->bltafwm = 0xFFFF;
-    CUSTOM_CS->bltalwm = 0xFFFF;
-    CUSTOM_CS->bltamod = 0;
-    CUSTOM_CS->bltdmod = 0;
-    CUSTOM_CS->bltapt = chip_mem[1];
-    CUSTOM_CS->bltdpt = chip_mem[0];
-    CUSTOM_CS->bltsizv = (UWORD)(BUF_BYTES / 128);
-    CUSTOM_CS->bltsizh = 64;
-    copy_blit = TRUE;
-    if (chip_mirror[0] && chip_mirror[1] && mirror_ok[1]) {
-        CopyMemQuick(chip_mirror[1], chip_mirror[0], BUF_BYTES);
-        mirror_ok[0] = TRUE;
-    } else
-        mirror_ok[0] = FALSE;
+    nfresh = 0;
     back = 0;
+    /* and the blitter makes the other one from it, while the CPU goes on */
+    npend[0] = 0;
+    add_rect(pend[0], &npend[0], screen_rect);
+    catch_up(1);
     showing = FALSE;
     display_palette(palette);
+    lp = 1;
     build_list(lists[1][0], chip_mem[1], 0);
     build_list(lists[1][1], chip_mem[1], 1);
+    cop_sig[1] = copper_sig();
     display_show(lists[1][0], lists[1][1]);
-    shown_at = display_frames();
+    frame_at = shown_at = display_frames();
     showing = TRUE;
     anim_vbl = cycle_vbl = display_frames();
 }

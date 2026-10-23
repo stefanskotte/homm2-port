@@ -64,25 +64,6 @@ void mp2_free(Map *m)
     memset(m, 0, sizeof(*m));
 }
 
-static void push(Map *m, int *cap, unsigned name, unsigned index, unsigned layer, uint32_t uid)
-{
-    MapPart *p;
-    if ((name >> 2) == 0 || index == 255)
-        return;
-    if (m->num_parts == *cap) {
-        *cap = *cap ? *cap * 2 : 4096;
-        m->parts = realloc(m->parts, (size_t)*cap * sizeof(MapPart));
-        if (!m->parts)
-            die("out of memory reading map");
-    }
-    p = &m->parts[m->num_parts++];
-    p->icn_type = (uint8_t)(name >> 2);
-    p->animated = (uint8_t)(name & 1);
-    p->index = (uint8_t)index;
-    p->layer = (uint8_t)layer;
-    p->uid = uid;
-}
-
 /* Castles, capturable objects, then the info blocks (layout per fheroes2 World::LoadMapMP2). */
 static int mp2_load_tail(const uint8_t *d, size_t len, size_t pos, Map *m)
 {
@@ -158,55 +139,87 @@ int mp2_load(const uint8_t *d, size_t len, Map *m)
     m->w = (int)w;
     m->h = (int)h;
     memcpy(m->info, d, INFO_SIZE);
-    m->tiles = xcalloc((size_t)w * h, sizeof(MapTile));
+    m->tiles = malloc((size_t)w * h * sizeof(MapTile)); /* every field is set below */
+    /* At most two parts per tile and per addon (an addon in several chains: more, then PUSH
+     * grows the array); one allocation, cut to size at the end. */
+    cap = (int)(2 * (w * h + naddons));
+    m->parts = malloc((size_t)cap * sizeof(MapPart));
+    if (!m->tiles || !m->parts)
+        die("out of memory reading map");
 
-    for (i = 0; i < w * h; i++) {
-        const uint8_t *t = tiles + (size_t)i * TILE_SIZE;
-        MapTile *mt = &m->tiles[i];
-        unsigned next = rd_le16(t + 10), guard = 0;
-        int first = m->num_parts, a, b;
-
-        mt->terrain = rd_le16(t);
-        mt->terrain_flags = t[8] & 3;
-        mt->object_type = t[9];
-        mt->quantity = (uint16_t)(((t[5] << 8) + t[4]) >> 3);
-
-        /* Ground part of the tile itself; its layer lives in quantity1's low 2 bits. (PUSHES:
-         * push's own test first: most tiles have no parts, the UIDs are not read then.) */
+    {
+        /* the parts array and its count in locals (the stores into it cannot change them) */
+        MapPart *parts = m->parts, *pp;
+        int np = 0;
+        const uint8_t *t = tiles;
+        MapTile *mt = m->tiles;
+#define PUSH(nm, ix, lay, uidp)                                                                  \
+    do {                                                                                              \
+        if (np == cap) {                                                                              \
+            cap *= 2;                                                                                 \
+            if (!(parts = realloc(parts, (size_t)cap * sizeof(MapPart))))                             \
+                die("out of memory reading map");                                                     \
+        }                                                                                             \
+        pp = &parts[np++];                                                                            \
+        pp->icn_type = (uint8_t)((nm) >> 2);                                                          \
+        pp->index = (uint8_t)(ix);                                                                    \
+        pp->layer = (uint8_t)(lay);                                                                   \
+        pp->animated = (uint8_t)((nm) & 1);                                                           \
+        pp->uid = rd_le32(uidp);                                                                      \
+    } while (0)
+        /* (a part only for a name and an index: most tiles have none, the UIDs are not read then) */
 #define PUSHES(name, index) (((name) >> 2) != 0 && (index) != 255)
-        if (PUSHES(t[2], t[3]))
-            push(m, &cap, t[2], t[3], t[4] & 3, rd_le32(t + 12));
-        /* Addon chain. Addon ground names are stored halved. */
-        while (next && next < naddons && guard++ < 256) {
-            const uint8_t *ad = addons + (size_t)next * ADDON_SIZE;
-            if (PUSHES(ad[2] * 2u, ad[3]))
-                push(m, &cap, ad[2] * 2u, ad[3], ad[4] & 3, rd_le32(ad + 7));
-            next = rd_le16(ad);
-        }
-        /* Top parts: tile's own, then the addon chain's. */
-        if (PUSHES(t[6], t[7]))
-            push(m, &cap, t[6], t[7], L_TOP, rd_le32(t + 16));
-        next = rd_le16(t + 10);
-        guard = 0;
-        while (next && next < naddons && guard++ < 256) {
-            const uint8_t *ad = addons + (size_t)next * ADDON_SIZE;
-            if (PUSHES(ad[5], ad[6]))
-                push(m, &cap, ad[5], ad[6], L_TOP, rd_le32(ad + 11));
-            next = rd_le16(ad);
+        for (i = 0; i < w * h; i++, t += TILE_SIZE, mt++) {
+            unsigned next0 = rd_le16(t + 10), next, guard;
+            int first = np, a, b, ng;
+
+            mt->terrain = rd_le16(t);
+            mt->terrain_flags = t[8] & 3;
+            mt->object_type = t[9];
+            mt->quantity = (uint16_t)(((t[5] << 8) + t[4]) >> 3);
+            /* Ground part of the tile itself; its layer lives in quantity1's low 2 bits. */
+            if (PUSHES(t[2], t[3]))
+                PUSH(t[2], t[3], t[4] & 3, t + 12);
+            /* Addon chain. Addon ground names are stored halved. */
+            for (next = next0, guard = 0; next && next < naddons && guard++ < 256;) {
+                const uint8_t *ad = addons + (size_t)next * ADDON_SIZE;
+                if (PUSHES(ad[2] * 2u, ad[3]))
+                    PUSH(ad[2] * 2u, ad[3], ad[4] & 3, ad + 7);
+                next = rd_le16(ad);
+            }
+            ng = np - first;
+            /* Top parts: tile's own, then the addon chain's. */
+            if (PUSHES(t[6], t[7]))
+                PUSH(t[6], t[7], L_TOP, t + 16);
+            for (next = next0, guard = 0; next && next < naddons && guard++ < 256;) {
+                const uint8_t *ad = addons + (size_t)next * ADDON_SIZE;
+                if (PUSHES(ad[5], ad[6]))
+                    PUSH(ad[5], ad[6], L_TOP, ad + 11);
+                next = rd_le16(ad);
+            }
+            /* Stable sort of the ground parts (pushed before the top ones) by layer, highest
+             * (terrain) first, as the game does. */
+            if (ng > 1) {
+                pp = parts + first;
+                for (a = 1; a < ng; a++) {
+                    MapPart v = pp[a];
+                    for (b = a; b > 0 && pp[b - 1].layer < v.layer; b--)
+                        pp[b] = pp[b - 1];
+                    pp[b] = v;
+                }
+            }
+            mt->first_part = (uint32_t)first;
+            mt->num_parts = (uint16_t)(np - first);
         }
 #undef PUSHES
-
-        /* Stable sort of the ground parts by layer, highest (terrain) first, as the game does. */
-        for (a = first + 1; a < m->num_parts; a++) {
-            MapPart v = m->parts[a];
-            if (v.layer == L_TOP)
-                continue;
-            for (b = a; b > first && m->parts[b - 1].layer != L_TOP && m->parts[b - 1].layer < v.layer; b--)
-                m->parts[b] = m->parts[b - 1];
-            m->parts[b] = v;
-        }
-        mt->first_part = (uint32_t)first;
-        mt->num_parts = (uint16_t)(m->num_parts - first);
+#undef PUSH
+        m->parts = parts;
+        m->num_parts = np;
+    }
+    if (m->num_parts < cap) {
+        MapPart *np = realloc(m->parts, (size_t)(m->num_parts ? m->num_parts : 1) * sizeof(MapPart));
+        if (np)
+            m->parts = np;
     }
     return mp2_load_tail(d, len, (size_t)(addons - d) + (size_t)naddons * ADDON_SIZE, m);
 }

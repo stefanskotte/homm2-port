@@ -70,15 +70,44 @@ const ULONG *fogdraw_full(int index)
     return full && index >= 0 && index < FOG_CLOP_BASE ? full + index * 256 : NULL;
 }
 
+void fogdraw_rows(int index, int *y0, int *y1)
+{
+    static UBYTE rows[FOG_ENTRIES][2], known[FOG_ENTRIES];
+    if (!cells || index < 0 || index >= FOG_ENTRIES) {
+        *y0 = *y1 = 0; /* no fog */
+        return;
+    }
+    if (index < FOG_CLOP_BASE) {
+        *y0 = 0, *y1 = TILE;
+        return;
+    }
+    if (!known[index]) { /* the rows with a mask or shadow bit (the same mirrored) */
+        const ULONG *mask = cells + index * CELL_LONGS + 256, *shadow = mask + 32;
+        int a = 0, b = TILE;
+        while (a < TILE && !mask[a] && !shadow[a])
+            a++;
+        while (b > a && !mask[b - 1] && !shadow[b - 1])
+            b--;
+        rows[index][0] = (UBYTE)a, rows[index][1] = (UBYTE)b;
+        known[index] = 1;
+    }
+    *y0 = rows[index][0], *y1 = rows[index][1];
+}
+
 void fogdraw_tile(ULONG *comp, int index, int flip)
+{
+    fogdraw_tile_rows(comp, index, flip, 0, TILE);
+}
+
+void fogdraw_tile_rows(ULONG *comp, int index, int flip, int y0, int y1)
 {
     const ULONG *c, *img, *mask, *shadow;
     int y;
     if (!cells || index < 0 || index >= FOG_ENTRIES)
         return;
     if (index < FOG_CLOP_BASE) { /* full fog: opaque */
-        c = cells + index * CELL_LONGS;
-        for (y = 0; y < TILE; y++, c += 8) {
+        c = cells + index * CELL_LONGS + y0 * 8;
+        for (y = y0; y < y1; y++, c += 8) {
             ULONG *d = comp + y;
             d[0] = c[0];
             d[32] = c[1];
@@ -92,10 +121,10 @@ void fogdraw_tile(ULONG *comp, int index, int flip)
         return;
     }
     c = flip ? flipped + (index - FOG_CLOP_BASE) * CELL_LONGS : cells + index * CELL_LONGS;
-    img = c;
+    img = c + y0 * 8;
     mask = c + 256;
     shadow = c + 288;
-    for (y = 0; y < TILE; y++, img += 8) {
+    for (y = y0; y < y1; y++, img += 8) {
         ULONG m = mask[y], s = shadow[y], *d = comp + y;
         if (m) {
             ULONG k = ~m;

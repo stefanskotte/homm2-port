@@ -645,18 +645,24 @@ static unsigned part_pass_calc(unsigned icn, unsigned idx, unsigned layer, int *
 #define PP_KNOWN 0x8000
 static uint16_t part_pass_tab[64 * 256];
 
-static unsigned part_pass(const Part *p, int *action)
+static __attribute__((noinline)) unsigned part_pass_fill(unsigned icn, unsigned idx)
+{
+    int act = 0;
+    unsigned opaque = part_pass_calc(icn, idx, 0, &act), clear = part_pass_calc(icn, idx, 2, &act);
+    unsigned v = PP_KNOWN | opaque | (act ? PP_ACTION : 0) | (clear != opaque ? PP_LAYER : 0);
+    part_pass_tab[icn * 256 + idx] = (uint16_t)v;
+    return v;
+}
+
+/* The passability of part p on its layer; *action set for an action object's. */
+static inline unsigned part_pass(const Part *p, int *action)
 {
     unsigned v;
     if (p->icn >= 64)
         return part_pass_calc(p->icn, p->idx, p->layer, action);
     v = part_pass_tab[p->icn * 256 + p->idx];
-    if (!v) {
-        int act = 0;
-        unsigned opaque = part_pass_calc(p->icn, p->idx, 0, &act), clear = part_pass_calc(p->icn, p->idx, 2, &act);
-        v = PP_KNOWN | opaque | (act ? PP_ACTION : 0) | (clear != opaque ? PP_LAYER : 0);
-        part_pass_tab[p->icn * 256 + p->idx] = (uint16_t)v;
-    }
+    if (!v)
+        v = part_pass_fill(p->icn, p->idx);
     if (v & PP_ACTION)
         *action = 1;
     return (v & PP_LAYER) && obj_layer_is_transparent(p->layer) ? DIRECTION_ALL : v & DIRECTION_ALL;
@@ -665,7 +671,7 @@ static unsigned part_pass(const Part *p, int *action)
 static __attribute__((noinline)) unsigned indep_pass(const W *w, int i)
 {
     const WTile *t = &w->t[i];
-    const Part *g = GND(w, i);
+    const Part *g = GND(w, i) + t->ng;
     unsigned pass = DIRECTION_ALL;
     int action = 0, k;
     if (t->main.icn) {
@@ -673,8 +679,8 @@ static __attribute__((noinline)) unsigned indep_pass(const W *w, int i)
         if (action)
             return pass;
     }
-    for (k = t->ng - 1; k >= 0; k--) {
-        pass &= part_pass(&g[k], &action);
+    for (k = t->ng; k > 0; k--) {
+        pass &= part_pass(--g, &action);
         if (action)
             return pass;
     }
@@ -861,43 +867,43 @@ static __attribute__((noinline)) unsigned update_pass(const W *w, int i, int x, 
     return pass;
 }
 
-/* Static PF_* flags. */
+/* Static PF_* flags. A part is "easy" on a transparent layer or as a shadow; the parts are
+ * clear when each is easy or a road, stream or flag, summon-clear when each is easy or a flag. */
 static __attribute__((noinline)) unsigned tile_flags(const W *w, int i)
 {
     const WTile *t = &w->t[i];
-    const Part *g = GND(w, i);
-    unsigned f = 0;
-    int k, clear = 1, summon = 1;
-    if (t->flags & WF_WATER)
-        f |= PF_WATER;
-    if (t->flags & WF_ROAD)
-        f |= PF_ROAD;
-    for (k = -1; k < t->ng; k++) {
-        const Part *p = k < 0 ? &t->main : &g[k];
-        int easy = obj_layer_is_transparent(p->layer) || is_shadow_part(p);
-        if (k < 0 && !p->icn)
-            continue;
-        if (!(p->icn == ICN_ROAD || p->icn == ICN_STREAM || p->icn == ICN_FLAG32 || easy))
-            clear = 0;
-        if (!(p->icn == ICN_FLAG32 || easy))
+    const Part *p = GND(w, i), *e = p + t->ng;
+    unsigned f = ((t->flags & WF_WATER) ? PF_WATER : 0) | ((t->flags & WF_ROAD) ? PF_ROAD : 0), ty = t->type;
+    int clear = 1, summon = 1;
+    if (t->main.icn)
+        p = &t->main, e = GND(w, i) + t->ng; /* the main part first, then the ground */
+    while (p != e) {
+        unsigned icn = p->icn;
+        if (icn != ICN_FLAG32 && !obj_layer_is_transparent(p->layer) && !obj_part_is_shadow(icn, p->idx)) {
             summon = 0;
+            if (icn != ICN_ROAD && icn != ICN_STREAM) {
+                clear = 0;
+                break;
+            }
+        }
+        p = p == &t->main ? GND(w, i) : p + 1;
     }
     if (clear)
         f |= PF_PARTS_CLEAR;
     if (summon)
         f |= PF_SUMMON_PARTS;
-    if (t->type == OBJ_COAST || (t->type != OBJ_HERO && t->type != OBJ_EVENT && !water(w, i) && clear))
+    if (ty == OBJ_COAST || (ty != OBJ_HERO && ty != OBJ_EVENT && !(t->flags & WF_WATER) && clear))
         f |= PF_DISEMBARK;
-    if (t->type == OBJ_BOAT)
+    if (ty == OBJ_BOAT)
         f |= PF_BOAT;
-    if (t->type == OBJ_SHIPWRECK)
+    if (ty == OBJ_SHIPWRECK)
         f |= PF_SHIPWRECK;
     return f;
 }
 
 /* The types fix_mp2_type and update_tile_metadata act on (World::ProcessNewMP2Map's loop, with
  * a main part of ICN_MONS32 or a hero on the tile they may act on any). */
-static int process_type(unsigned type)
+static int process_type_calc(unsigned type)
 {
     switch (type) {
     case OBJ_SKELETON:
@@ -927,6 +933,23 @@ static int process_type(unsigned type)
     default:
         return 0;
     }
+}
+
+/* process_type_calc per type (types are bytes), made at the first use */
+static uint8_t ptype_bits[32];
+static int ptype_ok;
+static int process_type(unsigned type)
+{
+    if (type > 255)
+        return process_type_calc(type);
+    if (!ptype_ok) {
+        unsigned k;
+        for (k = 0; k < 256; k++)
+            if (process_type_calc(k))
+                ptype_bits[k >> 3] |= (uint8_t)(1u << (k & 7));
+        ptype_ok = 1;
+    }
+    return (ptype_bits[type >> 3] >> (type & 7)) & 1;
 }
 
 static __attribute__((noinline)) void process_new(W *w, int i)
@@ -1006,6 +1029,8 @@ static __attribute__((noinline)) void update_loop(const W *w, uint16_t *pass)
             if ((p & D_TOP_RIGHT) && x < ww - 1 && MAYBE_TALL(w, i + 1) && !(indep_pass(w, i + 1) & D_TOP))
                 p &= ~(unsigned)D_TOP_RIGHT;
         } else if (p) {
+            /* update_pass returns p as it is for an action object, a tile without a main part or
+             * with one on a transparent layer, unless a tall object beside it acts first */
             p = update_pass(w, i, x, p);
         }
         pass[i] = (uint16_t)p;

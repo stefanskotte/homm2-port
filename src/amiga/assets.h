@@ -94,4 +94,27 @@ void trace_open(const char *path);
 void trace(const char *what);
 void trace_close(void);
 
+/* The graphics banks read from disk so far: time, count, bytes (statistics). */
+extern ULONG bank_read_us, bank_reads, bank_read_bytes;
+
+/* Rows y0..y1 (excluded) of a composite (8 planes of TILE rows) copied. */
+static inline void comp_copy_rows(ULONG *d, const ULONG *s, int y0, int y1)
+{
+    int p, y;
+    for (p = 0; p < 8; p++, d += TILE, s += TILE)
+        for (y = y0; y < y1; y++)
+            d[y] = s[y];
+}
+
+/* A composite's 256 longwords (1 KB) copied: 8 per pass of a small loop (no CopyMemQuick call,
+ * which was slower for this size). */
+static inline void copy_1k(ULONG *d, const ULONG *s)
+{
+    int k;
+    for (k = 0; k < 32; k++) {
+        d[0] = s[0], d[1] = s[1], d[2] = s[2], d[3] = s[3], d[4] = s[4], d[5] = s[5], d[6] = s[6], d[7] = s[7];
+        d += 8, s += 8;
+    }
+}
+
 #endif
