@@ -93,6 +93,30 @@ static void each_file(const char *dir, void (*fn)(void *u, const struct FileInfo
     UnLock(l);
 }
 
+typedef struct {
+    const char *const *names;
+    int n, found;
+} NameScan;
+
+static void name_file(void *u, const struct FileInfoBlock *fib)
+{
+    NameScan *s = u;
+    int i;
+    for (i = 0; i < s->n; i++)
+        if (!gf_stricmp((const char *)fib->fib_FileName, s->names[i])) {
+            s->found++;
+            return;
+        }
+}
+
+int gf_count_files(const char *dir, const char *const *names, int n)
+{
+    NameScan s;
+    s.names = names, s.n = n, s.found = 0;
+    each_file(dir, name_file, &s);
+    return s.found;
+}
+
 /* ---------------------------------------------------------------- maps */
 
 typedef struct {

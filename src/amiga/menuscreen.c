@@ -253,6 +253,8 @@ int menu_main(void)
     restore_all();
     put("SHNGANIM", 0, 0, 0, TRUE);
     put("SHNGANIM", 1, 0, 0, TRUE); /* ICN::getAnimatedIcnIndex(SHNGANIM, 0, 0) */
+    if (fs_fade_level() < 256)
+        fs_fade_to(256, 16); /* after the credits: fadeInDisplay */
     anim_at = fs_frames();
     fs_flush_input();
     while (result < 0) {
@@ -312,15 +314,12 @@ int menu_main(void)
                 down = -1;
                 fs_flush_input();
                 result = -1;
-            } else if (result == 3) {
-                menu_message("Credits", "This is not in this version yet.", DLG_OK);
-                result = -1;
             } else if (result == 4 && !confirm_quit())
                 result = -1;
         }
     }
     fs_bank_drop("SHNGANIM"); /* 1.1 MB: only the main menu shows it */
-    return result == 0 ? MM_NEW_GAME : result == 1 ? MM_LOAD_GAME : result == 5 ? MM_SETTINGS : MM_QUIT;
+    return result == 0 ? MM_NEW_GAME : result == 1 ? MM_LOAD_GAME : result == 3 ? MM_CREDITS : result == 5 ? MM_SETTINGS : MM_QUIT;
 }
 
 /* ---------------------------------------------------------------- new game / load game */

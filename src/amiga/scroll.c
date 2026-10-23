@@ -14,7 +14,7 @@
  *
  * usage: scroll DIR,X/N,Y/N,MODE/K,BENCH/S,WAIT/N,TRACE/K,BLITSTRIPS/S,SPRITES/S,STILL/S,ANIMTEST/S,MAP/K,LABEL/K,HEROTEST/S,FIGHTTEST/S,CASTLETEST/S,MENUTEST/S,MAPS/K,SAVES/K,STARTTEST/S,LOADINGPIC/S,AITEST/K,AISPEED/N,
  *               SETTINGS/K,HISCORES/K,GAMEOVERTEST/K,KINGDOMTEST/S,OPTIONSTEST/S,HEROSCREENTEST/S,HOTSEAT/N,HOTSEATTEST/S,
- *               ADVTEST/K,CAMPAIGNTEST/S
+ *               ADVTEST/K,CAMPAIGNTEST/S,CREDITSTEST/K
  *   DIR    the installed data (h2conv output): pal.bin ground.bin *.obj panel.bin mini.bin ...
  *          (default PROGDIR:data)
  *   MAP    the original .MP2 map to play at once, without the front end
@@ -72,6 +72,9 @@
  *          (a bonus, the difficulty dialog), the scenario won by script (the computer players
  *          taken off the map), the second scenario's screen, Cancel, the won scenario's save
  *          loaded from Load Game / Campaign, the second scenario started; screenshots
+ *   CREDITSTEST  the credits from the main menu by script (cr_hook): ALL every page held (a
+ *          screenshot each, one of the first fade), then a key; CLICK the first page, then a
+ *          click; the main menu again (a screenshot), quit
  * Videos (video.h, data/video/<NAME>.cdxl): the logos and the intro before the main menu (the Amiga
  * setting intro; not with the test switches), WIN.SMK / LOSE.SMK at the end of a game. The
  * shell variable HOMM2VIDEOTEST=<ms> limits each video to ms with screenshots (and plays the
@@ -129,6 +132,7 @@
 #include "battlegfx.h"
 #include "battlescreen.h"
 #include "castlescreen.h"
+#include "credits.h"
 #include "dialog.h"
 #include "fogdraw.h"
 #include "fpsmeter.h"
@@ -5570,6 +5574,8 @@ static int map_expansion;
 static BOOL have_pol;        /* the Price of Loyalty's data are installed (menu.bin) */
 static BOOL menu_test;
 static BOOL hs_test;         /* HOTSEATTEST */
+static const char *cr_test;  /* CREDITSTEST: ALL or CLICK */
+static int cr_hook(void *user, int phase, FsInput *in);
 static void apply_settings(void);
 static BOOL fixed_seed;      /* the test rig: the same game every run */
 static BOOL game_is_open;
@@ -6274,6 +6280,8 @@ static int front_end(WorldSetup *setup, char *path, ULONG size)
         fs_set_hook(mt_hook, NULL);
     else if (start_test)
         fs_set_hook(start_hook, NULL);
+    else if (cr_test)
+        fs_set_hook(cr_hook, NULL);
     else if (ut_steps)
         fs_set_hook(ut_hook, NULL);
     campaign.active = 0; /* the main menu: no campaign scenario is being played */
@@ -6303,6 +6311,10 @@ static int front_end(WorldSetup *setup, char *path, ULONG size)
         else if (r == MM_SETTINGS) { /* fheroes2::openGameSettings: the Amiga settings */
             if (options_amiga(apply_settings))
                 Printf("settings written: %s\n", (ULONG)(settings_save() ? "ok" : "FAILED"));
+        } else if (r == MM_CREDITS) { /* Game::ShowCredits( true ), then the main menu's music */
+            credits_show(data_dir, maps_dir, have_pol);
+            memory_report("credits");
+            music_play(MUS_MAINMENU);
         } else if (r == MM_NEW_GAME) {
             if (!(players = menu_game_type(FALSE)))
                 continue;
@@ -7008,6 +7020,89 @@ static void hs_adventure(LONG *vx, LONG *vy, int mode)
         pending = G_QUIT;
         break;
     }
+}
+
+/* ---------------------------------------------------------------- CREDITSTEST */
+
+/* The main menu (a screenshot, Credits clicked); the first page halfway faded in and each page
+ * held (screenshots); with ALL after the last page a key, with CLICK after the first a click;
+ * the main menu again (a screenshot), Esc, Yes. */
+static struct {
+    int step, frames, shot_page;
+} cr = { 0, 0, -1 };
+
+static int cr_hook(void *user, int phase, FsInput *in)
+{
+    enum { CR_MENU, CR_CLICKED, CR_CREDITS, CR_RELEASE, CR_MENU_AFTER, CR_QUIT };
+    char l[16];
+    BOOL all = !gf_stricmp(cr_test, "ALL");
+    (void)user;
+    memset(in, 0, sizeof *in);
+    if (++cr.frames > 30000) { /* stuck: leave */
+        in->kind = FS_IN_KEY, in->code = FS_K_ESC;
+        return 1;
+    }
+    switch (cr.step) {
+    case CR_MENU:
+    case CR_MENU_AFTER:
+        if (phase != MS_PHASE_MAIN || cr.frames < 50) /* after the fade in */
+            return 0;
+        ut_shot(cr.step == CR_MENU ? "menu" : "menu-after");
+        if (cr.step == CR_MENU_AFTER) {
+            cr.step = CR_QUIT;
+            in->kind = FS_IN_KEY, in->code = FS_K_ESC;
+            return 1;
+        }
+        if (!menu_pos(MP_MAIN_BUTTON, 3, &in->x, &in->y))
+            return 0;
+        cr.step = CR_CLICKED;
+        in->kind = FS_IN_DOWN; /* one input a frame: the release follows */
+        return 1;
+    case CR_CLICKED:
+        if (phase == MS_PHASE_MAIN) {
+            in->kind = FS_IN_UP, in->x = fs_mouse_x(), in->y = fs_mouse_y();
+            return 1;
+        }
+        cr.frames = 0;
+        cr.step = CR_CREDITS;
+        return 0;
+    case CR_CREDITS:
+        if (phase == CR_PHASE_FADE && credits_page() == 0 && cr.shot_page < 0 && cr.frames == 60) {
+            ut_shot("fade"); /* the first page at about a third of its brightness */
+            return 0;
+        }
+        if (phase != CR_PHASE_PAGE)
+            return 0;
+        if (credits_page() != cr.shot_page) {
+            snprintf(l, sizeof l, "page-%02d", credits_page() + 1);
+            ut_shot(l);
+            cr.shot_page = credits_page();
+            Printf("credits test: page %ld of %ld\n", (LONG)cr.shot_page + 1, (LONG)credits_pages());
+            return 0;
+        }
+        if (all && cr.shot_page < credits_pages() - 1)
+            return 0;
+        cr.frames = 0;
+        if (all) {
+            cr.step = CR_MENU_AFTER;
+            in->kind = FS_IN_KEY, in->code = 0x40; /* Space */
+            return 1;
+        }
+        cr.step = CR_RELEASE;
+        in->kind = FS_IN_DOWN, in->x = 320, in->y = 240;
+        return 1;
+    case CR_RELEASE:
+        cr.step = CR_MENU_AFTER;
+        cr.frames = 0;
+        in->kind = FS_IN_UP, in->x = 320, in->y = 240;
+        return 1;
+    case CR_QUIT:
+        if (phase != MS_PHASE_DIALOG || !fs_dialog_button_pos(DLG_BUTTON_YES, &in->x, &in->y))
+            return 0;
+        in->kind = cr.frames & 1 ? FS_IN_UP : FS_IN_DOWN;
+        return 1;
+    }
+    return 0;
 }
 
 /* ---------------------------------------------------------------- the menu test's script */
@@ -7799,7 +7894,7 @@ int main(void)
     static const char tmpl[] = "DIR,X/N,Y/N,MODE/K,BENCH/S,WAIT/N,TRACE/K,BLITSTRIPS/S,SPRITES/S,STILL/S,ANIMTEST/S,MAP/K,LABEL/K,"
                                "HEROTEST/S,FIGHTTEST/S,CASTLETEST/S,MENUTEST/S,MAPS/K,SAVES/K,STARTTEST/S,LOADINGPIC/S,AITEST/K,AISPEED/N,"
                                "SETTINGS/K,GAMEOVERTEST/K,KINGDOMTEST/S,OPTIONSTEST/S,HISCORES/K,HEROSCREENTEST/S,HOTSEAT/N,HOTSEATTEST/S,"
-                               "ADVTEST/K,CAMPAIGNTEST/S";
+                               "ADVTEST/K,CAMPAIGNTEST/S,CREDITSTEST/K";
     LONG args[40] = { 0 };
     struct RDArgs *rda = ReadArgs(tmpl, args, NULL);
     LONG vx = 0, vy = 0;
@@ -7841,7 +7936,8 @@ int main(void)
         if (GetVar((STRPTR)"HOMM2FIXEDSEED", (STRPTR)v, sizeof v, GVF_GLOBAL_ONLY) > 0)
             fixed_seed = TRUE;
     }
-    if (args[24] || args[25] || args[26] || hs_test)
+    cr_test = (const char *)args[33];
+    if (args[24] || args[25] || args[26] || hs_test || cr_test)
         ut_prefix = args[12] ? (const char *)args[12] : "";
     if (args[32]) /* CAMPAIGNTEST */
         camp_test_init(args[12] ? (const char *)args[12] : "");
@@ -7961,7 +8057,7 @@ int main(void)
 
     /* Without MAP: the videos (unless the settings say no, or a test runs) and the front end
      * (fheroes2 Game::runMainGameLoop). */
-    if (!args[11] && settings_get(SET_INTRO) && (!(menu_test || start_test || hs_test) || video_test_ms()) && !camp_steps)
+    if (!args[11] && settings_get(SET_INTRO) && (!(menu_test || start_test || hs_test || cr_test) || video_test_ms()) && !camp_steps)
         play_intro();
     next = args[11] ? G_PLAY_MAP : G_NEW_GAME;
     while (next != G_QUIT) {

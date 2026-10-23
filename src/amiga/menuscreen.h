@@ -38,8 +38,10 @@ enum {
 void menu_background_main(void);
 
 /* The main menu (Game::MainMenu). MM_SETTINGS: the door on the left (fheroes2's settings
- * area) or T: the caller opens the Amiga settings (optionscreen.h) and the menu again. */
-enum { MM_NEW_GAME, MM_LOAD_GAME, MM_QUIT, MM_SETTINGS };
+ * area) or T: the caller opens the Amiga settings (optionscreen.h) and the menu again.
+ * MM_CREDITS: the caller shows the credits (credits.h) and the menu again, which fades the
+ * screen back in. */
+enum { MM_NEW_GAME, MM_LOAD_GAME, MM_QUIT, MM_SETTINGS, MM_CREDITS };
 int menu_main(void);
 /* New Game / Load Game: Standard, Campaign (below), Multi-Player (Game::NewMulti: Hot Seat,
  * then for a new game Game::SelectCountPlayers' 2..6 players; Network not available), Cancel.

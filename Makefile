@@ -8,6 +8,8 @@
 #   make launchtest the launcher (the installed Heroes2) and the startup timings
 #   make menutest   the front end and the file menu, scripted: new game, a turn, save, new game,
 #                   load (checked), memory before and after (screenshots in emu/shots/menu-*.png)
+#   make creditstest  the main menu's credits, scripted: every page, then again left by a click
+#                   (screenshots in emu/shots/cr-all-*.png, cr-click-*.png)
 #   make profile    the sampling profiler on the rig: PROFTEST=tests/<x>.autorun, PROFMODE=zone (the
 #                   screens' frame work) | all | focus (prof_focus_begin/end), PROFHZ; per function
 #                   and per hot instruction in build/prof/*.map (tools/profmap.py; src/amiga/profile.h)
@@ -49,6 +51,8 @@ SCROLL_SRC := src/amiga/scroll.c src/amiga/assets.c src/conv/mp2.c src/conv/io.c
 SCROLL_SRC += src/amiga/video.c
 # The campaign screens (campaignscreen.h).
 SCROLL_SRC += src/amiga/campaignscreen.c
+# The credits (credits.h).
+SCROLL_SRC += src/amiga/credits.c
 # The game CD's music (copied to the hard disk, or played by the drive).
 SCROLL_SRC += src/amiga/cdmusic.c src/conv/cdscsi.c
 # PROFILE=1: the sampling profiler (src/amiga/profile.h) in the game and in battleplay; see
@@ -69,7 +73,7 @@ comma := ,
 prof_map = $(if $(filter 1,$(PROFILE)),-Wl$(comma)-Map=$(1).map)
 AMIGA_H  := $(wildcard src/amiga/*.h) $(wildcard src/game/*.h) src/common/layout.h src/common/h2ca.h src/conv/cdscsi.h
 
-all: build/host/h2conv build/hd/scroll build/hd/h2conv build/host/h2sound build/hd/h2sound build/hd/Heroes2
+all: build/host/h2conv build/hd/scroll build/hd/h2conv build/host/h2sound build/hd/h2sound build/hd/Heroes2 build/hd/battleplay
 
 build/host/h2conv: $(CONV_SRC) $(wildcard src/conv/*.h) src/common/layout.h
 	@mkdir -p $(dir $@)
@@ -242,6 +246,12 @@ herotest: all
 # The front end and the in-game file menu (src/amiga/menuscreen.c), by script, with screenshots.
 menutest: all
 	emu/run.sh tests/menu.autorun 1500 menu
+
+# The credits (src/amiga/credits.c) from the main menu by script: every page held and its
+# screenshot, a key, the main menu again; then once more, the first page left by a click
+# (memory at exit). Screenshots in emu/shots/cr-all-*.png, cr-click-*.png.
+creditstest: all
+	emu/run.sh tests/credits.autorun 900 cr
 
 # The castle screen (src/amiga/castlescreen.c): build and recruit by script, with screenshots.
 castletest: all
@@ -422,4 +432,4 @@ build/host/campaigntest: src/game/tools/campaigntest.c $(wildcard src/game/*.c) 
 	$(HOSTCC) $(HOSTCFLAGS) -o $@ src/game/tools/campaigntest.c $(wildcard src/game/*.c) src/conv/mp2.c src/conv/io.c
 .PHONY: campaigntest
 
-.PHONY: loadbenchtest profile membenchtest $(PHONY_CDA) qinfotest advtest hotseattest optionstest fpstest battleopts heroscreentest battletest battleplay battlespells battlesiege soundtest all convert scrolltest herotest castletest menutest launchtest package installtest clean
+.PHONY: creditstest loadbenchtest profile membenchtest $(PHONY_CDA) qinfotest advtest hotseattest optionstest fpstest battleopts heroscreentest battletest battleplay battlespells battlesiege soundtest all convert scrolltest herotest castletest menutest launchtest package installtest clean

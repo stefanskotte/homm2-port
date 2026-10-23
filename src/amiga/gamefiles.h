@@ -40,6 +40,8 @@ BOOL gf_make_dir(const char *dir);
 BOOL gf_exists(const char *path);
 /* File names compared without case (as AmigaDOS does). */
 int gf_stricmp(const char *a, const char *b);
+/* How many files of dir have one of the n names (compared without case). */
+int gf_count_files(const char *dir, const char *const *names, int n);
 
 /* A whole file (AllocVec'ed, free with FreeVec), NULL if it cannot be read. */
 UBYTE *gf_read(const char *path, ULONG *len);

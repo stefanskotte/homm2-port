@@ -69,7 +69,9 @@ void menu_write(Agg *const *aggs, int naggs, const Quant *q, const char *(*outpa
                                         "CTRACK03", "CTRACK04", "CTRACK05", "CTRACK06" };
     /* the expansion's campaigns (HEROES2X.AGG): their screens, the campaign choice */
     static const char *const pol_icns[] = { "X_CMPBKG", "X_CMPEXT", "X_CMPBTN", "X_TRACK1", "X_TRACK2", "X_TRACK3", "X_TRACK4",
-                                            "X_IVY", "X_LOADCM" };
+                                            "X_IVY", "X_LOADCM",
+                                            /* the credits' Price of Loyalty pages */
+                                            "CBKGGRAV" };
     unsigned long bytes = 0;
     unsigned i;
     OutBuf o;

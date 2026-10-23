@@ -129,6 +129,13 @@ void fs_message(const DlgSpec *spec);
 BOOL fs_is_open(void);
 /* The mouse pointer sprite on the screen or not (a loading screen has none). */
 void fs_set_pointer(BOOL on);
+BOOL fs_pointer(void);
+/* The palette faded: level 0 (black) .. 256 (the palette of fs_open), the colour registers
+ * set at once (the copper's colour 0 and cycling entries from the next frame). fs_open starts
+ * at 256. fs_fade_to: from the level now to level in frames display frames (fs_frame each). */
+void fs_fade(int level);
+int fs_fade_level(void);
+void fs_fade_to(int level, int frames);
 /* The whole composite into both buffers and shown, without waiting for a frame: a picture
  * for the display before display_open (it is shown from its first frame on). */
 void fs_present(void);

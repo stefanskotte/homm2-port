@@ -44,6 +44,7 @@ static UWORD *blank_mem;
 static FsSurf comp, back_surf;
 static int back;
 static UWORD cycle_hi[18], cycle_lo[18], color0_hi, color0_lo;
+static int fade_level = 256; /* fs_fade */
 static ULONG frame0;
 
 static Bank banks[MAX_BANKS];
@@ -539,6 +540,47 @@ static void build_list(UWORD *list, UBYTE *buf, int field)
     cop_end(&c);
 }
 
+/* Colour 0 and the cycling entries the copper lists load, from palette p. */
+static void copper_colours(const UBYTE *p)
+{
+    int i;
+    color0_hi = (UWORD)(((p[0] & 0xF0) << 4) | (p[1] & 0xF0) | (p[2] >> 4));
+    color0_lo = (UWORD)(((p[0] & 0x0F) << 8) | ((p[1] & 0x0F) << 4) | (p[2] & 0x0F));
+    for (i = 1; i <= 17; i++) {
+        const UBYTE *c = p + i * 3;
+        cycle_hi[i] = (UWORD)(((c[0] & 0xF0) << 4) | (c[1] & 0xF0) | (c[2] >> 4));
+        cycle_lo[i] = (UWORD)(((c[0] & 0x0F) << 8) | ((c[1] & 0x0F) << 4) | (c[2] & 0x0F));
+    }
+}
+
+void fs_fade(int level)
+{
+    static UBYTE p[768];
+    int i;
+    if (level < 0)
+        level = 0;
+    if (level > 256)
+        level = 256;
+    fade_level = level;
+    for (i = 0; i < 768; i++)
+        p[i] = (UBYTE)((palette[i] * (UWORD)level) >> 8);
+    copper_colours(p);
+    display_palette(p);
+}
+
+int fs_fade_level(void) { return fade_level; }
+
+void fs_fade_to(int level, int frames)
+{
+    int from = fade_level, i;
+    for (i = 1; i < frames && fade_level != level; i++) {
+        fs_frame();
+        fs_fade(from + (level - from) * i / frames);
+    }
+    fs_frame();
+    fs_fade(level);
+}
+
 static void show_buffer(int b)
 {
     build_list(lists[b][0], chip_mem[b], 0);
@@ -804,6 +846,7 @@ void fs_message(const DlgSpec *spec)
 BOOL fs_is_open(void) { return opened; }
 
 void fs_set_pointer(BOOL on) { use_pointer = on; }
+BOOL fs_pointer(void) { return use_pointer; }
 
 /* Rows y0 .. y0 + h of the composite shown at once, the rest of the screen black: a small
  * chip buffer and a copper list that turns the planes on for those lines only (a loading
@@ -921,7 +964,7 @@ static void release(void)
 
 BOOL fs_open(const char *dir, const UBYTE *pal_rgb, BOOL pointer)
 {
-    int b, k, p;
+    int b, k;
     if (opened)
         return TRUE;
     data_dir = dir;
@@ -948,13 +991,8 @@ BOOL fs_open(const char *dir, const UBYTE *pal_rgb, BOOL pointer)
     KeymapBase = OpenLibrary("keymap.library", 37);
     opened = TRUE;
     CopyMem((APTR)pal_rgb, palette, 768);
-    color0_hi = (UWORD)(((palette[0] & 0xF0) << 4) | (palette[1] & 0xF0) | (palette[2] >> 4));
-    color0_lo = (UWORD)(((palette[0] & 0x0F) << 8) | ((palette[1] & 0x0F) << 4) | (palette[2] & 0x0F));
-    for (p = 1; p <= 17; p++) {
-        const UBYTE *c = palette + p * 3;
-        cycle_hi[p] = (UWORD)(((c[0] & 0xF0) << 4) | (c[1] & 0xF0) | (c[2] >> 4));
-        cycle_lo[p] = (UWORD)(((c[0] & 0x0F) << 8) | ((c[1] & 0x0F) << 4) | (c[2] & 0x0F));
-    }
+    copper_colours(palette);
+    fade_level = 256;
     display_palette(palette);
     back = 0;
     /* What is shown stays until the first frame: the screens draw everything at once (and mark
