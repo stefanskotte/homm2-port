@@ -112,7 +112,9 @@ typedef struct {
 } MonsterInfo;
 
 /* Entry for a monster id; ids out of range give the UNKNOWN entry. */
-const MonsterInfo *monster_info(unsigned id);
+extern const MonsterInfo monster_table[]; /* MON_COUNT entries; use monster_info */
+/* inline: the battle AI asks for it in its inner loops */
+static inline const MonsterInfo *monster_info(unsigned id) { return &monster_table[id < MON_COUNT ? id : MON_UNKNOWN]; }
 unsigned monster_count(void); /* MON_COUNT, pseudo monsters included */
 
 /* Monster::isValid: a real monster (not UNKNOWN, not a random placeholder). */

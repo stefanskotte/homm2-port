@@ -13,6 +13,7 @@
 static UBYTE *fog_file;
 static const ULONG *cells;  /* FOG_ENTRIES cells as in the file */
 static ULONG *flipped;      /* the CLOP cells mirrored */
+static ULONG *full;         /* the full fog cells as composites (FOG_CLOP_BASE x 256) */
 static UWORD ncells;
 
 static ULONG reverse32(ULONG v)
@@ -45,6 +46,9 @@ BOOL fogdraw_load(const char *dir)
     }
     for (i = 0; i < n; i++)
         flipped[i] = reverse32(cells[FOG_CLOP_BASE * CELL_LONGS + i]);
+    if ((full = AllocVec(FOG_CLOP_BASE * 1024UL, MEMF_ANY)))
+        for (i = 0; i < FOG_CLOP_BASE; i++)
+            fogdraw_tile(full + i * 256, (int)i, 0);
     return TRUE;
 }
 
@@ -52,11 +56,18 @@ void fogdraw_free(void)
 {
     if (flipped)
         FreeVec(flipped);
+    FreeVec(full);
+    full = NULL;
     if (fog_file)
         FreeVec(fog_file);
     flipped = NULL;
     fog_file = NULL;
     cells = NULL;
+}
+
+const ULONG *fogdraw_full(int index)
+{
+    return full && index >= 0 && index < FOG_CLOP_BASE ? full + index * 256 : NULL;
 }
 
 void fogdraw_tile(ULONG *comp, int index, int flip)

@@ -14,5 +14,7 @@ void fogdraw_free(void);
  * pixels darken it (plane 7 set). Cells 0..3 (full fog) overwrite the whole composite, so
  * a tile whose fog direction is DIRECTION_ALL need not be composed at all. */
 void fogdraw_tile(ULONG *comp, int index, int flip);
+/* Full fog cell index (< 4) as a whole composite, NULL for other cells or none loaded. */
+const ULONG *fogdraw_full(int index);
 
 #endif

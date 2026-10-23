@@ -13,6 +13,7 @@
 
 #include <exec/types.h>
 
+#include "assets.h"
 #include "ring.h"
 
 BOOL comp_init(void); /* after load_assets() */
@@ -20,8 +21,30 @@ void comp_free(void);
 /* The composite of map tile (tx, ty), composed on first use; a blank one outside the map. */
 const ULONG *comp_get(LONG tx, LONG ty);
 ULONG comp_composed(void); /* how many have been composed so far */
+/* Would comp_get(tx, ty) return the composite without composing it? */
+BOOL comp_ready(LONG tx, LONG ty);
+/* Is (tx, ty) under the fog all over (its picture the cloud, whatever its parts do)? */
+BOOL comp_fogged(LONG tx, LONG ty);
+/* Compose animated tile (tx, ty) for the next tick now (spare time), so that the tick only
+ * copies it; FALSE if there was nothing to do (not animated, ready, or no room). */
+BOOL comp_prepare(LONG tx, LONG ty);
+BOOL comp_prepared(LONG tx, LONG ty); /* nothing for comp_prepare to do */
+/* Make the mover-free layers of tile (tx, ty) now (spare time) if a mover can come there;
+ * FALSE if there was nothing to do. */
+BOOL comp_layer_build(LONG tx, LONG ty);
+/* A mover's next state composed ahead (a walking hero's next frame, in the frame between two
+ * steps): the caller has put that state into the movers for the call; tag says which mover.
+ * When it comes, comp_take_step puts the prepared composite in (FALSE: none, the tile is
+ * marked to be composed as comp_dirty does). Any change to the tile meanwhile drops it. */
+BOOL comp_prepare_step(LONG tx, LONG ty, UWORD tag, UWORD ahead); /* ahead 1: for the next tick */
+BOOL comp_take_step(LONG tx, LONG ty, UWORD tag);
 void comp_set_tick(ULONG tick);
-BOOL comp_animated(LONG tx, LONG ty); /* does the tile change with the tick? */
+/* Does the tile change with the tick? (inline: the frame loops ask it for every tile in view) */
+extern UBYTE *comp_anim_map;
+static inline BOOL comp_animated(LONG tx, LONG ty)
+{
+    return tx >= 0 && ty >= 0 && tx < map_w && ty < map_h && comp_anim_map[ty * map_w + tx];
+}
 
 /* Objects that move (heroes, later boats) are drawn into the composites too, piece by piece
  * per tile in the game's layer order (fheroes2 GameArea::Redraw's "tile-unfit" objects), so
@@ -46,6 +69,12 @@ BOOL comp_set_movers(const Mover *m, UWORD n); /* FALSE: out of memory */
 void comp_mover_moved(UWORD i, LONG otx, LONG oty);
 /* Tiles touched by a mover, inclusive. */
 void comp_mover_tiles(const Mover *m, LONG *tx0, LONG *ty0, LONG *tx1, LONG *ty1);
+/* The tiles that look different when mover a becomes b on the same tile: those of the pieces
+ * (body, flag, shadow) that changed, in both states; all of both when more than the pieces
+ * changed. FALSE: nothing changed. */
+BOOL comp_mover_changed_tiles(const Mover *a, const Mover *b, LONG *tx0, LONG *ty0, LONG *tx1, LONG *ty1);
+/* Do a and b draw the same (every field equal; padding bytes left out)? */
+BOOL comp_mover_same(const Mover *a, const Mover *b);
 /* The selected hero's route: per map tile the sprite id + 1 of its mark, 0 for none. The
  * marks go over everything (fheroes2 draws them last). NULL for no route. */
 void comp_set_marks(const UWORD *marks);

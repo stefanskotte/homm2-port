@@ -18,7 +18,7 @@
 /* name, plural, race, level, rnd_level, attack, defense, dmg_min, dmg_max, hp, speed, shots,
  * growth, gold, res, res_amount, flags, weak, magic_resist, spell_chance, spell, upgrade,
  * strength100 */
-static const MonsterInfo monsters[MON_COUNT] = {
+const MonsterInfo monster_table[MON_COUNT] = {
     { "Unknown Monster", "Unknown Monsters", R_NONE, 0, 0, 0, 0, 0, 0, 0, SPD_VERYSLOW, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, /* UNKNOWN 0.0000 */
     { "Peasant", "Peasants", R_KNIGHT, 1, 1, 1, 1, 1, 1, 1, SPD_VERYSLOW, 0, 12, 20, 0, 0, 0, 0, 0, 0, 0, 1, 80 }, /* PEASANT 0.8000 */
     { "Archer", "Archers", R_KNIGHT, 2, 1, 5, 3, 2, 3, 10, SPD_VERYSLOW, 12, 8, 150, 0, 0, 0, 0, 0, 0, 0, 3, 600 }, /* ARCHER 6.0000 */
@@ -93,11 +93,6 @@ static const MonsterInfo monsters[MON_COUNT] = {
     { "Random Monster 4", "Random Monsters 4", R_NONE, 4, 4, 0, 0, 0, 0, 0, SPD_VERYSLOW, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 71, 0 }, /* RANDOM_MONSTER_LEVEL_4 0.0000 */
 };
 
-const MonsterInfo *monster_info(unsigned id)
-{
-    return &monsters[id < MON_COUNT ? id : MON_UNKNOWN];
-}
-
 unsigned monster_count(void)
 {
     return MON_COUNT;
@@ -141,10 +136,10 @@ unsigned monster_rand(unsigned rnd_level, uint32_t *seed)
     if (rnd_level == 0 || rnd_level > 4)
         return rnd_range(seed, MON_PEASANT, MON_WATER_ELEMENT);
     for (id = MON_PEASANT; id <= MON_WATER_ELEMENT; id++)
-        n += monsters[id].rnd_level == rnd_level;
+        n += monster_table[id].rnd_level == rnd_level;
     pick = rnd_range(seed, 0, n - 1);
     for (id = MON_PEASANT; id <= MON_WATER_ELEMENT; id++)
-        if (monsters[id].rnd_level == rnd_level && pick-- == 0)
+        if (monster_table[id].rnd_level == rnd_level && pick-- == 0)
             return id;
     return MON_UNKNOWN; /* not reached */
 }
@@ -168,7 +163,7 @@ unsigned monster_rnd_size(unsigned id, uint32_t *seed)
         r = 16; break;
     case MON_CAVALRY: case MON_CHAMPION: r = 18; break;
     case MON_PALADIN: case MON_CRUSADER: case MON_CYCLOPS: case MON_PHOENIX: r = 12; break;
-    default: r = per_level[monsters[id].level]; break;
+    default: r = per_level[monster_table[id].level]; break;
     }
     return r > 1 ? rnd_range(seed, r / 2, r) : 1;
 }

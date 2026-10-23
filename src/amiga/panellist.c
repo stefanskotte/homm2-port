@@ -21,6 +21,19 @@
 static Canvas cv;   /* the panel, as a canvas */
 static UBYTE *save; /* the two columns as the converter left them: 8 planes */
 static UWORD save_bpr, save_h;
+/* The list is drawn into fcv, a fast RAM copy of the two columns (the save layout, the
+ * panel's coordinates less LX, LIST_Y), and only the bytes that changed go to the panel's
+ * chip RAM (shown: what is there). Byte-wise read-modify-writes in chip RAM cost about 2 us
+ * each on the 68030. */
+#define LX (UI_PANEL_PLANE_X + LIST_X)
+static Canvas fcv;
+static UBYTE *shown;
+static BOOL shown_ok; /* FALSE: the panel may have been drawn over, write all */
+
+void panellist_invalidate(void)
+{
+    shown_ok = FALSE;
+}
 
 BOOL panellist_init(UBYTE *const planes[8], UWORD bpr, UWORD height)
 {
@@ -33,12 +46,20 @@ BOOL panellist_init(UBYTE *const planes[8], UWORD bpr, UWORD height)
     cv.h = height;
     save_bpr = (CASTLE_DX + COL_W) / 8 + 1;
     save_h = LIST_SLOTS * SLOT_H;
-    if (!(save = AllocVec((ULONG)save_bpr * save_h * 8, MEMF_ANY)))
+    if (!(save = AllocVec((ULONG)save_bpr * save_h * 8 * 3, MEMF_ANY)))
         return FALSE;
     for (p = 0; p < 8; p++)
         for (y = 0; y < save_h; y++)
-            CopyMem(planes[p] + (ULONG)(LIST_Y + y) * bpr + (UI_PANEL_PLANE_X + LIST_X) / 8,
-                    save + ((ULONG)p * save_h + y) * save_bpr, save_bpr);
+            CopyMem(planes[p] + (ULONG)(LIST_Y + y) * bpr + LX / 8, save + ((ULONG)p * save_h + y) * save_bpr, save_bpr);
+    shown = save + (ULONG)save_bpr * save_h * 8;
+    CopyMem(save, shown, (ULONG)save_bpr * save_h * 8);
+    for (p = 0; p < 8; p++)
+        fcv.plane[p] = shown + (ULONG)save_bpr * save_h * 8 + (ULONG)p * save_h * save_bpr;
+    fcv.bpr = save_bpr;
+    fcv.w = (UWORD)(save_bpr * 8);
+    fcv.h = save_h;
+    fcv.mem = NULL;
+    shown_ok = FALSE;
     return TRUE;
 }
 
@@ -67,20 +88,37 @@ static UBYTE marker_colour(void)
 static void marker(WORD x, WORD y)
 {
     UBYTE c = marker_colour();
-    rect_fill(cv.plane, cv.bpr, x, y, MARK_W, 1, c);
-    rect_fill(cv.plane, cv.bpr, x, (WORD)(y + MARK_H - 1), MARK_W, 1, c);
-    rect_fill(cv.plane, cv.bpr, x, y, 1, MARK_H, c);
-    rect_fill(cv.plane, cv.bpr, (WORD)(x + MARK_W - 1), y, 1, MARK_H, c);
+    x -= LX, y -= LIST_Y;
+    rect_fill(fcv.plane, fcv.bpr, x, y, MARK_W, 1, c);
+    rect_fill(fcv.plane, fcv.bpr, x, (WORD)(y + MARK_H - 1), MARK_W, 1, c);
+    rect_fill(fcv.plane, fcv.bpr, x, y, 1, MARK_H, c);
+    rect_fill(fcv.plane, fcv.bpr, (WORD)(x + MARK_W - 1), y, 1, MARK_H, c);
 }
 
-static void restore(void)
+/* Bytes b0..b0+nb of rows y0..y0+h of fcv: as the converter left them, and to the panel
+ * where they changed (all when !shown_ok). */
+static void restore(UWORD b0, UWORD nb, UWORD y0, UWORD h)
 {
     int p;
     UWORD y;
     for (p = 0; p < 8; p++)
-        for (y = 0; y < save_h; y++)
-            CopyMem(save + ((ULONG)p * save_h + y) * save_bpr,
-                    cv.plane[p] + (ULONG)(LIST_Y + y) * cv.bpr + (UI_PANEL_PLANE_X + LIST_X) / 8, save_bpr);
+        for (y = y0; y < y0 + h; y++)
+            CopyMem(save + ((ULONG)p * save_h + y) * save_bpr + b0, fcv.plane[p] + (ULONG)y * save_bpr + b0, nb);
+}
+
+static void flush(UWORD b0, UWORD nb, UWORD y0, UWORD h)
+{
+    int p;
+    UWORD y, b;
+    for (p = 0; p < 8; p++)
+        for (y = y0; y < y0 + h; y++) {
+            const UBYTE *f = fcv.plane[p] + (ULONG)y * save_bpr;
+            UBYTE *sh = shown + ((ULONG)p * save_h + y) * save_bpr;
+            UBYTE *d = cv.plane[p] + (ULONG)(LIST_Y + y) * cv.bpr + LX / 8;
+            for (b = b0; b < b0 + nb; b++)
+                if (f[b] != sh[b] || !shown_ok)
+                    d[b] = sh[b] = f[b];
+        }
 }
 
 /* fheroes2 Heroes::PortraitRedraw(PORT_SMALL): bars background, the movement bar (one pixel
@@ -94,12 +132,13 @@ static void draw_hero(const ListHero *h, WORD x, WORD y)
         mob = 25;
     if (mana > 25)
         mana = 25;
-    canvas_sprite(&cv, BANK_PORTXTRA, 0, x, y, FALSE);
+    x -= LX, y -= LIST_Y;
+    canvas_sprite(&fcv, BANK_PORTXTRA, 0, x, y, FALSE);
     if (mob)
-        canvas_sprite(&cv, BANK_MOBILITY, mob, x, (WORD)(y + sprites[sprite_id(BANK_MOBILITY, mob)].oy), FALSE);
-    canvas_sprite(&cv, BANK_MINIPORT, (UWORD)PORTRAIT_INDEX(h->portrait), (WORD)(x + 8), y, FALSE);
+        canvas_sprite(&fcv, BANK_MOBILITY, mob, x, (WORD)(y + sprites[sprite_id(BANK_MOBILITY, mob)].oy), FALSE);
+    canvas_sprite(&fcv, BANK_MINIPORT, (UWORD)PORTRAIT_INDEX(h->portrait), (WORD)(x + 8), y, FALSE);
     if (mana)
-        canvas_sprite(&cv, BANK_MANA, mana, (WORD)(x + 8 + pw + 2), (WORD)(y + sprites[sprite_id(BANK_MANA, mana)].oy), FALSE);
+        canvas_sprite(&fcv, BANK_MANA, mana, (WORD)(x + 8 + pw + 2), (WORD)(y + sprites[sprite_id(BANK_MANA, mana)].oy), FALSE);
 }
 
 /* fheroes2 getCastleIcnIndex. */
@@ -108,23 +147,47 @@ static UWORD castle_icon(WORD race, BOOL is_castle)
     return (UWORD)((race >= 0 && race < 6 ? race : 0) + (is_castle ? 9 : 15));
 }
 
+/* Only the slots whose hero, castle or frame changed are drawn again (a hero's movement bar
+ * shrinks at every step); each slot keeps to its 64 x 32 pixels. */
 void panellist_draw(const ListHero heroes[LIST_SLOTS], const ListCastle castles[LIST_SLOTS], int sel_hero, int sel_castle)
 {
+    static ListHero last_h[LIST_SLOTS];
+    static ListCastle last_c[LIST_SLOTS];
+    static int last_sh, last_sc;
     int i;
     WORD px = UI_PANEL_PLANE_X + LIST_X;
-    restore();
     for (i = 0; i < LIST_SLOTS; i++) {
         WORD y = (WORD)(LIST_Y + i * SLOT_H);
-        if (heroes[i].portrait >= 0)
-            draw_hero(&heroes[i], (WORD)(px + ITEM_DX), (WORD)(y + ITEM_DX));
-        if (castles[i].race >= 0)
-            canvas_sprite(&cv, BANK_LOCATORS, castle_icon(castles[i].race, castles[i].is_castle),
-                          (WORD)(px + CASTLE_DX + ITEM_DX), (WORD)(y + ITEM_DX), FALSE);
+        UWORD mob = (UWORD)((heroes[i].move_points + 50) / 100), lmob = (UWORD)((last_h[i].move_points + 50) / 100);
+        UWORD mana = (UWORD)(heroes[i].spell_points / 5), lmana = (UWORD)(last_h[i].spell_points / 5);
+        BOOL hero_same = shown_ok && heroes[i].portrait == last_h[i].portrait && (heroes[i].portrait < 0 ||
+                         ((mob > 25 ? 25 : mob) == (lmob > 25 ? 25 : lmob) && (heroes[i].spell_points != 0) == (last_h[i].spell_points != 0) &&
+                          (mana > 24 ? 24 : mana) == (lmana > 24 ? 24 : lmana))) &&
+                         (sel_hero == i) == (last_sh == i);
+        BOOL castle_same = shown_ok && castles[i].race == last_c[i].race && (castles[i].race < 0 || castles[i].is_castle == last_c[i].is_castle) &&
+                           (sel_castle == i) == (last_sc == i);
+        if (!hero_same) {
+            restore(0, COL_W / 8, (UWORD)(i * SLOT_H), SLOT_H);
+            if (heroes[i].portrait >= 0)
+                draw_hero(&heroes[i], (WORD)(px + ITEM_DX), (WORD)(y + ITEM_DX));
+            if (sel_hero == i)
+                marker(px, y);
+            flush(0, COL_W / 8, (UWORD)(i * SLOT_H), SLOT_H);
+        }
+        if (!castle_same) {
+            restore(CASTLE_DX / 8, COL_W / 8, (UWORD)(i * SLOT_H), SLOT_H);
+            if (castles[i].race >= 0)
+                canvas_sprite(&fcv, BANK_LOCATORS, castle_icon(castles[i].race, castles[i].is_castle),
+                              (WORD)(px + CASTLE_DX + ITEM_DX - LX), (WORD)(y + ITEM_DX - LIST_Y), FALSE);
+            if (sel_castle == i)
+                marker((WORD)(px + CASTLE_DX), y);
+            flush(CASTLE_DX / 8, COL_W / 8, (UWORD)(i * SLOT_H), SLOT_H);
+        }
+        last_h[i] = heroes[i];
+        last_c[i] = castles[i];
     }
-    if (sel_hero >= 0)
-        marker(px, (WORD)(LIST_Y + sel_hero * SLOT_H));
-    if (sel_castle >= 0)
-        marker((WORD)(px + CASTLE_DX), (WORD)(LIST_Y + sel_castle * SLOT_H));
+    last_sh = sel_hero, last_sc = sel_castle;
+    shown_ok = TRUE;
 }
 
 int panellist_hit(WORD x, WORD y)

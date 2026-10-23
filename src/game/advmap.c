@@ -124,14 +124,21 @@ void advmap_init(World *w, int tile, unsigned radius, unsigned art)
     a->ultimate_tile = -1;
     a->ultimate_art = (uint8_t)art;
     if (tile < 0) {
-        /* No tile set: any suitable one (Rand::Get( pool )). */
-        for (i = 0; i < n; i++)
-            count += ultimate_ok(w, i);
+        /* No tile set: any suitable one (Rand::Get( pool )); ultimate_ok over the tiles off
+         * the edges, row by row (in tile order, without a division per tile). */
+        int x, y, x0 = ULTIMATE_EDGE, x1 = w->map.w - ULTIMATE_EDGE, y0 = ULTIMATE_EDGE, y1 = w->map.h - ULTIMATE_EDGE;
+        for (y = y0; y < y1; y++)
+            for (x = x0, i = y * w->map.w + x0; x < x1; x++, i++)
+                count += advmap_tile_diggable(w, i);
         if (count) {
             pick = (int)rnd_range(&seed, 0, (uint32_t)count - 1);
-            for (i = 0; i < n; i++)
-                if (ultimate_ok(w, i) && pick-- == 0)
-                    break;
+            i = n;
+            for (y = y0; y < y1 && i == n; y++)
+                for (x = x0; x < x1; x++)
+                    if (advmap_tile_diggable(w, y * w->map.w + x) && pick-- == 0) {
+                        i = y * w->map.w + x;
+                        break;
+                    }
             a->ultimate_tile = i;
         }
     } else {

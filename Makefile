@@ -8,6 +8,10 @@
 #   make launchtest the launcher (the installed Heroes2) and the startup timings
 #   make menutest   the front end and the file menu, scripted: new game, a turn, save, new game,
 #                   load (checked), memory before and after (screenshots in emu/shots/menu-*.png)
+#   make profile    the sampling profiler on the rig: PROFTEST=tests/<x>.autorun, PROFMODE=zone (the
+#                   screens' frame work) | all | focus (prof_focus_begin/end), PROFHZ; per function
+#                   and per hot instruction in build/prof/*.map (tools/profmap.py; src/amiga/profile.h)
+#   make membenchtest  chip and fast RAM speeds of the CPU under the map's display
 ROOT    := $(CURDIR)
 # The toolchain's bundled NDK 3.2 headers are used: the inline/ stubs in NDK3.2R4 miscompile
 # with this gcc (library offsets come out positive). NDK3.2/ stays the API reference.
@@ -25,6 +29,8 @@ MAP     ?= orig/gog/MAPS/BROKENA.MP2
 CONV_SRC := $(filter-out src/conv/h2sound.c src/conv/mkicon.c,$(wildcard src/conv/*.c))
 # Frank Wille's ptplayer (third_party/ptplayer), assembled OS-friendly (see src/amiga/ptplayer_os.asm).
 PTPLAYER_O := build/obj/ptplayer_os.o
+# The masked image merge of the castle, battle and map drawing (src/amiga/cpumerge.h).
+CPUMERGE_O := build/obj/cpumerge.o
 # The game rules linked into the engine (an explicit list: work in progress stays out).
 GAME_SRC := src/game/action.c src/game/acttext.c src/game/advmap.c src/game/advspell.c src/game/ai.c src/game/aibattle.c src/game/aipath.c src/game/army.c src/game/castle.c src/game/fight.c src/game/fog.c src/game/fogtile.c src/game/gameover.c \
             src/game/ground.c src/game/herodata.c src/game/heroinfo.c src/game/kingdom.c src/game/mageguild.c src/game/mapedit.c src/game/mapinfo.c src/game/monster.c src/game/objinfo.c \
@@ -39,12 +45,28 @@ SCROLL_SRC := src/amiga/scroll.c src/amiga/assets.c src/conv/mp2.c src/conv/io.c
               src/amiga/battlegfx.c src/amiga/battlescreen.c src/amiga/battlespell.c src/amiga/battlebook.c src/amiga/castlescreen.c src/amiga/castleinfo.c src/conv/battledef.c \
               src/amiga/audio.c src/amiga/fscreen.c src/amiga/gamefiles.c src/amiga/menuscreen.c src/amiga/recruitdlg.c src/amiga/heroscreen.c \
               src/amiga/kingdomscreen.c src/amiga/optionscreen.c src/amiga/settings.c src/amiga/hiscore.c src/amiga/fpsmeter.c src/amiga/advscreen.c src/amiga/quickinfo.c \
-              $(PTPLAYER_O) $(GAME_SRC)
+              $(PTPLAYER_O) $(CPUMERGE_O) $(GAME_SRC)
 SCROLL_SRC += src/amiga/video.c
 # The campaign screens (campaignscreen.h).
 SCROLL_SRC += src/amiga/campaignscreen.c
 # The game CD's music (copied to the hard disk, or played by the drive).
 SCROLL_SRC += src/amiga/cdmusic.c src/conv/cdscsi.c
+# PROFILE=1: the sampling profiler (src/amiga/profile.h) in the game and in battleplay; see
+# "make profile". The stamp makes a change of PROFILE rebuild them.
+PROFILE ?= 0
+PROF_STAMP := build/obj/profile.$(PROFILE)
+PROF_IRQ_O := build/obj/profile_irq.o
+ifeq ($(PROFILE),1)
+CFLAGS68 += -DPROFILE
+PROF_OBJS := src/amiga/profile.c $(PROF_IRQ_O)
+endif
+SCROLL_SRC += $(PROF_OBJS)
+# Profiled programs are linked from separate objects with a linker map (build/hd/<prog>.map):
+# the hunk file has no symbols for static functions, tools/profmap.py takes them from the objects.
+PROF_DIR := build/obj/prof
+prof_objs = $(if $(filter 1,$(PROFILE)),$(patsubst %.c,$(PROF_DIR)/%.o,$(filter %.c,$(1))) $(filter %.o,$(1)),$(1))
+comma := ,
+prof_map = $(if $(filter 1,$(PROFILE)),-Wl$(comma)-Map=$(1).map)
 AMIGA_H  := $(wildcard src/amiga/*.h) $(wildcard src/game/*.h) src/common/layout.h src/common/h2ca.h src/conv/cdscsi.h
 
 all: build/host/h2conv build/hd/scroll build/hd/h2conv build/host/h2sound build/hd/h2sound build/hd/Heroes2
@@ -53,9 +75,21 @@ build/host/h2conv: $(CONV_SRC) $(wildcard src/conv/*.h) src/common/layout.h
 	@mkdir -p $(dir $@)
 	$(HOSTCC) $(HOSTCFLAGS) -o $@ $(CONV_SRC) -lm
 
-build/hd/scroll: $(SCROLL_SRC) $(AMIGA_H)
+$(PROF_STAMP):
 	@mkdir -p $(dir $@)
-	$(CC68) $(CFLAGS68) -o $@ $(SCROLL_SRC)
+	rm -f build/obj/profile.[0-9]*
+	touch $@
+$(PROF_IRQ_O): src/amiga/profile_irq.asm
+	@mkdir -p $(dir $@)
+	$(M68K) vasmm68k_mot -quiet -Fhunk -m68030 -o $@ $<
+
+$(PROF_DIR)/%.o: %.c $(AMIGA_H) $(PROF_STAMP)
+	@mkdir -p $(dir $@)
+	$(CC68) $(CFLAGS68) -c -o $@ $<
+
+build/hd/scroll: $(call prof_objs,$(SCROLL_SRC)) $(AMIGA_H) $(PROF_STAMP)
+	@mkdir -p $(dir $@)
+	$(CC68) $(CFLAGS68) $(call prof_map,$@) -o $@ $(call prof_objs,$(SCROLL_SRC))
 
 # The launcher, the installed "Heroes2": the loading picture at once, then Heroes2.game (scroll).
 build/hd/Heroes2: src/amiga/launch.c
@@ -72,6 +106,18 @@ launchtest: all build/hd/Heroes2
 	cp build/hd/scroll build/hd/Heroes2.game
 	emu/run.sh tests/launch.autorun 300 launch
 
+# The game rules' map load and computer players' turns timed on the Amiga without the game's
+# display (src/probe/loadbench.c): make loadbenchtest [LBMAPS=...] (results in the run's output).
+# The computer players' turns in the game under the sampling profiler (a zone around each
+# ai_kingdom_turn in scroll.c): make profile PROFTEST=tests/ai-turn.autorun PROFMODE=zone
+build/hd/loadbench: src/probe/loadbench.c $(GAME_SRC) src/conv/mp2.c src/conv/io.c $(wildcard src/game/*.h)
+	@mkdir -p $(dir $@)
+	$(CC68) $(CFLAGS68) -o $@ src/probe/loadbench.c $(GAME_SRC) src/conv/mp2.c src/conv/io.c
+LBMAPS ?= maps/BROKENA.MP2 maps/LOSTCON.MP2
+loadbenchtest: build/hd/loadbench
+	printf 'CD HOMM2:\nloadbench $(LBMAPS) >HOMM2:out/loadbench.txt\nEcho >HOMM2:out/done "ok"\n' >build/hd/loadbench.autorun
+	until emu/run.sh build/hd/loadbench.autorun 1800; r=$$?; [ $$r -ne 2 ]; do sleep 20; done
+
 # Probes for the display hardware (see the sources).
 build/hd/copdump: src/probe/copdump.c
 	$(CC68) $(CFLAGS68) -o $@ $<
@@ -80,7 +126,7 @@ build/hd/disptest: src/probe/disptest.c src/amiga/display.c src/amiga/display.h
 
 # Battle screen test (src/amiga/battlegfx.c).
 BATTLEVIEW_SRC := src/probe/battleview.c src/amiga/battlegfx.c src/amiga/assets.c src/amiga/display.c src/amiga/text.c \
-                  src/amiga/fpsmeter.c src/amiga/pointer.c src/amiga/blit.c src/conv/battledef.c src/conv/mp2.c src/conv/io.c
+                  src/amiga/fpsmeter.c src/amiga/pointer.c src/amiga/blit.c src/conv/battledef.c src/conv/mp2.c src/conv/io.c $(CPUMERGE_O)
 build/hd/battleview: $(BATTLEVIEW_SRC) $(AMIGA_H) src/conv/battledef.h
 	@mkdir -p $(dir $@)
 	$(CC68) $(CFLAGS68) -o $@ $(BATTLEVIEW_SRC)
@@ -92,11 +138,11 @@ battletest: build/hd/battleview
 BATTLEPLAY_SRC := src/probe/battleplay.c src/amiga/battlescreen.c src/amiga/battlespell.c src/amiga/battlebook.c \
                   src/amiga/battlegfx.c src/amiga/assets.c src/amiga/display.c src/amiga/fpsmeter.c \
                   src/amiga/text.c src/amiga/pointer.c src/amiga/blit.c src/amiga/dialog.c src/conv/battledef.c src/conv/mp2.c \
-                  src/conv/io.c src/amiga/audio.c $(PTPLAYER_O) $(GAME_SRC)
-BATTLEPLAY_SRC += src/amiga/cdmusic.c src/conv/cdscsi.c
-build/hd/battleplay: $(BATTLEPLAY_SRC) $(AMIGA_H) src/conv/battledef.h
+                  src/conv/io.c src/amiga/audio.c $(PTPLAYER_O) $(CPUMERGE_O) $(GAME_SRC)
+BATTLEPLAY_SRC += src/amiga/cdmusic.c src/conv/cdscsi.c $(PROF_OBJS)
+build/hd/battleplay: $(call prof_objs,$(BATTLEPLAY_SRC)) $(AMIGA_H) src/conv/battledef.h $(PROF_STAMP)
 	@mkdir -p $(dir $@)
-	$(CC68) $(CFLAGS68) -o $@ $(BATTLEPLAY_SRC)
+	$(CC68) $(CFLAGS68) $(call prof_map,$@) -o $@ $(call prof_objs,$(BATTLEPLAY_SRC))
 
 battleplay: build/hd/battleplay
 	emu/run.sh tests/battleplay.autorun 900 bplay
@@ -106,6 +152,13 @@ battlespells: build/hd/battleplay
 	emu/run.sh tests/battlespells.autorun 2400 bspell
 battlesiege: build/hd/battleplay
 	emu/run.sh tests/battlesiege.autorun 900 bsiege
+
+# Memory speeds under the map's display (src/probe/membench.c): chip writes, copies, fast RAM.
+build/hd/membench: src/probe/membench.c src/amiga/display.c src/amiga/assets.c src/amiga/blit.c src/conv/mp2.c src/conv/io.c $(AMIGA_H)
+	$(CC68) $(CFLAGS68) -o $@ src/probe/membench.c src/amiga/display.c src/amiga/assets.c src/amiga/blit.c src/conv/mp2.c src/conv/io.c
+membenchtest: build/hd/membench
+	printf 'CD HOMM2:\nmembench >HOMM2:out/membench.txt\nEcho >HOMM2:out/done "ok"\n' >build/hd/membench.autorun
+	emu/run.sh build/hd/membench.autorun 300
 
 # Test rig helper: mouse clicks for unattended runs of the Installer and requesters.
 build/hd/inclick: src/probe/inclick.c
@@ -129,6 +182,9 @@ build/host/h2sound: $(SOUND_SRC) $(SOUND_H)
 build/hd/h2sound: $(SOUND_SRC) $(SOUND_H)
 	@mkdir -p $(dir $@)
 	$(CC68) -noixemul -m68030 -msoft-float -O2 $(BBB) -std=gnu99 -Wall -o $@ $(SOUND_SRC)
+$(CPUMERGE_O): src/amiga/cpumerge.asm
+	@mkdir -p $(dir $@)
+	$(M68K) vasmm68k_mot -quiet -Fhunk -m68030 -o $@ $<
 $(PTPLAYER_O): src/amiga/ptplayer_os.asm third_party/ptplayer/ptplayer.asm
 	@mkdir -p $(dir $@)
 	$(M68K) vasmm68k_mot -quiet -Fhunk -m68000 -DOSCOMPAT=1 -DNULL_IS_CLEARED=1 -Ithird_party/ptplayer -o $@ $<
@@ -321,6 +377,30 @@ qinfotest: all
 battleopts: build/hd/battleplay
 	emu/run.sh tests/battleopts.autorun 600 bo
 
+# The sampling profiler (src/amiga/profile.h, tools/profmap.py): PROFTEST (an autorun script) run
+# with the profiled game and battleplay, sampling PROFMODE all (the whole run) or zone (only the
+# measured parts: the benchmark's pan, hero walk, castle and battle screen frames) at PROFHZ.
+# Each program run writes build/hd/prof/prof.txt (then prof.txt.2, ...), mapped to functions
+# into build/prof/prof.txt*.map. Waits while the rig is busy.
+#   make profile PROFTEST=tests/scroll-bench.autorun PROFMODE=zone
+#   tools/profmap.py build/hd/prof/prof.txt build/hd/scroll -n 60 -a 40   (again, more lines)
+PROFTEST ?= tests/scroll-bench.autorun
+PROFMODE ?= zone
+PROFHZ ?= 1000
+PROFTIME ?= 1500
+profile:
+	$(MAKE) -j8 PROFILE=1 build/hd/scroll build/hd/battleplay
+	rm -rf build/hd/prof build/prof
+	@mkdir -p build/prof build/hd/prof
+	printf 'SetEnv HOMM2PROF $(PROFMODE)\nSetEnv HOMM2PROFHZ $(PROFHZ)\n' >build/hd/prof.autorun
+	cat $(PROFTEST) >>build/hd/prof.autorun
+	until emu/run.sh build/hd/prof.autorun $(PROFTIME) prof >build/prof/run.txt 2>&1; r=$$?; [ $$r -ne 2 ]; do sleep 20; done; \
+	grep -h "profiler\|late\|drawing\|open" build/prof/run.txt; \
+	exe=build/hd/scroll; grep -q battleplay $(PROFTEST) && exe=build/hd/battleplay; \
+	for f in build/hd/prof/prof.txt*; do [ -f "$$f" ] || continue; n=$$(basename $$f); \
+	  tools/profmap.py $$f $$exe >build/prof/$$n.map; echo "== build/prof/$$n.map"; head -32 build/prof/$$n.map; done
+	@echo "(the game is now the profiled build: 'make' rebuilds the normal one)"
+
 clean:
 	rm -rf build/host build/hd/scroll build/hd/Heroes2 build/hd/Heroes2.game build/hd/h2conv build/hd/copdump build/hd/disptest build/hd/battleview build/hd/battleplay build/hd/data build/hd/data-spr \
 	       build/hd/maps build/conv-out build/host/h2sound build/hd/h2sound build/hd/soundtest build/obj
@@ -342,4 +422,4 @@ build/host/campaigntest: src/game/tools/campaigntest.c $(wildcard src/game/*.c) 
 	$(HOSTCC) $(HOSTCFLAGS) -o $@ src/game/tools/campaigntest.c $(wildcard src/game/*.c) src/conv/mp2.c src/conv/io.c
 .PHONY: campaigntest
 
-.PHONY: $(PHONY_CDA) qinfotest advtest hotseattest optionstest fpstest battleopts heroscreentest battletest battleplay battlespells battlesiege soundtest all convert scrolltest herotest castletest menutest launchtest package installtest clean
+.PHONY: loadbenchtest profile membenchtest $(PHONY_CDA) qinfotest advtest hotseattest optionstest fpstest battleopts heroscreentest battletest battleplay battlespells battlesiege soundtest all convert scrolltest herotest castletest menutest launchtest package installtest clean

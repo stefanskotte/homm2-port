@@ -97,6 +97,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "c2p.h"
+#include "profile.h"
 #include "../common/layout.h"
 #include "../game/ground.h"
 #include "../game/objinfo.h"
@@ -206,6 +208,9 @@ static LONG c0, r0;
 typedef struct {
     ULONG strips, blits, us, worst_us, frames, late;
     ULONG ticks, anim_tiles, anim_us, anim_worst_us;
+    ULONG prefetched, prefetch_us; /* composed ahead in the frames' spare time */
+    ULONG prepared;                /* animated tiles composed ahead for the next tick */
+    ULONG steps_ahead;             /* walking heroes' frames whose tiles were composed ahead */
 } Stats;
 static Stats stats;
 
@@ -296,21 +301,24 @@ static void strip(LONG x0, LONG y0, LONG x1, LONG y1)
 }
 
 /* Where the ring window should be for a view at (vx, vy): some slack on every side so the
- * strips are drawn before they scroll into sight. */
-static LONG want_c0(LONG vx) { return floor_div(vx, 16) * 16 - 32; }
+ * strips are drawn before they scroll into sight. Columns are tile-aligned 32 pixels wide:
+ * whole longwords, half the chip RAM accesses of 16-pixel (word) columns; the window's 64
+ * pixels more than the view leave 1..32 of them on the right, 32..63 on the left. */
+#define COL_STEP 32
+static LONG want_c0(LONG vx) { return floor_div(vx, COL_STEP) * COL_STEP - 32; }
 static LONG want_r0(LONG vy) { return floor_div(vy, 16) * 16 - 16; }
 
-/* Bring the ring window to the view, one 16-pixel strip at a time. */
+/* Bring the ring window to the view, one strip at a time. */
 static void follow(LONG vx, LONG vy)
 {
     LONG wc = want_c0(vx), wr = want_r0(vy);
     while (c0 < wc) {
-        strip(c0 + RING_PX, r0, c0 + RING_PX + 16, r0 + RING_ROWS);
-        c0 += 16;
+        strip(c0 + RING_PX, r0, c0 + RING_PX + COL_STEP, r0 + RING_ROWS);
+        c0 += COL_STEP;
     }
     while (c0 > wc) {
-        c0 -= 16;
-        strip(c0, r0, c0 + 16, r0 + RING_ROWS);
+        c0 -= COL_STEP;
+        strip(c0, r0, c0 + COL_STEP, r0 + RING_ROWS);
     }
     while (r0 < wr) {
         strip(c0, r0 + RING_ROWS, c0 + RING_PX, r0 + RING_ROWS + 16);
@@ -529,17 +537,14 @@ static void draw_radar_area(Panel *pn, LONG tx0, LONG ty0, LONG tx1, LONG ty1)
             LONG row = (LONG)(v * map_h / RH) * map_w;
             ULONG o0 = (ULONG)(RY + v) * RING_W + (RX >> 3);
             for (u = u0; u < u1; u += 8) {
-                UBYTE pb[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+                UBYTE ck[8] = { 0, 0, 0, 0, 0, 0, 0, 0 }, pb[8];
                 int k;
                 for (k = 0; k < 8 && u + k < RW; k++) {
                     LONG ti = row + col[u + k];
-                    UBYTE c = hide_map || (fog.bits && fog_radar_hidden(&fog, (int)ti, world.human)) ? 0
-                                                                                                   : ground_colour[scene[ti].variant & TILE_INDEX],
-                          bit = (UBYTE)(0x80 >> k);
-                    for (p = 0; p < 8; p++, c >>= 1)
-                        if (c & 1)
-                            pb[p] |= bit;
+                    ck[k] = hide_map || (fog.bits && fog_radar_hidden(&fog, (int)ti, world.human)) ? 0
+                                                                                                : ground_colour[scene[ti].variant & TILE_INDEX];
                 }
+                c2p8(ck, pb); /* c2p.h */
                 for (p = 0; p < 8; p++)
                     pn->plane[p][o0 + (u >> 3)] = pb[p];
             }
@@ -602,6 +607,28 @@ static int sel = -1;  /* the selected hero */
 static int sel_castle = -1;
 static ULONG hero_clock;
 
+/* A walking hero's next frame, composed ahead in the frame between two steps (prefetch):
+ * the mover it will be, valid for the tick it was made in. */
+static Mover step_pred[MAX_HEROES];
+static ULONG step_tick[MAX_HEROES];
+static BOOL step_on[MAX_HEROES];
+
+/* redraw_tiles for mover i's change into step_pred[i]: the composites made ahead go in. */
+static void redraw_step_tiles(UWORD i, LONG tx0, LONG ty0, LONG tx1, LONG ty1)
+{
+    RClip win = { (WORD)c0, (WORD)r0, (WORD)(c0 + RING_PX), (WORD)(r0 + RING_ROWS) };
+    LONG tx, ty;
+    for (ty = ty0; ty <= ty1; ty++)
+        for (tx = tx0; tx <= tx1; tx++) {
+            if (tx < 0 || ty < 0 || tx >= map_w || ty >= map_h)
+                continue;
+            if ((tx + 1) * TILE <= win.x0 || tx * TILE >= win.x1 || (ty + 1) * TILE <= win.y0 || ty * TILE >= win.y1)
+                continue;
+            comp_take_step(tx, ty, i);
+            ring_put_comp(&ring, tx, ty, comp_get(tx, ty), &win);
+        }
+}
+
 /* Put tiles tx0..tx1 x ty0..ty1 again from their composites (those in the ring window). */
 static void redraw_tiles(LONG tx0, LONG ty0, LONG tx1, LONG ty1)
 {
@@ -614,7 +641,8 @@ static void redraw_tiles(LONG tx0, LONG ty0, LONG tx1, LONG ty1)
             if ((tx + 1) * TILE <= win.x0 || tx * TILE >= win.x1 || (ty + 1) * TILE <= win.y0 || ty * TILE >= win.y1)
                 continue;
             comp_dirty(tx, ty);
-            ring_put_comp(&ring, tx, ty, comp_get(tx, ty), &win);
+            if (!comp_fogged(tx, ty)) /* under the fog all over it looks the same */
+                ring_put_comp(&ring, tx, ty, comp_get(tx, ty), &win);
         }
 }
 
@@ -656,6 +684,7 @@ static UWORD fog_q_head, fog_q_len;
 
 static void queue_tile(LONG tx, LONG ty)
 {
+    comp_dirty(tx, ty); /* nothing composed ahead with the old fog is used meanwhile */
     if (fog_q_len < FOG_QUEUE) {
         fog_queue[(fog_q_head + fog_q_len) % FOG_QUEUE] = (ULONG)ty * map_w + tx;
         fog_q_len++;
@@ -665,12 +694,16 @@ static void queue_tile(LONG tx, LONG ty)
 
 static void drain_fog_queue(void)
 {
+    RClip win = { (WORD)c0, (WORD)r0, (WORD)(c0 + RING_PX), (WORD)(r0 + RING_ROWS) };
     int n;
     for (n = 0; n < FOG_PER_FRAME && fog_q_len; n++) {
         ULONG t = fog_queue[fog_q_head];
+        LONG tx = (LONG)(t % map_w), ty = (LONG)(t / map_w);
         fog_q_head = (UWORD)((fog_q_head + 1) % FOG_QUEUE);
         fog_q_len--;
-        redraw_tiles((LONG)(t % map_w), (LONG)(t / map_w), (LONG)(t % map_w), (LONG)(t / map_w));
+        /* marked when queued (queue_tile), mostly composed ahead since (prefetch): put it */
+        if ((tx + 1) * TILE > win.x0 && tx * TILE < win.x1 && (ty + 1) * TILE > win.y0 && ty * TILE < win.y1)
+            ring_put_comp(&ring, tx, ty, comp_get(tx, ty), &win);
     }
 }
 
@@ -717,6 +750,7 @@ static void update_mover(UWORD i)
 {
     LONG a0, b0, a1, b1, c, d, e, f;
     WORD otx = movers[i].tx, oty = movers[i].ty;
+    Mover old = movers[i];
     comp_mover_tiles(&movers[i], &a0, &b0, &a1, &b1);
     if (i < HERO_MOVERS)
         put_hero_mover(i, anim_tick);
@@ -724,8 +758,25 @@ static void update_mover(UWORD i)
         extra_mover((UWORD)(i - extra_base), anim_tick, &movers[i]);
     else
         monster_mover((UWORD)(i - HERO_MOVERS), anim_tick, &movers[i]);
+    if (i < HERO_MOVERS && step_on[i]) {
+        BOOL hit = step_tick[i] == anim_tick && comp_mover_same(&step_pred[i], &movers[i]);
+        step_on[i] = FALSE;
+        if (hit && comp_mover_changed_tiles(&old, &movers[i], &c, &d, &e, &f)) {
+            if (movers[i].tx != otx || movers[i].ty != oty)
+                comp_mover_moved(i, otx, oty);
+            redraw_step_tiles(i, c, d, e, f); /* as predicted: composed ahead */
+            stats.steps_ahead++;
+            return;
+        }
+    }
+    if (!memcmp(&old, &movers[i], sizeof old))
+        return; /* the same frame as before (a monster's idle sequence holds some): nothing to draw */
     if (movers[i].tx != otx || movers[i].ty != oty)
         comp_mover_moved(i, otx, oty);
+    else if (comp_mover_changed_tiles(&old, &movers[i], &c, &d, &e, &f)) {
+        redraw_tiles(c, d, e, f); /* only the pieces that changed (a flag waving: its tiles) */
+        return;
+    }
     comp_mover_tiles(&movers[i], &c, &d, &e, &f);
     redraw_tiles(a0 < c ? a0 : c, b0 < d ? b0 : d, a1 > e ? a1 : e, b1 > f ? b1 : f);
 }
@@ -749,11 +800,21 @@ static LONG tile_step_y(UBYTE d) { return (d & (D_BOTTOM_LEFT | D_BOTTOM | D_BOT
 static ULONG mark_tiles[MAX_PATH]; /* the tiles that have a mark */
 static UWORD mark_ids[MAX_PATH], nmarked;
 
-/* Redraw around tile t: its mark reaches into the neighbours. */
-static void redraw_mark(ULONG t)
+/* Redraw the tiles of mark id (sprite id + 1) on tile t: placed as compose_marks does, it
+ * reaches a little into the neighbours. */
+static void redraw_mark(ULONG t, UWORD id)
 {
     LONG x = (LONG)(t % map_w), y = (LONG)(t / map_w);
-    redraw_tiles(x - 1, y - 1, x + 1, y + 1);
+    const SpriteRec *r;
+    LONG px, py;
+    if (!id) {
+        redraw_tiles(x - 1, y - 1, x + 1, y + 1);
+        return;
+    }
+    r = &sprites[id - 1];
+    px = x * TILE + r->ox - 12, py = y * TILE + r->oy + 2;
+    redraw_tiles(floor_div(px, TILE), floor_div(py, TILE), floor_div(px + (LONG)r->w - 1, TILE),
+                 floor_div(py + (LONG)r->h - 1, TILE));
 }
 
 static void set_marks(int i)
@@ -801,14 +862,14 @@ static void set_marks(int i)
     /* Redraw only where a mark went, came or changed. */
     for (k = 0; k < nold; k++)
         if (marks[old_tiles[k]] != old_ids[k])
-            redraw_mark(old_tiles[k]);
+            redraw_mark(old_tiles[k], old_ids[k]);
     for (k = 0; k < nmarked; k++) {
         UWORD j;
         BOOL same = FALSE;
         for (j = 0; j < nold && !same; j++)
             same = old_tiles[j] == mark_tiles[k] && old_ids[j] == mark_ids[k];
         if (!same)
-            redraw_mark(mark_tiles[k]);
+            redraw_mark(mark_tiles[k], mark_ids[k]);
     }
 }
 
@@ -1781,6 +1842,8 @@ static void update_lists(BOOL force)
     key = key * 31 + (ULONG)(sh + 2) * 17 + (ULONG)(sc + 2);
     if (!force && key == list_key)
         return;
+    if (force)
+        panellist_invalidate();
     list_key = key;
     panellist_draw(lh, lc, sh, sc);
 }
@@ -3700,7 +3763,9 @@ static void ai_turns(void)
             ai_colour = c;
             ai_shown_progress = 99;
             ai_steps_shown = ai_frames_shown = 0;
+            prof_begin(); /* a profiler zone (profile.h): make profile PROFTEST=tests/ai-turn.autorun */
             ai_kingdom_turn(&world, (uint8_t)c, &hk);
+            prof_end();
             Printf("AI %ld turn: %ld ms, %ld searches, %ld steps (%ld shown, %ld frames), %ld visits, %ld battles, %ld built, %ld recruited\n",
                    (LONG)c, (LONG)(us_since(t0) / 1000), (LONG)st.searches, (LONG)st.steps, ai_steps_shown, ai_frames_shown,
                    (LONG)st.visits, (LONG)st.battles, (LONG)st.built, (LONG)st.recruited);
@@ -3878,6 +3943,9 @@ static void hero_test(LONG vx, LONG vy, int mode)
 {
     Hero *h;
     LONG best = -1, x, y, f, walked;
+    Stats walk0;
+    ULONG walk_comp0, walk_cw0;
+    static UWORD walk_ms[200]; /* drawing time per frame of the walk, 0.1 ms; bit 15: composed ahead */
     ULONG best_cost = 0;
     int k;
     if (!world.nheroes)
@@ -3949,10 +4017,18 @@ found:
     dialog_shot = fight_test ? "fight" : "visit";
     Printf("target object type %ld\n", (LONG)world.types[best]);
     map_click(best % map_w, best / map_w); /* go */
+    walk0 = stats;
+    walk_comp0 = comp_composed();
+    walk_cw0 = ring.chip_writes;
+    prof_focus_begin();
     for (f = 0; f < 6000; f++) {
+        ULONG us0 = stats.us, ahead0 = stats.steps_ahead;
         follow_hero(&vx, &vy, mode);
         clamp(&vx, &vy, mode);
         frame(vx, vy, mode);
+        if (f < (LONG)(sizeof walk_ms / sizeof walk_ms[0]))
+            walk_ms[f] = (UWORD)((stats.us - us0) / 100 > 32767 ? 32767 : (stats.us - us0) / 100) |
+                         (stats.steps_ahead != ahead0 ? 0x8000 : 0);
         if (f == h->path.len * 8 && !fight_test)
             shot("walk");
         if (!h->moving) {
@@ -3965,6 +4041,18 @@ found:
         }
     }
     walked = f;
+    prof_focus_end();
+    {
+        ULONG n = stats.frames - walk0.frames, us = stats.us - walk0.us;
+        Printf("walk: %ld frames, %ld late; drawing avg %ld.%ld ms, worst %ld.%ld ms (whole run so far)\nwalk: ms per frame:", n,
+               stats.late - walk0.late, n ? us / n / 1000 : 0, n ? (us / n / 100) % 10 : 0, stats.worst_us / 1000,
+               (stats.worst_us / 100) % 10);
+        for (k = 0; k < walked && k < (LONG)(sizeof walk_ms / sizeof walk_ms[0]); k++)
+            Printf(" %ld.%ld%s", (LONG)(walk_ms[k] & 0x7FFF) / 10, (LONG)(walk_ms[k] & 0x7FFF) % 10,
+                   (ULONG)(walk_ms[k] & 0x8000 ? "*" : ""));
+        Printf("\nwalk: %ld tiles composed, %ld longwords/words written to chip RAM, %ld frames composed ahead\n",
+               comp_composed() - walk_comp0, ring.chip_writes - walk_cw0, stats.steps_ahead - walk0.steps_ahead);
+    }
     for (f = 0; f < 4; f++)
         frame(vx, vy, mode);
     display_wait_frame();
@@ -4907,7 +4995,7 @@ static void animate(LONG vx, LONG vy, int mode)
     }
     for (ty = ty0; ty <= ty1; ty++)
         for (tx = tx0; tx <= tx1; tx++)
-            if (comp_animated(tx, ty)) {
+            if (comp_animated(tx, ty) && !comp_fogged(tx, ty)) { /* under the fog nothing moves */
                 ring_put_comp(&ring, tx, ty, comp_get(tx, ty), &win);
                 stats.anim_tiles++;
             }
@@ -4918,12 +5006,231 @@ static void animate(LONG vx, LONG vy, int mode)
         stats.anim_worst_us = us;
 }
 
+/* Composing ahead: after a frame's work, while time is left, the tiles the next strips will
+ * need are composed (they cost about a millisecond each, a strip needs up to 17 at once).
+ * First those on the side the view moved to last, then the other sides. Animated tiles are
+ * left out: their tick may move on before they are needed. */
+#define PREFETCH_UNTIL_US 12000 /* of the frame's 20 ms: a compose that starts then still fits */
+static WORD pf_dx, pf_dy;     /* the view's last horizontal and vertical direction */
+static LONG pf_vx, pf_vy;
+static LONG pf_c0 = -1, pf_r0 = -1; /* the window and tick of the last scan that found all done */
+static ULONG pf_tick = ~0UL;
+static UWORD pf_layers; /* layers made since the window last moved: at most PF_LAYERS_MAX (mapcomp keeps 160) */
+#define PF_LAYERS_MAX 80
+
+static BOOL prefetch_tile(LONG tx, LONG ty, ULONG t0, ULONG before)
+{
+    if (comp_ready(tx, ty) || comp_animated(tx, ty))
+        return TRUE;
+    if (us_since(t0) >= PREFETCH_UNTIL_US || display_frames() != before)
+        return FALSE;
+    comp_get(tx, ty);
+    stats.prefetched++;
+    return TRUE;
+}
+
+/* The standing heroes on screen at the next tick (their flags wave: hero_mover by the tick),
+ * the tiles their flag changes composed ahead with the next tick's animation frames; FALSE:
+ * out of time. update_mover takes them only when the hero is then exactly as guessed. */
+static BOOL prefetch_flags(ULONG t0, ULONG before)
+{
+    int i;
+    for (i = 0; i < world.nheroes && i < MAX_HEROES; i++) {
+        Hero *h = &world.heroes[i];
+        Mover next;
+        LONG a0, b0, a1, b1, t, u;
+        BOOL ok = TRUE;
+        if (h->moving || h->gone || !mover_near_view((UWORD)i))
+            continue;
+        if (step_on[i] && step_tick[i] == anim_tick + 1)
+            next = step_pred[i];
+        else {
+            memset(&next, 0, sizeof next);
+            hero_mover(&world, h, anim_tick + 1, &next);
+            step_pred[i] = next;
+            step_tick[i] = anim_tick + 1;
+            step_on[i] = TRUE;
+        }
+        if (!comp_mover_changed_tiles(&movers[i], &next, &a0, &b0, &a1, &b1))
+            continue;
+        if (next.tx != movers[i].tx || next.ty != movers[i].ty)
+            continue; /* (not a flag: left alone) */
+        {
+            Mover now_m = movers[i];
+            movers[i] = next;
+            for (u = b0; u <= b1 && ok; u++)
+                for (t = a0; t <= a1 && ok; t++) {
+                    if ((t + 1) * TILE <= c0 || t * TILE >= c0 + RING_PX || (u + 1) * TILE <= r0 || u * TILE >= r0 + RING_ROWS)
+                        continue;
+                    if (us_since(t0) >= PREFETCH_UNTIL_US || display_frames() != before)
+                        ok = FALSE;
+                    else
+                        comp_prepare_step(t, u, (UWORD)i, 1);
+                }
+            movers[i] = now_m;
+        }
+        if (!ok)
+            return FALSE;
+    }
+    return TRUE;
+}
+
+/* The walking heroes' next frames (walk(): within a step sprite + 1; the last frame moves the
+ * hero onto the next tile, back to the step's first frame, its second if it walks on), their
+ * tiles composed ahead; FALSE: out of time. A wrong guess costs only the time: update_mover
+ * takes them only when the hero turns out exactly as guessed. */
+static BOOL prefetch_steps(ULONG t0, ULONG before)
+{
+    int i;
+    for (i = 0; i < world.nheroes && i < MAX_HEROES; i++) {
+        Hero *h = &world.heroes[i];
+        const Step *st;
+        Mover next;
+        LONG a0, b0, a1, b1, t, u;
+        UBYTE sp;
+        BOOL ok = TRUE;
+        if (!h->moving || h->gone || h->path.done >= h->path.len)
+            continue;
+        st = &h->path.steps[h->path.done];
+        if (h->dir == st->dir && (h->sprite >= 45 || dir_frame0(h->dir) != h->sprite / 9 * 9))
+            continue; /* (walk() puts the sprite right first) */
+        if (step_on[i] && step_tick[i] == anim_tick)
+            next = step_pred[i];
+        else if (h->dir != st->dir) { /* turning: turn_step changes the direction and the sprite only */
+            UBYTE od = h->dir;
+            sp = h->sprite;
+            turn_step(h, st->dir);
+            memset(&next, 0, sizeof next);
+            hero_mover(&world, h, anim_tick, &next);
+            h->sprite = sp, h->dir = od;
+            step_pred[i] = next;
+            step_tick[i] = anim_tick;
+            step_on[i] = TRUE;
+        } else {
+            int16_t ox = h->x, oy = h->y;
+            sp = h->sprite;
+            if (sp % 9 == 8) { /* arriving */
+                LONG nx = h->x + tile_step_x(st->dir), ny = h->y + tile_step_y(st->dir);
+                h->x = (int16_t)nx, h->y = (int16_t)ny;
+                h->sprite -= 8;
+                if (h->path.done + 1 < h->path.len && h->path.steps[h->path.done + 1].dir == h->dir &&
+                    h->move_points >= st->penalty + h->path.steps[h->path.done + 1].penalty &&
+                    !action_stay_in_front(&world, i, (int)((ny + tile_step_y(h->dir)) * map_w + nx + tile_step_x(h->dir))))
+                    h->sprite++;
+            } else
+                h->sprite++;
+            memset(&next, 0, sizeof next);
+            hero_mover(&world, h, anim_tick, &next);
+            h->sprite = sp, h->x = ox, h->y = oy;
+            step_pred[i] = next;
+            step_tick[i] = anim_tick;
+            step_on[i] = TRUE;
+        }
+        if (!comp_mover_changed_tiles(&movers[i], &next, &a0, &b0, &a1, &b1))
+            continue;
+        {
+            Mover now_m = movers[i];
+            BOOL moved = next.tx != now_m.tx || next.ty != now_m.ty;
+            movers[i] = next; /* the tiles as they will be */
+            if (moved)
+                comp_mover_moved((UWORD)i, now_m.tx, now_m.ty);
+            for (u = b0; u <= b1 && ok; u++)
+                for (t = a0; t <= a1 && ok; t++) {
+                    if ((t + 1) * TILE <= c0 || t * TILE >= c0 + RING_PX || (u + 1) * TILE <= r0 || u * TILE >= r0 + RING_ROWS)
+                        continue;
+                    if (us_since(t0) >= PREFETCH_UNTIL_US || display_frames() != before)
+                        ok = FALSE;
+                    else
+                        comp_prepare_step(t, u, (UWORD)i, 0);
+                }
+            movers[i] = now_m;
+            if (moved)
+                comp_mover_moved((UWORD)i, next.tx, next.ty);
+        }
+        if (!ok)
+            return FALSE;
+    }
+    return TRUE;
+}
+
+static void prefetch(LONG vx, LONG vy, int mode, ULONG t0, ULONG before)
+{
+    LONG tx0 = floor_div(c0, TILE), tx1 = floor_div(c0 + RING_PX - 1, TILE);
+    LONG ty0 = floor_div(r0, TILE), ty1 = floor_div(r0 + RING_ROWS - 1, TILE), t, u;
+    int pass, d;
+    if (!prefetch_steps(t0, before))
+        return;
+    /* the tiles the fog has left, the next frames' (drain_fog_queue) */
+    for (d = 0; d < 2 * FOG_PER_FRAME && d < fog_q_len; d++) {
+        ULONG ft = fog_queue[(fog_q_head + d) % FOG_QUEUE];
+        if (!prefetch_tile((LONG)(ft % map_w), (LONG)(ft / map_w), t0, before))
+            return;
+    }
+    if (vx != pf_vx)
+        pf_dx = vx > pf_vx ? 1 : -1;
+    if (vy != pf_vy)
+        pf_dy = vy > pf_vy ? 1 : -1;
+    pf_vx = vx, pf_vy = vy;
+    if (c0 == pf_c0 && r0 == pf_r0 && anim_tick == pf_tick)
+        return; /* nothing new since everything was done */
+    if (c0 != pf_c0 || r0 != pf_r0)
+        pf_layers = 0;
+    /* pass 0: the sides the view moves to, two tiles deep; pass 1: the other sides, one deep */
+    for (pass = 0; pass < 2; pass++)
+        for (d = 1; d <= 2 - pass; d++) {
+            LONG cx = (pass == 0) == (pf_dx >= 0) ? tx1 + d : tx0 - d;
+            LONG ry = (pass == 0) == (pf_dy >= 0) ? ty1 + d : ty0 - d;
+            for (t = ty0 - 1; t <= ty1 + 1; t++)
+                if (!prefetch_tile(cx, t, t0, before))
+                    return;
+            for (t = tx0; t <= tx1; t++)
+                if (!prefetch_tile(t, ry, t0, before))
+                    return;
+        }
+    /* Then the standing heroes' flags and the animated tiles on screen for the next tick
+     * (animate() only copies them then). */
+    if (!prefetch_flags(t0, before))
+        return;
+    tx0 = floor_div(vx, TILE), tx1 = floor_div(vx + SCREEN_W - 1, TILE);
+    ty0 = floor_div(vy, TILE), ty1 = floor_div(vy + band_px[mode] - 1, TILE);
+    for (u = ty0; u <= ty1; u++)
+        for (t = tx0; t <= tx1; t++) {
+            if (!comp_animated(t, u) || comp_prepared(t, u))
+                continue;
+            if (us_since(t0) >= PREFETCH_UNTIL_US || display_frames() != before)
+                return;
+            if (comp_prepare(t, u))
+                stats.prepared++;
+        }
+    /* Then the layers of the tiles under the heroes on screen (their walk, their flags). */
+    for (d = 0; d < world.nheroes; d++) {
+        LONG a0, b0, a1, b1;
+        if (world.heroes[d].gone)
+            continue;
+        comp_mover_tiles(&movers[d], &a0, &b0, &a1, &b1);
+        if (a1 < tx0 - 1 || a0 > tx1 + 1 || b1 < ty0 - 1 || b0 > ty1 + 1)
+            continue;
+        for (u = b0 - 1; u <= b1 + 1; u++)
+            for (t = a0 - 1; t <= a1 + 1; t++) {
+                if (pf_layers >= PF_LAYERS_MAX)
+                    goto done;
+                if (us_since(t0) >= PREFETCH_UNTIL_US || display_frames() != before)
+                    return;
+                if (comp_layer_build(t, u))
+                    pf_layers++;
+            }
+    }
+done:
+    pf_c0 = c0, pf_r0 = r0, pf_tick = anim_tick; /* all done */
+}
+
 static void frame(LONG vx, LONG vy, int mode)
 {
     view_x = vx;
     view_y = vy;
     view_mode = mode;
     ULONG t0 = now(), us, before = display_frames();
+    prof_begin();
     audio_poll();
     ULONG b0 = ring.blits;
     if (mode == M_SPRITE)
@@ -4950,11 +5257,19 @@ static void frame(LONG vx, LONG vy, int mode)
     if (!still && ++frame_no % ANIM_FRAMES == 0) /* frames run, not frames passed: deterministic */
         animate(vx, vy, mode);
     us = us_since(t0);
+    prof_end();
     stats.us += us;
     stats.blits += ring.blits - b0;
     if (us > stats.worst_us)
         stats.worst_us = us;
     show(vx, vy, mode);
+    if (!still && !in_ai_turn) { /* the AI's turn keeps its time */
+        ULONG t1 = now();
+        prof_begin();
+        prefetch(vx, vy, mode, t0, before);
+        prof_end();
+        stats.prefetch_us += us_since(t1);
+    }
     if (display_frames() != before)
         stats.late++; /* the work did not fit in the frame it started in */
     fps_tick(display_frames() != before);
@@ -4998,15 +5313,20 @@ static void memory_report(const char *label)
     Printf("memory %s: chip %ld bytes, fast %ld bytes free\n", (ULONG)label, AvailMem(MEMF_CHIP), AvailMem(MEMF_FAST));
 }
 
+static ULONG start_world_us; /* start_world's time: part of the map load's */
+
 /* A new game on map file path (fheroes2 LoadNewMap): setup NULL takes the map's defaults. */
 static BOOL start_world(const char *path, const WorldSetup *setup)
 {
-    ULONG len, n = strlen(path);
+    ULONG len, n = strlen(path), t0 = now(), t_read;
     UBYTE *data = gf_read(path, &len);
     BOOL ok;
+    t_read = us_since(t0);
     map_expansion = n > 2 && (path[n - 2] | 0x20) == 'x'; /* .MX2: Price of Loyalty */
     ok = data && world_load_setup(&world, data, len, map_expansion, 0x2F6B1D3u ^ (fixed_seed ? 0 : (ULONG)now()), setup) == 0;
     FreeVec(data);
+    start_world_us = us_since(t0);
+    Printf("map read %ld ms, world_load %ld ms\n", t_read / 1000, (start_world_us - t_read) / 1000);
     if (!ok) {
         world_free(&world);
         Printf("scroll: cannot read the map %s\n", (ULONG)path);
@@ -5076,16 +5396,22 @@ static int load_world(const char *path)
  * composites, the movers, the fog, the ring filled at the view. */
 static BOOL game_open(BOOL fresh, LONG *vx, LONG *vy, int mode)
 {
+    ULONG t_open = now(), t_comp, t_heroes, t_fill, t_panel; /* us after t_open */
+    BOOL ok;
     if (!load_scene(&world.map))
         return FALSE;
     Printf("%ld heroes on the map\n", (LONG)world.nheroes);
     game_is_open = TRUE;
-    if (!comp_init() || !heroes_init(fresh)) {
+    t_comp = us_since(t_open);
+    ok = comp_init();
+    t_heroes = us_since(t_open);
+    if (!ok || !heroes_init(fresh)) {
         PutStr("scroll: not enough fast memory for the map composites\n");
         return FALSE;
     }
     Printf("map %ldx%ld; chip free %ld KB after allocation\n", (LONG)map_w, (LONG)map_h, AvailMem(MEMF_CHIP) / 1024);
     clamp(vx, vy, mode);
+    t_fill = us_since(t_open);
     {
         ULONG t0 = now();
         blit_begin(FALSE);
@@ -5099,9 +5425,12 @@ static BOOL game_open(BOOL fresh, LONG *vx, LONG *vy, int mode)
     game_over_done = FALSE;
     if (fresh)
         kingdom_overview_reset();
+    t_panel = us_since(t_open);
     panelinfo_invalidate();
     update_lists(TRUE);
     update_panel();
+    Printf("map load phases: scene %ld ms, composites %ld ms, heroes %ld ms, ring %ld ms, panel %ld ms\n", t_comp / 1000,
+           (t_heroes - t_comp) / 1000, (t_fill - t_heroes) / 1000, (t_panel - t_fill) / 1000, (us_since(t_open) - t_panel) / 1000);
     return TRUE;
 }
 
@@ -5128,6 +5457,7 @@ static void game_close(void)
     world_free(&world);
     ai_release();
     scene_free();
+    castlescreen_flush(); /* the town banks kept from the last visit */
     sel = sel_castle = -1;
     hero_clock = 0;
     fog_q_head = fog_q_len = 0;
@@ -7155,6 +7485,7 @@ int main(void)
         PrintFault(IoErr(), "scroll");
         return RETURN_FAIL;
     }
+    prof_init();
     if (args[6])
         trace_open((const char *)args[6]);
     blit_strips = args[7] != 0;
@@ -7178,6 +7509,11 @@ int main(void)
     hiscore_set_file((const char *)args[27]);
     hs_test = args[30] != 0;
     fixed_seed = fixed_seed || args[24] || args[25] || args[26] || hs_test || args[31];
+    {
+        char v[4]; /* the test rig: HOMM2FIXEDSEED set, the same game every run (screenshots to compare) */
+        if (GetVar((STRPTR)"HOMM2FIXEDSEED", (STRPTR)v, sizeof v, GVF_GLOBAL_ONLY) > 0)
+            fixed_seed = TRUE;
+    }
     if (args[24] || args[25] || args[26] || hs_test)
         ut_prefix = args[12] ? (const char *)args[12] : "";
     if (args[32]) /* CAMPAIGNTEST */
@@ -7304,6 +7640,7 @@ int main(void)
     while (next != G_QUIT) {
         BOOL fresh = TRUE, ok = FALSE, from_args = next == G_PLAY_MAP;
         ULONG t_load;
+        start_world_us = 0;
         if (next == G_CAMPAIGN) { /* the next campaign scenario's screen, or a restart */
             if (camp_front(&setup, path, sizeof path) != F_START) {
                 next = G_NEW_GAME;
@@ -7372,13 +7709,16 @@ int main(void)
         }
         if (!game_open(fresh, &vx, &vy, mode))
             goto out;
-        Printf("map load: %ld ms (%s)\n", us_since(t_load) / 1000, (ULONG)(fresh ? "new game" : "saved game"));
+        /* from the front end the map was read before t_load (from_args: after it) */
+        Printf("map load: %ld ms (%s)\n", (us_since(t_load) + (from_args ? 0 : start_world_us)) / 1000,
+               (ULONG)(fresh ? "new game" : "saved game"));
         loading_done();
         games++;
         display_palette(pal);
         show(vx, vy, mode);
         display_wait_frame();
         memset(&stats, 0, sizeof stats);
+        ring.chip_writes = 0;
         if (!from_args) {
             if (sel >= 0)
                 set_marks(sel);
@@ -7442,11 +7782,20 @@ int main(void)
                     shot(label);
                     trace(label);
                 }
-                for (f = 0; f < s->frames; f++) {
-                    vx += s->dx;
-                    vy += s->dy;
-                    clamp(&vx, &vy, mode);
-                    frame(vx, vy, mode);
+                {
+                    ULONG late0 = stats.late, worst0 = stats.worst_us;
+                    stats.worst_us = 0;
+                    for (f = 0; f < s->frames; f++) {
+                        vx += s->dx;
+                        vy += s->dy;
+                        clamp(&vx, &vy, mode);
+                        frame(vx, vy, mode);
+                    }
+                    if (s->frames > 1)
+                        Printf("  segment %ld x (%ld,%ld) px per frame: %ld late, worst %ld.%ld ms\n", (LONG)s->frames, (LONG)s->dx,
+                               (LONG)s->dy, stats.late - late0, stats.worst_us / 1000, (stats.worst_us / 100) % 10);
+                    if (worst0 > stats.worst_us)
+                        stats.worst_us = worst0;
                 }
             }
             Printf("scripted pan: %ld frames, %ld late; strips %ld, blits %ld\n", stats.frames, stats.late, stats.strips,
@@ -7457,6 +7806,10 @@ int main(void)
                    stats.strips ? (stats.us / stats.strips / 100) % 10 : 0);
             Printf("  sprite cache: %ld misses, %ld flushes; tiles composed %ld\n", sprite_pool.misses, sprite_pool.flushes,
                    comp_composed());
+            Printf("  composed ahead: %ld tiles, %ld animated ones for their next tick, in %ld ms (spare time after the frames' work)\n",
+                   stats.prefetched, stats.prepared, stats.prefetch_us / 1000);
+            Printf("  chip RAM writes to the ring: %ld (%s)\n", ring.chip_writes,
+                   (ULONG)(ring.mirror ? "through the fast RAM mirror" : "no mirror"));
             Printf("  animation: %ld ticks, %ld tiles, avg %ld.%ld ms, worst %ld.%ld ms per tick\n", stats.ticks,
                    stats.anim_tiles, stats.ticks ? stats.anim_us / stats.ticks / 1000 : 0,
                    stats.ticks ? (stats.anim_us / stats.ticks / 100) % 10 : 0, stats.anim_worst_us / 1000,
@@ -7549,6 +7902,7 @@ out:
     timer_close();
     trace_close();
     FreeArgs(rda);
+    prof_exit();
     Printf("memory at exit: chip %ld bytes, fast %ld bytes less than at the start\n", (LONG)(chip0 - AvailMem(MEMF_CHIP)),
            (LONG)(fast0 - AvailMem(MEMF_FAST)));
     return rc;

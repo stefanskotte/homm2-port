@@ -34,7 +34,7 @@ unsigned ground_penalty(unsigned ground, unsigned pathfinding_level);
 unsigned ground_tile_penalty(const Map *m, int index, unsigned pathfinding_level);
 
 /* Maps::Tile::isWater: terrain image < 30. */
-int tile_is_water(const Map *m, int index);
+static inline int tile_is_water(const Map *m, int index) { return m->tiles[index].terrain < 30; }
 
 /* Maps::Tile::isRoad: a ground-layer part of the tile (as loaded) is a road sprite. Top-layer parts
  * do not count; the castle entrance sprites (OBJNTOWN/OBJNTWRD) do. */

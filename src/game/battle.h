@@ -121,7 +121,8 @@ typedef struct {
     uint8_t sprite;    /* SPELLS.ICN index (Spell::IndexSprite) */
     uint16_t flags;    /* SPF_* */
 } SpellInfo;
-const SpellInfo *spell_info(unsigned spell);
+extern const SpellInfo spell_table[]; /* SPELL_COUNT entries; use spell_info */
+static inline const SpellInfo *spell_info(unsigned spell) { return &spell_table[spell < SPELL_COUNT ? spell : SPELL_NONE]; }
 /* Spell::spellPoints(hero): the cost with the hero's artifact reductions (hero may be NULL). */
 unsigned spell_cost(unsigned spell, const HeroStats *hero);
 

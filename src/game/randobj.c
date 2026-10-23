@@ -400,6 +400,77 @@ static void set_pickup_sprite(Map *m, int ti, unsigned icn, unsigned sprite)
         update_icn_index(m, ti - 1, uid, sprite - 1);
 }
 
+/* The types randobj_resolve_ex's loop hands to resolve_tile. */
+static int resolves(unsigned type)
+{
+    switch (type) {
+    case OBJ_RANDOM_MONSTER:
+    case OBJ_RANDOM_MONSTER_WEAK:
+    case OBJ_RANDOM_MONSTER_MEDIUM:
+    case OBJ_RANDOM_MONSTER_STRONG:
+    case OBJ_RANDOM_MONSTER_VERY_STRONG:
+    case OBJ_MONSTER:
+    case OBJ_RANDOM_ARTIFACT:
+    case OBJ_RANDOM_ARTIFACT_TREASURE:
+    case OBJ_RANDOM_ARTIFACT_MINOR:
+    case OBJ_RANDOM_ARTIFACT_MAJOR:
+    case OBJ_RANDOM_RESOURCE:
+    case OBJ_EVENT:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* The random object (or monster, event) of tile i (fixed_type type) resolved. */
+static __attribute__((noinline)) void resolve_tile(R *r, int i, unsigned type, int pol, uint32_t *seed, RandObjInfo *info)
+{
+    Map *m = r->m;
+    MapTile *t = &m->tiles[i];
+    switch (type) {
+    case OBJ_RANDOM_MONSTER:
+    case OBJ_RANDOM_MONSTER_WEAK:
+    case OBJ_RANDOM_MONSTER_MEDIUM:
+    case OBJ_RANDOM_MONSTER_STRONG:
+    case OBJ_RANDOM_MONSTER_VERY_STRONG:
+        random_monster(r, i, type, seed);
+        break;
+    case OBJ_MONSTER: {
+        int mp = main_part(m, i);
+        set_monster(r, i, mp >= 0 && m->parts[mp].icn_type == ICN_MONS32 ? m->parts[mp].index : 0, seed);
+        break;
+    }
+    case OBJ_RANDOM_ARTIFACT:
+    case OBJ_RANDOM_ARTIFACT_TREASURE:
+    case OBJ_RANDOM_ARTIFACT_MINOR:
+    case OBJ_RANDOM_ARTIFACT_MAJOR: {
+        unsigned lvl = type == OBJ_RANDOM_ARTIFACT_TREASURE ? RT_ART_TREASURE : type == OBJ_RANDOM_ARTIFACT_MINOR ? RT_ART_MINOR
+                     : type == OBJ_RANDOM_ARTIFACT_MAJOR                                                     ? RT_ART_MAJOR
+                                                                                                             : RT_ART_ALL_NORMAL;
+        unsigned art = randobj_artifact(info->art_status, lvl, pol, seed);
+        if (!art)
+            break; /* fheroes2 then resets the tile's metadata and keeps the sprite */
+        t->object_type = OBJ_ARTIFACT;
+        set_pickup_sprite(m, i, ICN_OBJNARTI, art * 2 - 1);
+        break;
+    }
+    case OBJ_RANDOM_RESOURCE:
+        t->object_type = OBJ_RESOURCE;
+        set_pickup_sprite(m, i, ICN_OBJNRSRC, rnd_range(seed, 0, RT_RESOURCES - 1) * 2 + 1); /* Resource::Rand(true) */
+        break;
+    case OBJ_EVENT: { /* events are invisible on the adventure map: Tile::resetMainObjectPart */
+        int mp = main_part(m, i);
+        if (mp >= 0) {
+            m->parts[mp].icn_type = DELETED;
+            r->deleted++;
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
 void randobj_resolve_ex(Map *m, const uint8_t kingdom_race[6], int pol, uint32_t *seed, RandObjInfo *info)
 {
     RandObjInfo local;
@@ -424,54 +495,15 @@ void randobj_resolve_ex(Map *m, const uint8_t kingdom_race[6], int pol, uint32_t
 
     load_castles(&r, kingdom_race, seed, info->castle_race);
 
+    /* a short loop (the 68030's instruction cache), the objects that change out of it */
     for (i = 0; i < n; i++) {
-        MapTile *t = &m->tiles[i];
+        const MapTile *t = &m->tiles[i];
         unsigned type;
         if (t->object_type == OBJ_HERO)
             continue; /* placed by the game; what stands under a hero is never random */
-        type = fixed_type(m, i);
-        switch (type) {
-        case OBJ_RANDOM_MONSTER:
-        case OBJ_RANDOM_MONSTER_WEAK:
-        case OBJ_RANDOM_MONSTER_MEDIUM:
-        case OBJ_RANDOM_MONSTER_STRONG:
-        case OBJ_RANDOM_MONSTER_VERY_STRONG:
-            random_monster(&r, i, type, seed);
-            break;
-        case OBJ_MONSTER: {
-            int mp = main_part(m, i);
-            set_monster(&r, i, mp >= 0 && m->parts[mp].icn_type == ICN_MONS32 ? m->parts[mp].index : 0, seed);
-            break;
-        }
-        case OBJ_RANDOM_ARTIFACT:
-        case OBJ_RANDOM_ARTIFACT_TREASURE:
-        case OBJ_RANDOM_ARTIFACT_MINOR:
-        case OBJ_RANDOM_ARTIFACT_MAJOR: {
-            unsigned lvl = type == OBJ_RANDOM_ARTIFACT_TREASURE ? RT_ART_TREASURE : type == OBJ_RANDOM_ARTIFACT_MINOR ? RT_ART_MINOR
-                         : type == OBJ_RANDOM_ARTIFACT_MAJOR                                                     ? RT_ART_MAJOR
-                                                                                                                 : RT_ART_ALL_NORMAL;
-            unsigned art = randobj_artifact(info->art_status, lvl, pol, seed);
-            if (!art)
-                break; /* fheroes2 then resets the tile's metadata and keeps the sprite */
-            t->object_type = OBJ_ARTIFACT;
-            set_pickup_sprite(m, i, ICN_OBJNARTI, art * 2 - 1);
-            break;
-        }
-        case OBJ_RANDOM_RESOURCE:
-            t->object_type = OBJ_RESOURCE;
-            set_pickup_sprite(m, i, ICN_OBJNRSRC, rnd_range(seed, 0, RT_RESOURCES - 1) * 2 + 1); /* Resource::Rand(true) */
-            break;
-        case OBJ_EVENT: { /* events are invisible on the adventure map: Tile::resetMainObjectPart */
-            int mp = main_part(m, i);
-            if (mp >= 0) {
-                m->parts[mp].icn_type = DELETED;
-                r.deleted++;
-            }
-            break;
-        }
-        default:
-            break;
-        }
+        type = t->num_parts ? fixed_type(m, i) : t->object_type; /* no main part: no MONS32 one */
+        if (resolves(type))
+            resolve_tile(&r, i, type, pol, seed, info);
     }
 
     /* World::setUltimateArtifact: the predefined Ultimate Artifact's sprite and shadow go. */

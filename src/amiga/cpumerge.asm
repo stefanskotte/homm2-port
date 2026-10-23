@@ -1,0 +1,144 @@
+; CPU drawing of masked planar images: the inner loops of castlescreen.c and battlegfx.c's
+; put_img and of mapcomp.c's compose_sprite (cpumerge.h). HoMM2 for Amiga, GPL-2.0-or-later.
+;
+; merge_run(MergeRun *r): for r->rows rows, for each of r->n destination longwords (columns):
+; 32 bits of the mask row taken at its byte and bit shift sh (one longword load, misaligned
+; is fine on a 68020+, and the following byte), each of the 8 image planes merged in through
+; them, then the shadow row's 32 bits OR-ed into plane 7. The rows must have 5 readable bytes
+; at every column's byte (the callers keep the row edges for themselves). The row pointers in
+; *r are moved on to the next row as it goes (r->dest, r->mask, r->img, r->shadow).
+;
+; Size rule (68020/030 256-byte instruction cache): the whole routine, all three loops, is
+; under 256 bytes (see the listing in the report); the plane loop is unrolled twice only
+; (4 passes for 8 planes).
+
+	xdef	_merge_run
+
+; MergeRun (cpumerge.h)
+MR_DEST		equ	0	; ULONG *: plane 0 longword of the first column
+MR_DSTEP	equ	4	; LONG: bytes from one destination plane to the next
+MR_MASK		equ	8	; UBYTE *: mask row at the first column's byte, NULL: no image
+MR_IMG		equ	12	; UBYTE *: image plane 0 row at the first column's byte
+MR_SHADOW	equ	16	; UBYTE *: shadow row at the first column's byte, NULL: none
+MR_SSTEP	equ	20	; LONG: bytes from one image plane row to the next
+MR_N		equ	24	; UWORD: columns, >= 1
+MR_SH		equ	26	; UWORD: bit shift 0..7
+MR_EMASK	equ	28	; ULONG: AND-ed into mask and shadow (edge clipping), normally ~0
+MR_ROWS		equ	32	; UWORD: rows, >= 1
+MR_DNEXT	equ	36	; LONG: destination bytes from one row to the next
+MR_MNEXT	equ	40	; LONG: mask and shadow bytes from one row to the next
+MR_INEXT	equ	44	; LONG: image bytes from one row to the next
+
+	section	code,code
+
+; d0 mask bits / scratch   d1 plane bits   d2 plane counter   d3 destination longword
+; d4 image plane step      d5 8 - sh       d6 sh              d7 columns left
+; a0 destination column    a1 mask row     a2 image column    a3 shadow row
+; a4 destination plane step a5 image plane walker / the MergeRun  a6 destination plane walker
+; (sp): the edge mask, 4(sp): the MergeRun
+_merge_run:
+	movem.l	d2-d7/a2-a6,-(sp)
+	move.l	12*4(sp),a5		; the MergeRun
+	move.l	a5,-(sp)
+	move.l	MR_EMASK(a5),-(sp)
+	move.l	MR_DSTEP(a5),a4
+	move.l	MR_SSTEP(a5),d4
+	moveq	#0,d6
+	move.w	MR_SH(a5),d6
+	moveq	#8,d5
+	sub.l	d6,d5
+
+.row:
+	move.l	MR_DEST(a5),a0
+	move.l	MR_MASK(a5),a1
+	move.l	MR_IMG(a5),a2
+	move.l	MR_SHADOW(a5),a3
+	moveq	#0,d7
+	move.w	MR_N(a5),d7
+	subq.l	#1,d7
+
+.column:
+	move.l	a1,d0
+	beq.s	.shadow			; no image
+	move.l	(a1)+,d0
+	lsl.l	d6,d0
+	moveq	#0,d1
+	move.b	(a1),d1
+	lsr.l	d5,d1
+	or.l	d1,d0
+	and.l	(sp),d0			; m
+	beq.s	.noplanes
+	move.l	a2,a5
+	move.l	a0,a6
+	moveq	#3,d2
+.plane:					; two planes per pass
+	move.l	(a5),d1
+	lsl.l	d6,d1
+	moveq	#0,d3
+	move.b	4(a5),d3
+	lsr.l	d5,d3
+	or.l	d3,d1
+	move.l	(a6),d3
+	eor.l	d3,d1
+	and.l	d0,d1
+	eor.l	d3,d1			; (d & ~m) | (v & m)
+	move.l	d1,(a6)
+	add.l	d4,a5
+	add.l	a4,a6
+	move.l	(a5),d1
+	lsl.l	d6,d1
+	moveq	#0,d3
+	move.b	4(a5),d3
+	lsr.l	d5,d3
+	or.l	d3,d1
+	move.l	(a6),d3
+	eor.l	d3,d1
+	and.l	d0,d1
+	eor.l	d3,d1
+	move.l	d1,(a6)
+	add.l	d4,a5
+	add.l	a4,a6
+	dbf	d2,.plane
+.noplanes:
+	addq.l	#4,a2
+
+.shadow:
+	move.l	a3,d0
+	beq.s	.next
+	move.l	(a3)+,d0
+	lsl.l	d6,d0
+	moveq	#0,d1
+	move.b	(a3),d1
+	lsr.l	d5,d1
+	or.l	d1,d0
+	and.l	(sp),d0
+	beq.s	.next
+	move.l	a4,d1			; plane 7: 7 plane steps on
+	lsl.l	#3,d1
+	sub.l	a4,d1
+	or.l	d0,(a0,d1.l)
+
+.next:
+	addq.l	#4,a0
+	dbf	d7,.column
+
+	move.l	4(sp),a5		; the next row
+	move.l	MR_DNEXT(a5),d0
+	add.l	d0,MR_DEST(a5)
+	move.l	MR_INEXT(a5),d0
+	add.l	d0,MR_IMG(a5)
+	move.l	MR_MNEXT(a5),d0
+	tst.l	MR_MASK(a5)
+	beq.s	.nomask
+	add.l	d0,MR_MASK(a5)
+.nomask:
+	tst.l	MR_SHADOW(a5)
+	beq.s	.noshadow
+	add.l	d0,MR_SHADOW(a5)
+.noshadow:
+	subq.w	#1,MR_ROWS(a5)
+	bne.w	.row
+
+	addq.l	#8,sp
+	movem.l	(sp)+,d2-d7/a2-a6
+	rts

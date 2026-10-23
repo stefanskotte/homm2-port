@@ -37,6 +37,7 @@
 #include "../game/herodata.h"
 #include "../game/monster.h"
 #include "../game/army.h"
+#include "../amiga/profile.h"
 #include "../game/castle.h"
 #include "../game/gamedefs.h"
 
@@ -830,6 +831,7 @@ int main(void)
         PrintFault(IoErr(), "battleplay");
         return RETURN_FAIL;
     }
+    prof_init();
     dir = (const char *)args[0];
     shots = !args[1];
     only = args[3] ? (int)*(LONG *)args[3] : 0;
@@ -874,5 +876,6 @@ out:
     assets_free();
     timer_close();
     FreeArgs(rda);
+    prof_exit();
     return rc;
 }

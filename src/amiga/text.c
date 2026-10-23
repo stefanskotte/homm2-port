@@ -1,3 +1,4 @@
+#include "c2p.h"
 #include "text.h"
 
 #include <exec/memory.h>
@@ -21,7 +22,7 @@ static ULONG bank_len;
 static UWORD nfonts, ncolours, nshades;
 static const UBYTE *shadow_tab, *colour_tab;
 static Font fonts[MAX_FONTS];
-static UBYTE row[MAX_ROW_PX];
+static UBYTE row[MAX_ROW_PX] __attribute__((aligned(4))); /* longword access in p2c, c2p */
 
 static UWORD be16(const UBYTE *p) { return (UWORD)((p[0] << 8) | p[1]); }
 static ULONG be32(const UBYTE *p) { return ((ULONG)be16(p) << 16) | be16(p + 2); }
@@ -96,35 +97,31 @@ UWORD text_width(const char *s, int font)
 
 UWORD text_height(int font) { return font < nfonts ? fonts[font].height : 0; }
 
-/* Plane bytes [off, off + nb) of one row as chunky pixels in row[], and back. */
+/* Plane bytes [off, off + nb) of one row as chunky pixels in row[], and back: per 8 pixels
+ * one transpose, planes 7..0 as the rows. */
 static void p2c(UBYTE *const plane[8], ULONG off, UWORD nb)
 {
-    UBYTE *c = row;
+    ULONG *c = (ULONG *)row;
     UWORD b;
-    int p, k;
-    for (b = 0; b < nb; b++, c += 8) {
-        for (k = 0; k < 8; k++)
-            c[k] = 0;
-        for (p = 7; p >= 0; p--) {
-            UBYTE v = plane[p][off + b];
-            for (k = 0; k < 8; k++)
-                c[k] = (UBYTE)((c[k] << 1) | ((v >> (7 - k)) & 1));
-        }
+    for (b = 0; b < nb; b++, off++) {
+        ULONG x = ((ULONG)plane[7][off] << 24) | ((ULONG)plane[6][off] << 16) | ((ULONG)plane[5][off] << 8) | plane[4][off];
+        ULONG y = ((ULONG)plane[3][off] << 24) | ((ULONG)plane[2][off] << 16) | ((ULONG)plane[1][off] << 8) | plane[0][off];
+        transpose8(&x, &y);
+        *c++ = x; /* pixels 0..3: big-endian, pixel 0 first */
+        *c++ = y;
     }
 }
 
 static void c2p(UBYTE *const plane[8], ULONG off, UWORD nb)
 {
-    const UBYTE *c = row;
+    const ULONG *c = (const ULONG *)row;
     UWORD b;
-    int p, k;
-    for (b = 0; b < nb; b++, c += 8)
-        for (p = 0; p < 8; p++) {
-            UBYTE v = 0;
-            for (k = 0; k < 8; k++)
-                v = (UBYTE)((v << 1) | ((c[k] >> p) & 1));
-            plane[p][off + b] = v;
-        }
+    for (b = 0; b < nb; b++, off++) {
+        ULONG x = *c++, y = *c++;
+        transpose8(&x, &y);
+        plane[7][off] = (UBYTE)(x >> 24), plane[6][off] = (UBYTE)(x >> 16), plane[5][off] = (UBYTE)(x >> 8), plane[4][off] = (UBYTE)x;
+        plane[3][off] = (UBYTE)(y >> 24), plane[2][off] = (UBYTE)(y >> 16), plane[1][off] = (UBYTE)(y >> 8), plane[0][off] = (UBYTE)y;
+    }
 }
 
 void text_draw_clip(UBYTE *const plane[8], UWORD bpr, const TextClip *c, WORD x, WORD y, const char *s, int font,

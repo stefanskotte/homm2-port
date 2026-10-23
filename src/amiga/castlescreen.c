@@ -10,6 +10,11 @@
  * SpellsInOneRow), gui/ui_dialog.cpp (SpellDialogElement, AnimationDialogElement),
  * castle/castle_tavern.cpp, dialog/dialog_marketplace.cpp (TradeWindowGUI, Dialog::Marketplace),
  * dialog/dialog_buyboat.cpp and castle/castle_well.cpp (_openWell, _wellRedrawBackground). */
+#include <hardware/custom.h>
+#include "blit.h"
+#define CUSTOM_CS ((volatile struct Custom *)0xdff000)
+#include "cpumerge.h"
+#include "profile.h"
 #include "castlescreen.h"
 
 #include <devices/inputevent.h>
@@ -99,6 +104,8 @@ typedef struct {
     UWORD n;
     SpriteRec *img;
     BOOL tried;
+    UWORD visit;      /* the visit that used it last: banks are kept for the next visit */
+    UBYTE **pad;      /* per image: its rows padded for put_img (sprite_pad), made on first use */
 } Bank;
 
 /* ---------------------------------------------------------------- state */
@@ -111,6 +118,22 @@ static int race, guest;
 static UBYTE palette[768];
 
 static UBYTE *chip_mem[2];
+/* What each chip buffer holds, in fast RAM: the frames' copies compare with it and write only
+ * the longwords that changed (an animation frame changes a part of its rectangle; chip RAM
+ * writes cost about 1 us each on the 68030). Valid after a whole-screen copy. */
+static UBYTE *chip_mirror[2];
+static BOOL mirror_ok[2];
+/* show_first's second buffer comes from the first by the blitter, while the CPU goes on;
+ * anything that touches buffer 0 or the chip RAM waits for it first (copy_blit_done). */
+static BOOL copy_blit;
+
+static void copy_blit_done(void)
+{
+    if (copy_blit) {
+        blit_end(); /* waits */
+        copy_blit = FALSE;
+    }
+}
 static UWORD *lists[2][2];
 static UBYTE *null_sprite;
 static UWORD *blank_mem;
@@ -328,12 +351,20 @@ static void surf_canvas(const Surf *s, Canvas *cv)
 
 static void bank_free(Bank *b)
 {
+    if (b->pad) {
+        UWORD i;
+        for (i = 0; i < b->n; i++)
+            FreeVec(b->pad[i]);
+        FreeVec(b->pad);
+    }
     FreeVec(b->img);
     FreeVec(b->file);
     memset(b, 0, sizeof *b);
 }
 
 /* The H2OB bank <name>.obj, loaded on first use; NULL if it is missing. */
+static UWORD visit_no; /* castlescreen_run's */
+
 static Bank *bk(const char *name)
 {
     int i;
@@ -341,12 +372,15 @@ static Bank *bk(const char *name)
     char fn[20];
     UBYTE *blob;
     for (i = 0; i < nbanks; i++)
-        if (!strcmp(banks[i].name, name))
+        if (!strcmp(banks[i].name, name)) {
+            banks[i].visit = visit_no;
             return banks[i].file ? &banks[i] : NULL;
+        }
     if (nbanks == MAX_BANKS)
         return NULL;
     b = &banks[nbanks++];
     memset(b, 0, sizeof *b);
+    b->visit = visit_no;
     strncpy(b->name, name, sizeof b->name - 1);
     b->tried = TRUE;
     strcpy(fn, name);
@@ -412,80 +446,207 @@ static void banks_free(void)
     nbanks = 0;
 }
 
+/* At the end of a visit: the banks this visit did not use go (another town's), the others
+ * stay for the next visit, unless fast RAM runs short. Loading them costs most of an opening
+ * (a few hundred ms on the 68030/25, more from a real hard disk). */
+#define KEEP_BANKS_FAST (3UL << 20)
+static void banks_trim(void)
+{
+    int i;
+    if (AvailMem(MEMF_FAST) < KEEP_BANKS_FAST) {
+        banks_free();
+        return;
+    }
+    for (i = 0; i < nbanks;)
+        if (banks[i].visit != visit_no) {
+            bank_free(&banks[i]);
+            banks[i] = banks[--nbanks];
+        } else
+            i++;
+}
+
+void castlescreen_flush(void)
+{
+    banks_free();
+}
+
 /* ---------------------------------------------------------------- drawing into a surface */
 
 /* Sprite r with its top left at (x, y) of s, clipped to c (x0, x1 multiples of 16, inside
  * s). Image through its mask, shadow pixels darkened (plane 7 set). Each source word covers
  * two destination words, written as one longword at a word address (battlegfx.c put_img). */
+/* 32 bits of a bit row of n bytes from bit off (any value; outside the row reads as 0). */
+static inline ULONG win32(const UBYTE *row, LONG n, LONG off)
+{
+    LONG b = off >= 0 ? off >> 3 : -((7 - off) >> 3), k;
+    UWORD sh = (UWORD)(off - b * 8);
+    ULONG hi = 0, lo;
+    if (b >= 0 && b + 4 < n) /* inside: one (misaligned) longword and a byte */
+        return (*(const ULONG *)(row + b) << sh) | ((ULONG)row[b + 4] >> (8 - sh));
+    for (k = 0; k < 4; k++, b++)
+        hi = (hi << 8) | (b >= 0 && b < n ? row[b] : 0);
+    if (!sh)
+        return hi;
+    lo = b >= 0 && b < n ? row[b] : 0;
+    return (hi << sh) | (lo >> (8 - sh));
+}
+
+/* sr's rows with 4 zero bytes on either side (PAD_ROW bytes each): image rows (h x 8), mask
+ * rows, shadow rows (h each, zero where it has none), made on first use and kept with its
+ * bank; NULL if sr is not a bank's or there is no memory. merge_run can then take every
+ * column, the edges included, without bounds checks. */
+#define PAD_ROW(srow) ((ULONG)(srow) + 8)
+static const UBYTE *sprite_pad(const SpriteRec *sr)
+{
+    int i;
+    for (i = 0; i < nbanks; i++) {
+        Bank *b = &banks[i];
+        ULONG k, n, pr;
+        UBYTE *f;
+        UWORD idx;
+        if (!b->img || sr < b->img || sr >= b->img + b->n)
+            continue;
+        idx = (UWORD)(sr - b->img);
+        if (!b->pad && !(b->pad = AllocVec(b->n * (ULONG)sizeof(UBYTE *), MEMF_ANY | MEMF_CLEAR)))
+            return NULL;
+        if (b->pad[idx])
+            return b->pad[idx];
+        pr = PAD_ROW(sr->srow);
+        n = (ULONG)sr->h * 10;
+        if (!(f = AllocVec(n * pr, MEMF_ANY | MEMF_CLEAR)))
+            return NULL;
+        for (k = 0; k < n; k++) {
+            const UBYTE *src;
+            if (k < (ULONG)sr->h * 8)
+                src = sr->img != NO_DATA ? sr->fast + sr->img + k * sr->srow : NULL;
+            else if (k < (ULONG)sr->h * 9)
+                src = sr->img != NO_DATA ? sr->fast + sr->mask + (k - sr->h * 8UL) * sr->srow : NULL;
+            else
+                src = sr->shadow != NO_DATA ? sr->fast + sr->shadow + (k - sr->h * 9UL) * sr->srow : NULL;
+            if (src)
+                CopyMem((APTR)src, f + k * pr + 4, sr->srow);
+        }
+        return b->pad[idx] = f;
+    }
+    return NULL;
+}
+
+/* Draw sr's image through its mask, then its shadow (plane 7 set), at (x, y) clipped to c:
+ * per destination longword, each touched once (8 planes read, merged, written). */
 static void put_img(const Surf *s, const SpriteRec *sr, WORD x, WORD y, const BRect *c)
 {
     const UBYTE *img, *mask, *shadow;
-    UWORD prow = s->prow, srow;
-    ULONG line = (ULONG)prow * 8;
-    WORD r0 = 0, r1, ws = (WORD)(x >> 4), sh = (WORD)(16 - (x & 15)), nw;
-    WORD cw0 = (WORD)(c->x0 >> 4), cw1 = (WORD)(c->x1 >> 4), k0, k1, k, r;
-    ULONG cm0, cm1, o1 = prow, o2 = 2UL * prow, o3 = 3UL * prow, o4 = 4UL * prow, o5 = 5UL * prow, o6 = 6UL * prow,
-                    o7 = 7UL * prow;
+    UWORD srow;
+    ULONG line, pl;
+    WORD r0 = 0, r1, px0, px1, j0, j1, j, r, ja, jb;
+    ULONG em0, em1;
+    LONG off0;
     if (!sr || !sr->w)
         return;
     img = sr->img != NO_DATA ? sr->fast + sr->img : NULL;
     mask = sr->img != NO_DATA ? sr->fast + sr->mask : NULL;
     shadow = sr->shadow != NO_DATA ? sr->fast + sr->shadow : NULL;
     srow = sr->srow;
-    nw = (WORD)(srow >> 1);
+    line = (ULONG)s->prow * 8;
+    pl = s->prow / 4; /* longwords from one plane row to the next */
     r1 = (WORD)sr->h;
     if (y < c->y0)
         r0 = (WORD)(c->y0 - y);
     if (y + r1 > c->y1)
         r1 = (WORD)(c->y1 - y);
-    k0 = (WORD)(cw0 - ws - 1);
-    if (k0 < 0)
-        k0 = 0;
-    k1 = (WORD)(cw1 - ws);
-    if (k1 > nw)
-        k1 = nw;
-    if (r0 >= r1 || k0 >= k1)
+    px0 = x > c->x0 ? x : c->x0;
+    px1 = x + (WORD)(srow * 8) < c->x1 ? (WORD)(x + srow * 8) : c->x1; /* the whole source row */
+    if (r0 >= r1 || px0 >= px1)
         return;
-    cm0 = (ws + k0 >= cw0 ? 0xFFFF0000UL : 0) | (ws + k0 + 1 >= cw0 && ws + k0 + 1 < cw1 ? 0xFFFFUL : 0);
-    cm1 = (ws + k1 - 1 >= cw0 ? 0xFFFF0000UL : 0) | (ws + k1 < cw1 ? 0xFFFFUL : 0);
-    if (k1 - 1 == k0)
-        cm0 &= cm1;
-    for (r = r0; r < r1; r++) {
-        UBYTE *dl = s->base + (LONG)(y + r) * (LONG)line + ws * 2;
-        if (mask) {
-            const UWORD *ms = (const UWORD *)(mask + (ULONG)r * srow);
-            const UWORD *is = (const UWORD *)(img + (ULONG)r * srow * 8);
-            for (k = k0; k < k1; k++) {
-                ULONG m = (ULONG)ms[k] << sh, nm;
-                UBYTE *d = dl + k * 2;
-                const UWORD *ip = is + k;
-                if (k == k0)
-                    m &= cm0;
-                else if (k == k1 - 1)
-                    m &= cm1;
-                if (!m)
+    j0 = (WORD)(px0 >> 5), j1 = (WORD)((px1 - 1) >> 5);
+    em0 = 0xFFFFFFFFUL >> (px0 & 31);
+    em1 = 0xFFFFFFFFUL << (31 - ((px1 - 1) & 31));
+    if (j0 == j1)
+        em0 &= em1;
+    off0 = (LONG)j0 * 32 - x;
+    {
+        const UBYTE *pd = sprite_pad(sr);
+        if (pd) { /* all of it by merge_run: the left edge, the middle, the right edge */
+            ULONG pr = PAD_ROW(srow);
+            MergeRun mr;
+            WORD part;
+            for (part = 0; part < 3; part++) {
+                WORD ca = part == 0 ? j0 : part == 1 ? (WORD)(j0 + 1) : j1, cb = part == 0 ? j0 : part == 1 ? (WORD)(j1 - 1) : j1;
+                LONG off = off0 + 32L * (ca - j0), b = off >= 0 ? off >> 3 : -((7 - off) >> 3);
+                const UBYTE *col = pd + 4 + b; /* this column's byte in pad row 0 */
+                if (ca > cb || (part == 2 && j1 == j0))
                     continue;
-                nm = ~m;
-                *(ULONG *)d = (*(ULONG *)d & nm) | (((ULONG)ip[0] << sh) & m);
-                *(ULONG *)(d + o1) = (*(ULONG *)(d + o1) & nm) | (((ULONG)ip[nw] << sh) & m);
-                *(ULONG *)(d + o2) = (*(ULONG *)(d + o2) & nm) | (((ULONG)ip[2 * nw] << sh) & m);
-                *(ULONG *)(d + o3) = (*(ULONG *)(d + o3) & nm) | (((ULONG)ip[3 * nw] << sh) & m);
-                *(ULONG *)(d + o4) = (*(ULONG *)(d + o4) & nm) | (((ULONG)ip[4 * nw] << sh) & m);
-                *(ULONG *)(d + o5) = (*(ULONG *)(d + o5) & nm) | (((ULONG)ip[5 * nw] << sh) & m);
-                *(ULONG *)(d + o6) = (*(ULONG *)(d + o6) & nm) | (((ULONG)ip[6 * nw] << sh) & m);
-                *(ULONG *)(d + o7) = (*(ULONG *)(d + o7) & nm) | (((ULONG)ip[7 * nw] << sh) & m);
+                mr.dest = (ULONG *)(s->base + (LONG)(y + r0) * (LONG)line) + ca;
+                mr.dstep = (LONG)pl * 4;
+                mr.img = col + (ULONG)r0 * 8 * pr;                                     /* rows r * 8 + p */
+                mr.mask = img ? col + ((ULONG)sr->h * 8 + r0) * pr : NULL;             /* rows h * 8 + r */
+                mr.shadow = shadow ? col + ((ULONG)sr->h * 9 + r0) * pr : NULL;        /* rows h * 9 + r */
+                mr.sstep = (LONG)pr;
+                mr.n = (UWORD)(cb - ca + 1);
+                mr.sh = (UWORD)(off - b * 8);
+                mr.emask = part == 0 ? em0 : part == 2 ? em1 : 0xFFFFFFFFUL;
+                mr.rows = (UWORD)(r1 - r0);
+                mr.dnext = (LONG)line;
+                mr.mnext = (LONG)pr;
+                mr.inext = (LONG)pr * 8;
+                merge_run(&mr);
             }
+            return;
         }
-        if (shadow) {
-            const UWORD *ss = (const UWORD *)(shadow + (ULONG)r * srow);
-            for (k = k0; k < k1; k++) {
-                ULONG m = (ULONG)ss[k] << sh;
-                if (k == k0)
-                    m &= cm0;
-                else if (k == k1 - 1)
-                    m &= cm1;
-                if (m)
-                    *(ULONG *)(dl + k * 2 + o7) |= m;
+    }
+    /* The columns between the edges whose 5 source bytes lie inside the row go to merge_run. */
+    {
+        LONG a = (LONG)x + 31, bnd = (LONG)x + 8L * (srow - 4) - 1;
+        ja = (WORD)(a >= 0 ? a / 32 : -((-a + 31) / 32)); /* first j with 32 j >= x */
+        jb = (WORD)(bnd >= 0 ? bnd / 32 : -((-bnd + 31) / 32)); /* last j with 32 j - x < 8 (srow - 4) */
+        if (ja <= j0)
+            ja = (WORD)(j0 + 1);
+        if (jb >= j1)
+            jb = (WORD)(j1 - 1);
+    }
+    if (ja <= jb) {
+        MergeRun mr;
+        LONG off = off0 + 32L * (ja - j0), b = off >> 3;
+        mr.dest = (ULONG *)(s->base + (LONG)(y + r0) * (LONG)line) + ja;
+        mr.dstep = (LONG)pl * 4;
+        mr.mask = mask ? mask + (ULONG)r0 * srow + b : NULL;
+        mr.img = img ? img + (ULONG)r0 * srow * 8 + b : NULL;
+        mr.shadow = shadow ? shadow + (ULONG)r0 * srow + b : NULL;
+        mr.sstep = srow;
+        mr.n = (UWORD)(jb - ja + 1);
+        mr.sh = (UWORD)(off & 7);
+        mr.emask = 0xFFFFFFFFUL;
+        mr.rows = (UWORD)(r1 - r0);
+        mr.dnext = (LONG)line;
+        mr.mnext = srow;
+        mr.inext = (LONG)srow * 8;
+        merge_run(&mr);
+    }
+    for (r = r0; r < r1; r++) {
+        ULONG *dl = (ULONG *)(s->base + (LONG)(y + r) * (LONG)line) + j0;
+        const UBYTE *mrow = mask ? mask + (ULONG)r * srow : NULL, *irow = img ? img + (ULONG)r * srow * 8 : NULL;
+        const UBYTE *srw = shadow ? shadow + (ULONG)r * srow : NULL;
+        LONG off = off0;
+        for (j = j0; j <= j1; j++, off += 32, dl++) {
+            ULONG em = j == j0 ? em0 : j == j1 ? em1 : 0xFFFFFFFFUL;
+            if (j == ja && ja <= jb) { /* merge_run's (all rows at once, below) */
+                off += 32L * (jb - ja), dl += jb - ja, j = jb;
+                continue;
+            }
+            if (mrow) {
+                ULONG m = win32(mrow, srow, off) & em;
+                if (m) {
+                    ULONG nm = ~m, *d = dl;
+                    const UBYTE *ip = irow;
+                    int p;
+                    for (p = 0; p < 8; p++, d += pl, ip += srow)
+                        *d = (*d & nm) | (win32(ip, srow, off) & m);
+                }
+            }
+            if (srw) {
+                ULONG v = win32(srw, srow, off) & em;
+                if (v)
+                    dl[7 * pl] |= v;
             }
         }
     }
@@ -728,14 +889,36 @@ static void draw_name(const BRect *c)
 
 /* ---------------------------------------------------------------- composing */
 
+/* A short row: longwords (misaligned is fine on a 68020+), then bytes; no CopyMem call. */
+static inline void copy_bytes(UBYTE *d, const UBYTE *s, ULONG n)
+{
+    for (; n >= 4; n -= 4, d += 4, s += 4)
+        *(ULONG *)d = *(const ULONG *)s;
+    while (n--)
+        *d++ = *s++;
+}
+
 static void copy_rows(UBYTE *dst, ULONG dline, UWORD dprow, const UBYTE *src, ULONG sline, UWORD sprow, WORD x0,
                       WORD x1, WORD rows)
 {
     WORD y, p;
     ULONG n = (ULONG)((x1 - x0) >> 3), off = (ULONG)(x0 >> 3);
+    if (!((x0 | x1) & 31)) { /* whole longwords (compose's rectangles): no CopyMem call per plane row */
+        WORD nl = (WORD)(n >> 2), i;
+        for (y = 0; y < rows; y++, dst += dline, src += sline)
+            for (p = 0; p < 8; p++) {
+                const ULONG *s = (const ULONG *)(src + p * sprow + off);
+                ULONG *d = (ULONG *)(dst + p * dprow + off);
+                for (i = nl; i >= 4; i -= 4, s += 4, d += 4)
+                    d[0] = s[0], d[1] = s[1], d[2] = s[2], d[3] = s[3];
+                while (i-- > 0)
+                    *d++ = *s++;
+            }
+        return;
+    }
     for (y = 0; y < rows; y++, dst += dline, src += sline)
         for (p = 0; p < 8; p++)
-            CopyMem((APTR)(src + p * sprow + off), dst + p * dprow + off, n);
+            copy_bytes(dst + p * dprow + off, src + p * sprow + off, n);
 }
 
 /* Recompose rectangle r of the composite (x 32-aligned). */
@@ -769,8 +952,8 @@ static void compose(const BRect *r)
             int p;
             for (y = y0; y < y1; y++)
                 for (p = 0; p < 8; p++)
-                    CopyMem(ov[i].plane[p] + (ULONG)(y - ov[i].r.y0) * ov[i].bpr + ((x0 - ov[i].r.x0) >> 3),
-                            comp.base + (ULONG)y * LINE + p * PROW + (x0 >> 3), (ULONG)((x1 - x0) >> 3));
+                    copy_bytes(comp.base + (ULONG)y * LINE + p * PROW + (x0 >> 3),
+                               ov[i].plane[p] + (ULONG)(y - ov[i].r.y0) * ov[i].bpr + ((x0 - ov[i].r.x0) >> 3), (ULONG)((x1 - x0) >> 3));
         }
 }
 
@@ -794,6 +977,29 @@ static void copy_rect(UBYTE *dst, const UBYTE *src, const BRect *r)
             }
             while (i--)
                 *d++ = *s++;
+        }
+}
+
+/* Rectangle r (x 32-aligned) of the composite into chip buffer b, through its mirror. */
+static void to_chip(int b, const BRect *r)
+{
+    WORD y, p, n = (WORD)((r->x1 - r->x0) >> 5);
+    ULONG off = (ULONG)r->y0 * LINE + (r->x0 >> 3);
+    if (!chip_mirror[b] || !mirror_ok[b] || (r->x0 == 0 && r->x1 == SCR_W && r->y0 == 0 && r->y1 == SCR_H)) {
+        copy_rect(chip_mem[b], comp.base, r);
+        if (chip_mirror[b])
+            copy_rect(chip_mirror[b], comp.base, r);
+        mirror_ok[b] = chip_mirror[b] && r->x0 == 0 && r->x1 == SCR_W && r->y0 == 0 && r->y1 == SCR_H ? TRUE : mirror_ok[b];
+        return;
+    }
+    for (y = r->y0; y < r->y1; y++, off += LINE)
+        for (p = 0; p < 8; p++) {
+            const ULONG *s = (const ULONG *)(comp.base + off + p * PROW);
+            ULONG *m = (ULONG *)(chip_mirror[b] + off + p * PROW), *d = (ULONG *)(chip_mem[b] + off + p * PROW);
+            WORD i;
+            for (i = n; i > 0; i--, s++, m++, d++)
+                if (*s != *m)
+                    *m = *d = *s;
         }
 }
 
@@ -852,12 +1058,14 @@ static void cycle_colours(ULONG step)
 /* One displayed frame: animate, recompose what changed, show it from the next blank on. */
 static void cs_frame(void)
 {
+    copy_blit_done();
     ULONG t0, us, f0, vbl;
     int i;
     while (showing && display_frames() == shown_at)
         display_wait_frame();
     f0 = display_frames();
     t0 = now();
+    prof_begin();
     vbl = display_frames();
     if (frozen)
         anim_vbl = vbl;
@@ -878,7 +1086,7 @@ static void cs_frame(void)
     }
     ndirty = 0;
     for (i = 0; i < npend[back]; i++)
-        copy_rect(chip_mem[back], comp.base, &pend[back][i]);
+        to_chip(back, &pend[back][i]);
     npend[back] = 0;
     cycle_colours(cycle_step);
     build_list(lists[back][0], chip_mem[back], 0);
@@ -888,6 +1096,7 @@ static void cs_frame(void)
     showing = TRUE;
     back ^= 1;
     us = us_since(t0);
+    prof_end();
     st_frames++;
     st_us += us;
     if (us > st_worst)
@@ -1029,7 +1238,7 @@ static void grab(UBYTE *const plane[8], UWORD bpr, WORD x, WORD y, UWORD w, UWOR
         if (sy < 0 || sy >= SCR_H)
             continue;
         for (p = 0; p < 8; p++)
-            CopyMem(comp.base + (ULONG)sy * LINE + p * PROW + (x >> 3), plane[p] + (ULONG)row * bpr, (ULONG)(w >> 3));
+            copy_bytes(plane[p] + (ULONG)row * bpr, comp.base + (ULONG)sy * LINE + p * PROW + (x >> 3), (ULONG)(w >> 3));
     }
 }
 
@@ -3182,6 +3391,7 @@ static void hero_screen(void)
     show_blank();
     display_wait_frame();
     display_wait_frame();
+    copy_blit_done();
     chip_give();
     if (heroscreen_run(&hc) < 0)
         PutStr("castle: no memory for the hero screen\n");
@@ -3311,10 +3521,12 @@ void castlescreen_free(void)
     if (blank_mem)
         FreeMem(blank_mem, 256);
     blank_mem = NULL;
+    banks_free();
 }
 
 static void release(void)
 {
+    copy_blit_done();
     int b, k;
     for (b = 0; b < 2; b++) {
         if (chip_mem[b])
@@ -3328,12 +3540,17 @@ static void release(void)
     if (null_sprite)
         FreeMem(null_sprite, 64);
     null_sprite = NULL;
+    for (b = 0; b < 2; b++) {
+        FreeVec(chip_mirror[b]);
+        chip_mirror[b] = NULL;
+        mirror_ok[b] = FALSE;
+    }
     surf_free(&comp);
     surf_free(&bot);
     surf_free(&menu);
     surf_free(&rec);
     surf_free(&full);
-    banks_free();
+    banks_trim();
 }
 
 /* The two chip RAM bitmaps and their copper lists. */
@@ -3342,7 +3559,9 @@ static BOOL chip_take(void)
     int b, k;
     for (b = 0; b < 2; b++) {
         /* AllocMem: the 64-bit fetch needs 8-byte aligned bitplanes */
-        if (!(chip_mem[b] = AllocMem(BUF_BYTES + 16, MEMF_CHIP | MEMF_CLEAR)))
+        mirror_ok[b] = FALSE;
+        /* not cleared (175 ms of CPU writes to chip RAM): show_first fills it all before it is shown */
+        if (!(chip_mem[b] = AllocMem(BUF_BYTES + 16, MEMF_CHIP)))
             return FALSE;
         for (k = 0; k < 2; k++)
             if (!(lists[b][k] = AllocVec(COP_WORDS * 2, MEMF_CHIP)))
@@ -3371,6 +3590,8 @@ static BOOL open_screen(void)
 {
     if (!chip_take() || !(null_sprite = AllocMem(64, MEMF_CHIP | MEMF_CLEAR)))
         return FALSE;
+    chip_mirror[0] = AllocVec(BUF_BYTES, MEMF_ANY); /* none: plain copies */
+    chip_mirror[1] = AllocVec(BUF_BYTES, MEMF_ANY);
     /* the composite has the display's rows: 88 bytes per plane */
     return surf_alloc_prow(&comp, SCR_W, SCR_H, PROW) && surf_alloc(&bot, SCR_W, BOT_H);
 }
@@ -3384,8 +3605,26 @@ static void show_first(void)
     for (i = 0; i < ndirty; i++)
         compose(&dirty[i]);
     ndirty = 0;
-    copy_rect(chip_mem[0], comp.base, &screen_rect);
-    copy_rect(chip_mem[1], comp.base, &screen_rect);
+    copy_blit_done();
+    to_chip(1, &screen_rect); /* the one shown first, by the CPU */
+    blit_begin(FALSE);        /* and the blitter makes the other one from it */
+    blit_wait();
+    CUSTOM_CS->bltcon0 = 0x09F0; /* A -> D */
+    CUSTOM_CS->bltcon1 = 0;
+    CUSTOM_CS->bltafwm = 0xFFFF;
+    CUSTOM_CS->bltalwm = 0xFFFF;
+    CUSTOM_CS->bltamod = 0;
+    CUSTOM_CS->bltdmod = 0;
+    CUSTOM_CS->bltapt = chip_mem[1];
+    CUSTOM_CS->bltdpt = chip_mem[0];
+    CUSTOM_CS->bltsizv = (UWORD)(BUF_BYTES / 128);
+    CUSTOM_CS->bltsizh = 64;
+    copy_blit = TRUE;
+    if (chip_mirror[0] && chip_mirror[1] && mirror_ok[1]) {
+        CopyMemQuick(chip_mirror[1], chip_mirror[0], BUF_BYTES);
+        mirror_ok[0] = TRUE;
+    } else
+        mirror_ok[0] = FALSE;
     back = 0;
     showing = FALSE;
     display_palette(palette);
@@ -3400,6 +3639,8 @@ static void show_first(void)
 int castlescreen_run(CastleScreenCtx *c)
 {
     ULONG t0 = now();
+    visit_no++;
+    prof_begin(); /* the opening */
     ctx = c;
     wd = c->world;
     cs = &wd->castles[c->castle];
@@ -3452,6 +3693,7 @@ int castlescreen_run(CastleScreenCtx *c)
             set_mouse(mx, my);
         }
         c->open_us = us_since(t0);
+        prof_end();
         note_fast();
 
         town_loop();

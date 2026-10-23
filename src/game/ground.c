@@ -54,11 +54,6 @@ unsigned ground_tile_penalty(const Map *m, int index, unsigned level)
     return ground_penalty(ground_of_terrain(m->tiles[index].terrain), level);
 }
 
-int tile_is_water(const Map *m, int index)
-{
-    return m->tiles[index].terrain < 30;
-}
-
 int tile_has_road(const Map *m, int index)
 {
     const MapTile *t = &m->tiles[index];

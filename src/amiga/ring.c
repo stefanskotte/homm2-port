@@ -50,12 +50,24 @@ BOOL ring_alloc(Ring *r)
     r->mem = NULL; /* freed plane by plane */
     r->memsize = 0;
     r->blits = 0;
+    r->chip_writes = 0;
+    r->mirror = AllocVec(8 * RING_N, MEMF_ANY | MEMF_CLEAR); /* as the planes: clear */
     return TRUE;
+}
+
+/* A blit is about to change the ring behind the mirror's back. */
+static void no_mirror(Ring *r)
+{
+    if (r->mirror) {
+        FreeVec(r->mirror);
+        r->mirror = NULL;
+    }
 }
 
 void ring_free(Ring *r)
 {
     int k;
+    no_mirror(r);
     for (k = 0; k < 8; k++)
         if (r->plane[k]) {
             FreeMem(r->plane[k] - RING_GUARD, RING_PLANE);
@@ -71,6 +83,7 @@ typedef void (*Emit)(Ring *r, LONG off, const void *ctx);
 
 static void place(Ring *r, LONG lo, ULONG span, Emit emit, const void *ctx)
 {
+    no_mirror(r);
     lo %= (LONG)RING_N;
     if (lo < 0)
         lo += (LONG)RING_N;
@@ -300,16 +313,22 @@ void ring_copy_rect(Ring *r, LONG x, LONG y, UWORD wbytes, UWORD h, UBYTE *const
         ULONG a0 = ring_addr(x, y + row);
         for (p = 0; p < 8; p++) {
             UBYTE *pl = r->plane[p], *l = lin[p] + (ULONG)row * bpr;
+            UBYTE *mi = r->mirror ? r->mirror + p * RING_N : NULL;
             ULONG a = a0;
             for (k = 0; k < wbytes; k++, a++) {
                 if (a >= RING_N)
                     a -= RING_N;
                 if (to_ring) {
+                    if (mi) {
+                        if (mi[a] == l[k])
+                            continue;
+                        mi[a] = l[k];
+                    }
                     pl[a] = l[k];
                     if (a < RING_W)
                         pl[a + RING_N] = l[k]; /* the guard mirrors the start */
                 } else
-                    l[k] = pl[a];
+                    l[k] = mi ? mi[a] : pl[a];
             }
         }
     }

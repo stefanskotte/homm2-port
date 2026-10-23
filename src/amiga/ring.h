@@ -24,11 +24,18 @@
 #define RING_GUARD ((RING_MAX_H + 3) * RING_W)
 #define RING_PLANE (RING_GUARD + RING_N + RING_GUARD)
 
+/* The CPU's writes keep a copy of the ring in fast RAM, the mirror (RING_N bytes per plane, no
+ * guards): a write compares with it and only what changed goes to chip RAM, the slow part on
+ * a 68030 (an animation tick or a hero's step changes a few longwords of each tile it puts
+ * again); reads come from it too. The blitter's writes (BLITSTRIPS) do not keep it: the first
+ * blit switches it off for good. */
 typedef struct {
     UBYTE *mem;
     ULONG memsize;
     UBYTE *plane[8]; /* logical byte 0 of each plane (the front guard lies below it) */
     ULONG blits;
+    UBYTE *mirror;   /* 8 x RING_N bytes in fast RAM, NULL: none (no memory, or blits done) */
+    ULONG chip_writes; /* longwords and words written to chip RAM (statistics) */
 } Ring;
 
 /* Clip rectangle in map pixels, half-open; x0 and x1 multiples of 16. */

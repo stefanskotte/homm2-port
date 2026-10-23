@@ -78,36 +78,6 @@ static unsigned tclass(unsigned t) { return t < OBJTAB_NTYPES ? type_class[t] : 
 
 static const uint8_t reflect_k[8] = { 4, 5, 6, 7, 0, 1, 2, 3 }; /* pass_dirs index of the opposite direction */
 
-/* pass_can_move_ex(from, pass_dirs[k]) for a neighbour that is on the map: the same rules
- * (pass.c isMovementAllowedForColor / Tile::isPassableFrom) without its index arithmetic. */
-static int can_step(const AiPath *p, const World *w, int32_t from, int k)
-{
-    const uint16_t *pass = w->pass;
-    int32_t to = from + p->off[k];
-    int from_water = (pass[from] & PF_WATER) != 0, to_water = (pass[to] & PF_WATER) != 0;
-    if (!(pass[from] & pass_dirs[k]))
-        return 0;
-    if (from_water && is_diag((unsigned)k)) {
-        /* a boat cannot sail diagonally through a corner formed by land */
-        int32_t h = from + dx_of(pass_dirs[k]), v = from + dy_of(pass_dirs[k]) * p->w;
-        if ((pass[to] & PF_WATER) && (!(pass[h] & PF_WATER) || !(pass[v] & PF_WATER)))
-            return 0;
-    }
-    if (from_water) {
-        if (to_water) {
-            if (w->types[to] == OBJ_BOAT)
-                return 0;
-        } else if (!pass_can_disembark(pass, w->types, to)) {
-            return 0;
-        }
-    } else if (to_water) {
-        unsigned t = w->types[to];
-        if (t != OBJ_SHIPWRECK && t != OBJ_HERO && t != OBJ_BOAT)
-            return 0;
-    }
-    return (pass[to] & pass_dirs[reflect_k[k]]) != 0;
-}
-
 /* ---------------------------------------------------------------- caches */
 
 /* Directions (pass_dirs bits) that stay on the map from (x, y). */
@@ -125,34 +95,81 @@ static unsigned on_map_dirs(const AiPath *p, int x, int y)
     return d;
 }
 
-/* Tile::isSuitableForSummoningBoat */
-static int summon_tile(const World *w, int32_t t)
+/* The step masks of a water tile i: can_step from the water for each direction (no Summon Boat
+ * steps), its rules inlined. */
+static __attribute__((noinline)) void refresh_water(AiPath *p, const World *w, int32_t i, unsigned ok)
 {
-    unsigned ty = w->types[t];
-    return (w->pass[t] & PF_WATER) && (w->pass[t] & PF_SUMMON_PARTS) && ty != OBJ_HERO && ty != OBJ_EVENT;
-}
-
-static void refresh_one(AiPath *p, const World *w, int32_t i, int x, int y)
-{
-    uint8_t m = 0, sm = 0, g = w->types[i] == OBJ_MONSTER;
-    unsigned ok = on_map_dirs(p, x, y), exits = PASS_DIRS(w->pass[i]) & ok;
-    int k, land = !(w->pass[i] & PF_WATER);
-    for (k = 0; k < 8; k++) {
-        unsigned d = pass_dirs[k];
+    const uint16_t *pass = w->pass, *types = w->types;
+    const int32_t *off = p->off;
+    unsigned exits = PASS_DIRS(pass[i]) & ok, bit;
+    uint8_t m = 0, g = types[i] == OBJ_MONSTER;
+    int k;
+    for (k = 0, bit = 1; k < 8; k++, bit <<= 1) {
+        unsigned d = pass_dirs[k], pt, tt;
         int32_t to;
         if (!(ok & d))
             continue;
-        to = i + p->off[k];
-        if (w->types[to] == OBJ_MONSTER)
-            g = 1;
-        if ((exits & d) && can_step(p, w, i, k))
-            m |= (uint8_t)(1u << k);
-        else if (land && (exits & d) && summon_tile(w, to) && (w->pass[to] & pass_dirs[reflect_k[k]]))
-            sm |= (uint8_t)(1u << k); /* isMovementAllowedForColor's Summon Boat case */
+        to = i + off[k];
+        tt = types[to];
+        g |= tt == OBJ_MONSTER;
+        if (!(exits & d))
+            continue;
+        pt = pass[to];
+        if (!(pt & pass_dirs[reflect_k[k]]))
+            continue;
+        if (pt & PF_WATER) {
+            /* a boat cannot sail diagonally through a corner formed by land, nor onto a boat */
+            if (is_diag((unsigned)k) && (!(pass[i + dx_of(d)] & PF_WATER) || !(pass[i + dy_of(d) * p->w] & PF_WATER)))
+                continue;
+            if (tt == OBJ_BOAT)
+                continue;
+        } else if (tt != OBJ_COAST && (tt == OBJ_HERO || tt == OBJ_EVENT || !(pt & PF_PARTS_CLEAR))) {
+            continue; /* pass_can_disembark */
+        }
+        m |= (uint8_t)bit;
+    }
+    p->mask[i] = m;
+    p->smask[i] = 0;
+    p->guard[i] = (uint8_t)(g | AIP_KNOWN);
+    p->mstr[i] = 0;
+}
+
+/* The step masks of tile i at (x, y): can_step and the Summon Boat case for each direction.
+ * Land tiles (nearly all) by a short loop: it and what it calls must fit the 68020/030's
+ * 256-byte instruction cache (a whole-map refresh streamed 1 KB of code per tile before). */
+static void refresh_one(AiPath *p, const World *w, int32_t i, int x, int y)
+{
+    const uint16_t *pass = w->pass, *types = w->types, *pt;
+    const int32_t *off = p->off;
+    unsigned pi = pass[i], ok = on_map_dirs(p, x, y), exits = PASS_DIRS(pi) & ok, bit;
+    uint8_t m = 0, sm = 0, g = 0;
+    int k;
+    if (pi & PF_WATER) {
+        refresh_water(p, w, i, ok);
+        return;
+    }
+    for (k = 0, bit = 1; k < 8; k++, bit <<= 1) {
+        unsigned d = pass_dirs[k], tt, pp;
+        int32_t to;
+        if (!(ok & d))
+            continue;
+        to = i + off[k];
+        tt = types[to];
+        g |= tt == OBJ_MONSTER;
+        if (!(exits & d))
+            continue;
+        pt = pass + to;
+        pp = *pt;
+        if (!(pp & pass_dirs[reflect_k[k]]))
+            continue; /* neither a step nor a Summon Boat step */
+        if (!(pp & PF_WATER) || tt == OBJ_SHIPWRECK || tt == OBJ_HERO || tt == OBJ_BOAT)
+            m |= (uint8_t)bit;
+        else if ((pp & PF_SUMMON_PARTS) && tt != OBJ_EVENT)
+            sm |= (uint8_t)bit; /* isMovementAllowedForColor's Summon Boat case */
     }
     p->mask[i] = m;
     p->smask[i] = sm;
-    p->guard[i] = g;
+    p->guard[i] = (uint8_t)(g | (types[i] == OBJ_MONSTER) | AIP_KNOWN);
     p->mstr[i] = 0;
 }
 
@@ -189,17 +206,33 @@ void aipath_fog_changed(AiPath *p, int x0, int y0, int x1, int y1)
     if (y1 > p->h - 1)
         y1 = p->h - 1;
     bx0 = x0 >> 3, by0 = y0 >> 3, bx1 = x1 >> 3, by1 = y1 >> 3;
-    for (by = by0; by <= by1; by++)
-        for (bx = bx0; bx <= bx1; bx++) {
-            int x, y, xe = bx * 8 + 8 > p->w ? p->w : bx * 8 + 8, ye = by * 8 + 8 > p->h ? p->h : by * 8 + 8;
-            unsigned n = 0;
-            for (y = by * 8; y < ye; y++) {
-                const uint8_t *row = p->fog->bits + (size_t)y * p->w;
-                for (x = bx * 8; x < xe; x++)
-                    n += (row[x] & bit) != 0;
+    {
+        /* whole 8-tile block rows four tiles a time: the bit of each byte moved to its bit 0
+         * and added up lane by lane (at most 64 per lane) */
+        typedef uint32_t __attribute__((may_alias)) u32a;
+        int lanes = !(p->w & 3) && !((uintptr_t)p->fog->bits & 3), sh;
+        for (sh = 0; sh < 8 && !(bit & (1u << sh)); sh++)
+            ;
+        for (by = by0; by <= by1; by++)
+            for (bx = bx0; bx <= bx1; bx++) {
+                int x, y, xe = bx * 8 + 8 > p->w ? p->w : bx * 8 + 8, ye = by * 8 + 8 > p->h ? p->h : by * 8 + 8;
+                unsigned n = 0;
+                if (lanes && xe == bx * 8 + 8) {
+                    uint32_t acc = 0;
+                    const u32a *q = (const u32a *)(const void *)(p->fog->bits + (size_t)(by * 8) * p->w + bx * 8);
+                    for (y = by * 8; y < ye; y++, q += p->w / 4)
+                        acc += ((q[0] >> sh) & 0x01010101u) + ((q[1] >> sh) & 0x01010101u);
+                    n = (acc & 0xFF) + ((acc >> 8) & 0xFF) + ((acc >> 16) & 0xFF) + (acc >> 24);
+                } else {
+                    for (y = by * 8; y < ye; y++) {
+                        const uint8_t *row = p->fog->bits + (size_t)y * p->w;
+                        for (x = bx * 8; x < xe; x++)
+                            n += (row[x] & bit) != 0;
+                    }
+                }
+                p->fogblk[by * p->bw + bx] = (uint8_t)n;
             }
-            p->fogblk[by * p->bw + bx] = (uint8_t)n;
-        }
+    }
 }
 
 void aipath_hero_moved(AiPath *p, const World *w, int32_t tile)
@@ -212,6 +245,11 @@ void aipath_hero_moved(AiPath *p, const World *w, int32_t tile)
             water = 1;
     if (water)
         aipath_refresh(p, w, x, y, x, y, 1);
+}
+
+void aipath_ensure_tile(AiPath *p, const World *w, int32_t tile)
+{
+    refresh_one(p, w, tile, p->xs[tile], p->ys[tile]);
 }
 
 void aipath_refresh_tile(AiPath *p, const World *w, int tile)
@@ -230,7 +268,7 @@ int aipath_init(AiPath *p, const World *w)
     p->start = -1;
     p->mask = malloc((size_t)p->n);
     p->smask = malloc((size_t)p->n);
-    p->guard = malloc((size_t)p->n);
+    p->guard = calloc((size_t)p->n, 1); /* nothing known (aipath_ensure) */
     p->xs = malloc((size_t)p->n);
     p->bw = (p->w + 7) / 8;
     p->bh = (p->h + 7) / 8;
@@ -238,28 +276,40 @@ int aipath_init(AiPath *p, const World *w)
     p->ys = malloc((size_t)p->n);
     p->pen = malloc((size_t)p->n * 4);
     p->mstr = calloc((size_t)p->n, sizeof *p->mstr);
+    p->mset = malloc(AIP_MSET * sizeof *p->mset);
     p->snap_pass = malloc((size_t)p->n * sizeof *p->snap_pass);
     p->snap_types = malloc((size_t)p->n * sizeof *p->snap_types);
     p->nodes = calloc((size_t)p->n, sizeof *p->nodes);
     p->qcap = (size_t)p->n * 2;
     p->queue = malloc(p->qcap * sizeof *p->queue);
-    if (!p->mask || !p->smask || !p->guard || !p->fogblk || !p->xs || !p->ys || !p->pen || !p->mstr || !p->snap_pass || !p->snap_types || !p->nodes || !p->queue) {
+    if (!p->mask || !p->smask || !p->guard || !p->fogblk || !p->xs || !p->ys || !p->pen || !p->mstr || !p->mset || !p->snap_pass || !p->snap_types || !p->nodes || !p->queue) {
         aipath_free(p);
         return -1;
     }
     init_type_class();
     for (k = 0; k < 8; k++)
         p->off[k] = dy_of(pass_dirs[k]) * p->w + dx_of(pass_dirs[k]);
-    for (i = 0; i < p->n; i++) {
-        p->xs[i] = (uint8_t)(i % p->w);
-        p->ys[i] = (uint8_t)(i / p->w);
-        unsigned s;
-        for (s = 0; s < 4; s++) {
-            unsigned v = ground_tile_penalty(&w->map, i, s);
-            p->pen[i * 4 + s] = (uint8_t)(v > 255 ? 255 : v);
+    {
+        /* the ground penalties by Pathfinding level, per ground (ground_tile_penalty) */
+        unsigned last = ~0u, s;
+        uint8_t pen4[4] = { 0, 0, 0, 0 };
+        int x = 0, y = 0;
+        for (i = 0; i < p->n; i++) {
+            unsigned g = ground_of_terrain(w->map.tiles[i].terrain);
+            p->xs[i] = (uint8_t)x;
+            p->ys[i] = (uint8_t)y;
+            if (++x == p->w)
+                x = 0, y++;
+            if (g != last) {
+                for (s = 0; s < 4; s++) {
+                    unsigned v = ground_penalty(g, s);
+                    pen4[s] = (uint8_t)(v > 255 ? 255 : v);
+                }
+                last = g;
+            }
+            memcpy(p->pen + (size_t)i * 4, pen4, 4);
         }
     }
-    aipath_refresh(p, w, 0, 0, p->w - 1, p->h - 1, 0);
     memcpy(p->snap_pass, w->pass, (size_t)p->n * sizeof *p->snap_pass);
     memcpy(p->snap_types, w->types, (size_t)p->n * sizeof *p->snap_types);
     return 0;
@@ -275,6 +325,7 @@ void aipath_free(AiPath *p)
     free(p->ys);
     free(p->pen);
     free(p->mstr);
+    free(p->mset);
     free(p->snap_pass);
     free(p->snap_types);
     free(p->nodes);
@@ -288,23 +339,37 @@ void aipath_sync(AiPath *p, const World *w, const Fog *fog, uint8_t color)
     p->fog = fog;
     p->color = color;
     {
-        int x = 0, y = 0;
-        for (i = 0; i < p->n; i++) {
-            if (w->pass[i] != p->snap_pass[i])
-                aipath_refresh(p, w, x, y, x, y, 1);
-            else if (w->types[i] != p->snap_types[i]) {
-                if ((w->types[i] == OBJ_HERO || p->snap_types[i] == OBJ_HERO) && w->types[i] != OBJ_MONSTER && p->snap_types[i] != OBJ_MONSTER)
-                    aipath_hero_moved(p, w, i);
-                else
-                    aipath_refresh(p, w, x, y, x, y, 1);
+        /* two tiles at a time while nothing changed (the arrays are 4-byte aligned) */
+        typedef uint32_t __attribute__((may_alias)) u32a;
+        const u32a *wp = (const u32a *)(const void *)w->pass, *wt = (const u32a *)(const void *)w->types;
+        const u32a *sp = (const u32a *)(const void *)p->snap_pass, *st = (const u32a *)(const void *)p->snap_types;
+        int32_t pairs = p->n / 2, j;
+        for (j = 0; j <= pairs; j++) {
+            int32_t e;
+            if (j < pairs && !((wp[j] ^ sp[j]) | (wt[j] ^ st[j])))
+                continue;
+            for (i = 2 * j, e = j < pairs ? i + 2 : p->n; i < e; i++) {
+                if (w->pass[i] != p->snap_pass[i])
+                    aipath_refresh(p, w, p->xs[i], p->ys[i], p->xs[i], p->ys[i], 1);
+                else if (w->types[i] != p->snap_types[i]) {
+                    if ((w->types[i] == OBJ_HERO || p->snap_types[i] == OBJ_HERO) && w->types[i] != OBJ_MONSTER && p->snap_types[i] != OBJ_MONSTER)
+                        aipath_hero_moved(p, w, i);
+                    else
+                        aipath_refresh(p, w, p->xs[i], p->ys[i], p->xs[i], p->ys[i], 1);
+                }
             }
-            if (++x == p->w)
-                x = 0, y++;
+            /* the snapshot of these tiles is the world's again (refreshes read the world only) */
+            for (i = 2 * j; i < e; i++)
+                p->snap_pass[i] = w->pass[i], p->snap_types[i] = w->types[i];
         }
     }
-    memcpy(p->snap_pass, w->pass, (size_t)p->n * sizeof *p->snap_pass);
-    memcpy(p->snap_types, w->types, (size_t)p->n * sizeof *p->snap_types);
-    memset(p->mstr, 0, (size_t)p->n * sizeof *p->mstr); /* monsters grow, battles change stacks */
+    /* monsters grow, battles change stacks: the strengths computed are forgotten */
+    if (p->msetn > AIP_MSET)
+        memset(p->mstr, 0, (size_t)p->n * sizeof *p->mstr);
+    else
+        while (p->msetn > 0)
+            p->mstr[p->mset[--p->msetn]] = 0;
+    p->msetn = 0;
     aipath_fog_changed(p, 0, 0, p->w - 1, p->h - 1);
     p->start = -1;
 }
@@ -391,6 +456,9 @@ uint32_t aipath_monster_strength(AiPath *p, const World *w, int32_t tile)
                 s = 1;
         }
         p->mstr[tile] = s;
+        if (p->msetn < AIP_MSET)
+            p->mset[p->msetn] = tile;
+        p->msetn++;
     }
     return p->mstr[tile];
 }
@@ -435,7 +503,8 @@ int aipath_player_walk_through(const World *w, int32_t i, int from_water)
 static int accessible_raw(AiPath *p, const World *w, int32_t i)
 {
     int ok = 1;
-    if (p->guard[i] && w->types[i] != OBJ_MONSTER) {
+    aipath_ensure(p, w, i);
+    if ((p->guard[i] & 1) && w->types[i] != OBJ_MONSTER) {
         int32_t m[9];
         int n = protecting(p, w, i, m), k;
         for (k = 0; k < n && ok; k++)
@@ -540,6 +609,192 @@ static void push(AiPath *p, int32_t i)
     p->queue[p->qn++] = i;
 }
 
+/* The steps out of one node of the search (search's inner loop): the neighbours in the node's
+ * step mask, in pass_dirs order. Its own context struct, so that the 68030 version below keeps
+ * it all in registers or in one small block (the data cache holds 256 bytes). The offsets are
+ * fixed: the assembler version uses them. */
+typedef struct {
+    AiNode *nodes;            /*  0 */
+    const uint16_t *pass;     /*  4 */
+    const uint8_t *fogbits;   /*  8 */
+    const uint16_t *types;    /* 12 */
+    int32_t *qp;              /* 16: where the next queued tile goes (in/out) */
+    uint32_t cap;             /* 20 */
+    int32_t start;            /* 24 */
+    uint32_t reached;         /* 28: in/out */
+    int32_t cur;              /* 32: the node */
+    uint32_t ccost;           /* 36: its cost */
+    uint32_t left;            /* 40: its move points left */
+    uint32_t maxp;            /* 44: a day's move points where it is (0: no move points) */
+    uint32_t pr[4];           /* 48: the step's penalty, [onto a road from a road][diagonal] */
+    int32_t off[8];           /* 64: index offset per pass_dirs[k] */
+    uint16_t gen;             /* 96 */
+    uint16_t cpw;             /* 98: pass[cur] & PF_WATER */
+    uint8_t fogbit;           /* 100 */
+    uint8_t m;                /* 101: the steps to try */
+    uint8_t m0;               /* 102: the step mask without Summon Boat steps */
+    uint8_t cwater;           /* 103: cur is water */
+} AiExpand;
+
+#if defined(__amigaos__) && (defined(__mc68020__) || defined(__mc68030__) || defined(__mc68040__) || defined(__mc68060__)) && !defined(AIPATH_NO_ASM)
+#define AIPATH_EXPAND_ASM
+/* aipath_expand in 68020+ assembler (the C version below is the reference: the same steps; the
+ * host and the vamos build of aitest must give the same results). The loop over the 8
+ * directions is not unrolled: it is 224 bytes and calls nothing, inside the 68020/030
+ * instruction cache's 256 bytes. a0 = x, a1 = nodes, a2 = pass, a3 = fogbits,
+ * a4 = qp, a5 = off, d1 = m (shifted), d2 = k, d3 = to, d4 = pen, d5 = cost, d6 = cur,
+ * d7 = ccost. */
+void aipath_expand(AiExpand *x);
+__asm__(
+    "	.text\n"
+    "	.even\n"
+    "	.globl	_aipath_expand\n"
+    "_aipath_expand:\n"
+    "	movem.l	%d2-%d7/%a2-%a6,-(%sp)\n"
+    "	move.l	48(%sp),%a0\n"
+    "	move.l	(%a0),%a1\n"
+    "	move.l	4(%a0),%a2\n"
+    "	move.l	8(%a0),%a3\n"
+    "	move.l	16(%a0),%a4\n"
+    "	lea	64(%a0),%a5\n"
+    "	move.l	32(%a0),%d6\n"
+    "	move.l	36(%a0),%d7\n"
+    "	moveq	#0,%d1\n"
+    "	move.b	101(%a0),%d1\n"
+    "	moveq	#0,%d2\n"
+    ".Lx_loop:\n"
+    "	lsr.b	#1,%d1\n"
+    "	bcc	.Lx_next\n"
+    "	move.l	%d6,%d3\n"
+    "	add.l	(%a5,%d2.w*4),%d3\n"            /* to = cur + off[k] */
+    "	cmp.l	24(%a0),%d3\n"
+    "	beq	.Lx_next\n"                       /* the start */
+    "	move.b	100(%a0),%d0\n"
+    "	and.b	(%a3,%d3.l),%d0\n"
+    "	bne	.Lx_next\n"                       /* fogged */
+    "	moveq	#0,%d0\n"
+    "	move.w	(%a2,%d3.l*2),%d0\n"            /* pt = pass[to] */
+    "	moveq	#0,%d4\n"
+    "	btst	#10,%d0\n"                       /* PF_ROAD */
+    "	beq.s	.Lx_nr\n"
+    "	moveq	#8,%d4\n"
+    ".Lx_nr:\n"
+    "	btst	#0,%d2\n"
+    "	bne.s	.Lx_st\n"
+    "	addq.l	#4,%d4\n"                       /* diagonal (k even) */
+    ".Lx_st:\n"
+    "	move.l	48(%a0,%d4.l),%d4\n"            /* pen */
+    "	tst.l	44(%a0)\n"
+    "	beq.s	.Lx_cost\n"
+    "	move.w	%d0,%d5\n"
+    "	and.w	#0x200,%d5\n"                    /* PF_WATER */
+    "	cmp.w	98(%a0),%d5\n"
+    "	beq.s	.Lx_cost\n"                       /* no change between land and water */
+    "	tst.b	103(%a0)\n"
+    "	bne.s	.Lx_board\n"
+    "	move.l	12(%a0),%a6\n"
+    "	cmp.w	#171,(%a6,%d3.l*2)\n"            /* OBJ_BOAT */
+    "	beq.s	.Lx_board\n"
+    "	move.b	102(%a0),%d5\n"
+    "	btst	%d2,%d5\n"
+    "	bne.s	.Lx_cost\n"                       /* a step of the mask, not a summoned boat */
+    ".Lx_board:\n"
+    "	cmp.l	40(%a0),%d4\n"
+    "	bls.s	.Lx_bleft\n"
+    "	move.l	44(%a0),%d4\n"                  /* pen > left: a whole day's */
+    "	bra.s	.Lx_cost\n"
+    ".Lx_bleft:\n"
+    "	move.l	40(%a0),%d4\n"                  /* else all that is left */
+    ".Lx_cost:\n"
+    "	move.l	%d7,%d5\n"
+    "	add.l	%d4,%d5\n"                       /* cost */
+    "	cmp.l	20(%a0),%d5\n"
+    "	bhi.s	.Lx_next\n"                       /* beyond the cap */
+    "	move.l	%d3,%d0\n"
+    "	lsl.l	#4,%d0\n"
+    "	lea	(%a1,%d0.l),%a6\n"              /* t = &nodes[to] */
+    "	move.w	96(%a0),%d0\n"
+    "	cmp.w	10(%a6),%d0\n"
+    "	beq.s	.Lx_seen\n"
+    "	move.w	%d0,10(%a6)\n"                   /* a new node of this search */
+    "	clr.b	12(%a6)\n"
+    "	addq.l	#1,28(%a0)\n"
+    "	bra.s	.Lx_take\n"
+    ".Lx_seen:\n"
+    "	moveq	#-1,%d0\n"
+    "	cmp.l	(%a6),%d0\n"
+    "	beq.s	.Lx_take\n"                       /* reset: unreachable */
+    "	cmp.l	4(%a6),%d5\n"
+    "	bcc.s	.Lx_next\n"                       /* not cheaper */
+    ".Lx_take:\n"
+    "	move.l	%d6,(%a6)\n"
+    "	move.l	%d5,4(%a6)\n"
+    "	moveq	#0,%d0\n"                        /* remaining (subtractMovePoints) */
+    "	move.l	44(%a0),%d5\n"
+    "	beq.s	.Lx_rem\n"
+    "	cmp.l	40(%a0),%d4\n"
+    "	bls.s	.Lx_rleft\n"
+    "	cmp.l	%d4,%d5\n"
+    "	bls.s	.Lx_rem\n"
+    "	move.l	%d5,%d0\n"
+    "	sub.l	%d4,%d0\n"
+    "	bra.s	.Lx_rem\n"
+    ".Lx_rleft:\n"
+    "	move.l	40(%a0),%d0\n"
+    "	sub.l	%d4,%d0\n"
+    ".Lx_rem:\n"
+    "	move.w	%d0,8(%a6)\n"
+    "	move.l	%d3,(%a4)+\n"
+    ".Lx_next:\n"
+    "	addq.w	#1,%d2\n"
+    "	tst.b	%d1\n"
+    "	bne	.Lx_loop\n"
+    "	move.l	%a4,16(%a0)\n"
+    "	movem.l	(%sp)+,%d2-%d7/%a2-%a6\n"
+    "	rts\n");
+#else
+static void aipath_expand(AiExpand *x)
+{
+    AiNode *nodes = x->nodes;
+    const uint16_t *pass = x->pass;
+    int32_t *qp = x->qp, cur = x->cur;
+    unsigned m = x->m, k;
+    for (k = 0; m; k++, m >>= 1) {
+        int32_t to;
+        unsigned pt;
+        uint32_t pen, cost;
+        AiNode *t;
+        if (!(m & 1))
+            continue;
+        to = cur + x->off[k];
+        if (to == x->start || (x->fogbits[to] & x->fogbit))
+            continue;
+        pt = pass[to];
+        pen = x->pr[((pt & PF_ROAD) ? 2 : 0) + !(k & 1)];
+        if (x->maxp && (pt & PF_WATER) != x->cpw && (x->cwater || x->types[to] == OBJ_BOAT || !((x->m0 >> k) & 1))) {
+            /* boarding a boat (or one summoned) and going ashore spend all points left, or
+             * a whole day's when they are not enough */
+            pen = pen > x->left ? x->maxp : x->left;
+        }
+        cost = x->ccost + pen;
+        if (cost > x->cap)
+            continue;
+        t = &nodes[to];
+        if (t->gen != x->gen) {
+            t->gen = x->gen, t->flags = 0;
+            x->reached++;
+        } else if (t->from != -1 && t->cost <= cost) {
+            continue;
+        }
+        t->from = cur;
+        t->cost = cost;
+        t->remaining = (uint16_t)(!x->maxp ? 0 : x->left < pen ? (x->maxp > pen ? x->maxp - pen : 0) : x->left - pen); /* subtractMovePoints */
+        *qp++ = to;
+    }
+    x->qp = qp;
+}
+#endif
+
 static void search(AiPath *p, const World *w)
 {
     size_t done, qn;
@@ -553,6 +808,8 @@ static void search(AiPath *p, const World *w)
     const uint8_t *smask = p->summon ? p->smask : NULL;
     int32_t *queue;
     uint16_t gen;
+    unsigned long expanded = 0;
+    static AiExpand x; /* static: one block the expansion loop reads, not on the stack */
 
     if (++p->gen == 0) { /* wrapped: clear the old generations */
         int32_t i;
@@ -584,14 +841,23 @@ static void search(AiPath *p, const World *w)
     p->searches++;
     queue = p->queue;
     qn = p->qn;
+    x.nodes = nodes;
+    x.pass = pass;
+    x.fogbits = fogbits;
+    x.types = types;
+    x.cap = cap;
+    x.start = start;
+    x.reached = 0;
+    memcpy(x.off, off, sizeof x.off);
+    x.gen = gen;
+    x.fogbit = fogbit;
 
     for (done = 0; done < qn; done++) {
         int32_t cur = queue[done];
         AiNode *c = &nodes[cur];
-        uint8_t m;
-        int k;
-        uint32_t base, straight, extra = 0, left = c->remaining, ccost, maxp;
-        int road, cwater;
+        unsigned m, m0, cp;
+        uint32_t extra = 0, left, maxp;
+        int cwater;
         if (cur != start) {
             unsigned t;
             if (!(c->flags & AIN_ACC_KNOWN) ? !accessible(p, w, cur) : !(c->flags & AIN_ACC)) {
@@ -600,7 +866,7 @@ static void search(AiPath *p, const World *w)
             }
             if (c->from < 0)
                 continue; /* reset after it was queued */
-            t = w->types[cur];
+            t = types[cur];
             if (t != OBJ_NONE || (pass[cur] ^ pass[c->from]) & PF_WATER) {
                 if (!walk_through(p, w, cur, (pass[c->from] & PF_WATER) != 0))
                     continue;
@@ -611,13 +877,15 @@ static void search(AiPath *p, const World *w)
                 }
             }
         }
-        p->expanded++;
-        m = p->mask[cur];
+        expanded++;
+        aipath_ensure(p, w, cur);
+        m = m0 = p->mask[cur];
         if (smask)
             m |= smask[cur];
         if (!m)
             continue;
-        cwater = (pass[cur] & PF_WATER) != 0;
+        cp = pass[cur];
+        cwater = (cp & PF_WATER) != 0;
         maxp = cwater ? maxw : maxl;
         if (qn + 8 > p->qcap) {
             size_t ncap = p->qcap * 2;
@@ -627,48 +895,39 @@ static void search(AiPath *p, const World *w)
             p->queue = queue = nq;
             p->qcap = ncap;
         }
-        road = (pass[cur] & PF_ROAD) != 0;
-        base = pen_s[cur * 4];
-        straight = road ? ROAD_PENALTY : base;
-        ccost = c->cost;
-        for (k = 0; m; k++, m >>= 1) {
-            int32_t to;
-            uint32_t pen, cost;
-            AiNode *t;
-            if (!(m & 1))
-                continue;
-            to = cur + off[k];
-            if (to == start || (fogbits[to] & fogbit))
-                continue;
-            pen = road && (pass[to] & PF_ROAD) ? ROAD_PENALTY : base;
-            if (!(k & 1))
-                pen += pen >> 1; /* diagonal: * 3 / 2 */
-            if (maxp && left >= straight && left < pen)
-                pen = left; /* the last move of the turn */
-            pen += extra;
-            if (maxp && cwater != ((pass[to] & PF_WATER) != 0) &&
-                (cwater || types[to] == OBJ_BOAT || !((p->mask[cur] >> k) & 1))) {
-                /* boarding a boat (or one summoned) and going ashore spend all points left, or
-                 * a whole day's when they are not enough */
-                pen = pen > left ? maxp : left;
+        x.cur = cur;
+        x.ccost = c->cost;
+        x.left = left = c->remaining;
+        x.maxp = maxp;
+        x.m = (uint8_t)m;
+        x.m0 = (uint8_t)m0;
+        x.cwater = (uint8_t)cwater;
+        x.cpw = (uint16_t)(cp & PF_WATER);
+        {
+            /* the step's penalty by [both on a road][diagonal] (diagonal: * 3 / 2), with the
+             * last move of the turn and extra applied: the same for every neighbour (off a
+             * road the road entries are the others: aipath_expand only looks at the target) */
+            uint32_t base = pen_s[cur * 4], straight = (cp & PF_ROAD) ? ROAD_PENALTY : base;
+            int r;
+            x.pr[0] = base;
+            x.pr[1] = base + (base >> 1);
+            x.pr[2] = ROAD_PENALTY;
+            x.pr[3] = ROAD_PENALTY + (ROAD_PENALTY >> 1);
+            for (r = 0; r < 4; r++) {
+                if (maxp && left >= straight && left < x.pr[r])
+                    x.pr[r] = left; /* the last move of the turn */
+                x.pr[r] += extra;
             }
-            cost = ccost + pen;
-            if (cost > cap)
-                continue;
-            t = &nodes[to];
-            if (t->gen != gen) {
-                t->gen = gen, t->flags = 0;
-                p->reached++;
-            } else if (t->from != -1 && t->cost <= cost) {
-                continue;
-            }
-            t->from = cur;
-            t->cost = cost;
-            t->remaining = (uint16_t)(!maxp ? 0 : left < pen ? (maxp > pen ? maxp - pen : 0) : left - pen); /* subtractMovePoints */
-            queue[qn++] = to;
+            if (!(cp & PF_ROAD))
+                x.pr[2] = x.pr[0], x.pr[3] = x.pr[1];
         }
+        x.qp = queue + qn;
+        aipath_expand(&x);
+        qn = (size_t)(x.qp - queue);
     }
     p->qn = qn;
+    p->expanded += expanded;
+    p->reached += x.reached;
 }
 
 void aipath_search_hero(AiPath *p, const World *w, int hero, unsigned adv10, uint32_t cap, uint32_t max_land, uint32_t max_water)
@@ -803,7 +1062,7 @@ int aipath_dd_path(AiPath *p, const World *w, int32_t target, uint32_t sp, uint3
                 if (!dd_valid(w, ni, water))
                     continue;
                 /* near the destination: the target must be reachable from there (fog ignored) */
-                if (another == target && !aipath_step_ok(p, ni, reflect_k[k]))
+                if (another == target && !aipath_step_ok(p, w, ni, reflect_k[k]))
                     continue;
                 ddx = abs(cx - p->xs[ni]), ddy = abs(cy - p->ys[ni]);
                 if (ddx > limit || ddy > limit)

@@ -171,23 +171,30 @@ int mp2_load(const uint8_t *d, size_t len, Map *m)
         mt->object_type = t[9];
         mt->quantity = (uint16_t)(((t[5] << 8) + t[4]) >> 3);
 
-        /* Ground part of the tile itself; its layer lives in quantity1's low 2 bits. */
-        push(m, &cap, t[2], t[3], t[4] & 3, rd_le32(t + 12));
+        /* Ground part of the tile itself; its layer lives in quantity1's low 2 bits. (PUSHES:
+         * push's own test first: most tiles have no parts, the UIDs are not read then.) */
+#define PUSHES(name, index) (((name) >> 2) != 0 && (index) != 255)
+        if (PUSHES(t[2], t[3]))
+            push(m, &cap, t[2], t[3], t[4] & 3, rd_le32(t + 12));
         /* Addon chain. Addon ground names are stored halved. */
         while (next && next < naddons && guard++ < 256) {
             const uint8_t *ad = addons + (size_t)next * ADDON_SIZE;
-            push(m, &cap, ad[2] * 2u, ad[3], ad[4] & 3, rd_le32(ad + 7));
+            if (PUSHES(ad[2] * 2u, ad[3]))
+                push(m, &cap, ad[2] * 2u, ad[3], ad[4] & 3, rd_le32(ad + 7));
             next = rd_le16(ad);
         }
         /* Top parts: tile's own, then the addon chain's. */
-        push(m, &cap, t[6], t[7], L_TOP, rd_le32(t + 16));
+        if (PUSHES(t[6], t[7]))
+            push(m, &cap, t[6], t[7], L_TOP, rd_le32(t + 16));
         next = rd_le16(t + 10);
         guard = 0;
         while (next && next < naddons && guard++ < 256) {
             const uint8_t *ad = addons + (size_t)next * ADDON_SIZE;
-            push(m, &cap, ad[5], ad[6], L_TOP, rd_le32(ad + 11));
+            if (PUSHES(ad[5], ad[6]))
+                push(m, &cap, ad[5], ad[6], L_TOP, rd_le32(ad + 11));
             next = rd_le16(ad);
         }
+#undef PUSHES
 
         /* Stable sort of the ground parts by layer, highest (terrain) first, as the game does. */
         for (a = first + 1; a < m->num_parts; a++) {

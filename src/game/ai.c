@@ -3300,6 +3300,7 @@ static int move_hero(AiCtx *c, int hero, int32_t target, unsigned adv, uint32_t 
         to = dir_neighbour(&w->map, from, dir);
         if (to < 0 || (c->hk->fog && fog_is(c->hk->fog, to, c->color)))
             break; /* the route no longer works: re-plan */
+        aipath_ensure(c->pf, w, from);
         summon = !(c->pf->mask[from] & (1u << kof_dir(dir)));
         if (summon && !(c->pf->smask[from] & (1u << kof_dir(dir))))
             break;
@@ -3663,6 +3664,8 @@ static struct {
     int8_t *valid;
     uint16_t *wvgen;
     Path *cpath;
+    uint16_t wvg;  /* AiCtx.wvg at the end of the last turn: wvgen is not cleared every turn */
+    int nobj;      /* AiCtx.nobj then: the obj_at entries to clear (not all of it every turn) */
 } g_buf;
 
 static void free_buffers(void)
@@ -3682,11 +3685,11 @@ static AiPath *shared_path(const World *w)
         g_path_world = NULL;
         g_buf.ctx = malloc(sizeof *g_buf.ctx);
         g_buf.obj = malloc(MAX_OBJECTS * sizeof *g_buf.obj);
-        g_buf.obj_at = malloc(n * sizeof *g_buf.obj_at);
+        g_buf.obj_at = calloc(n, sizeof *g_buf.obj_at);
         g_buf.vcache = malloc(MAX_OBJECTS * sizeof *g_buf.vcache);
         g_buf.valid = malloc(MAX_OBJECTS);
         g_buf.wv = malloc(n * sizeof *g_buf.wv);
-        g_buf.wvgen = malloc(n * sizeof *g_buf.wvgen);
+        g_buf.wvgen = calloc(n, sizeof *g_buf.wvgen);
         g_buf.cpath = malloc(MAX_HEROES * sizeof *g_buf.cpath);
         if (!g_buf.ctx || !g_buf.obj || !g_buf.obj_at || !g_buf.vcache || !g_buf.valid || !g_buf.wv || !g_buf.wvgen || !g_buf.cpath ||
             aipath_init(&g_path, w) != 0) {
@@ -3714,12 +3717,23 @@ static void scan_map(AiCtx *c)
 {
     World *w = c->w;
     int32_t n = w->map.w * w->map.h, i;
+    /* obj_at is 0 but at the last turn's objects (obj_update sets it for them only) */
+    for (i = 0; i < g_buf.nobj; i++)
+        c->obj_at[c->obj[i].tile] = 0;
     c->nobj = 0;
     c->nen = 0;
-    memset(c->obj_at, 0, (size_t)n * sizeof *c->obj_at);
     for (i = 0; i < n; i++) {
         unsigned type = w->types[i];
         AiEnemy e;
+        if (type < OBJ_ACTION_OBJECT_TYPE) {
+            /* not valuable; two tiles at a time while neither is an action object */
+            typedef uint32_t __attribute__((may_alias)) u32a;
+            while (!(i & 1) && i + 2 <= n && !(*(const u32a *)(const void *)(w->types + i) & 0xFF80FF80u))
+                i += 2;
+            if (i >= n || w->types[i] < OBJ_ACTION_OBJECT_TYPE)
+                continue;
+            type = w->types[i];
+        }
         if (c->hk->fog && !c->view_all && fog_is(c->hk->fog, i, c->color))
             continue; /* isUnderViewSpell: all of them */
         if (!valuable(c, i, type))
@@ -3734,13 +3748,11 @@ void ai_kingdom_turn(World *w, uint8_t color, const AiHooks *hooks)
 {
     static const AiHooks none;
     AiCtx *c;
-    int32_t n;
     int i, k, loop, available = 0, more = 0, castles_before;
     if (color >= 6 || !w->kingdoms[color].playing || !shared_path(w))
         return;
     c = g_buf.ctx;
     memset(c, 0, sizeof *c);
-    n = w->map.w * w->map.h;
     c->w = w;
     c->hk = hooks ? hooks : &none;
     c->color = color;
@@ -3754,18 +3766,22 @@ void ai_kingdom_turn(World *w, uint8_t color, const AiHooks *hooks)
     c->wv = g_buf.wv;
     c->cpath = g_buf.cpath;
     c->wvgen = g_buf.wvgen;
-    memset(c->wvgen, 0, (size_t)n * sizeof *c->wvgen);
+    c->wvg = g_buf.wvg; /* the older generations in wvgen never match again (reset_caches wraps) */
     c->pf = &g_path;
+    for (i = 0; i < 6; i++)
+        c->lighthouses[i] = action_lighthouses_owned(w, (uint8_t)i);
     for (i = 0; i < w->nheroes; i++) {
+        const Hero *h = &w->heroes[i];
+        /* world_max_move_points with the lighthouses counted once */
+        uint32_t mp = herostats_max_move_points_ex(&h->st, tile_is_water(&w->map, tile_of(w, h)),
+                                                   h->color < 6 ? c->lighthouses[h->color] : action_lighthouses_owned(w, h->color));
         c->ctarget[i] = -1;
         c->dirty[i] = 1;
-        c->reach[i] = 2 * world_max_move_points(w, &w->heroes[i]) / 100 + 2; /* two days of movement, in tiles */
-        if (w->heroes[i].color == color && !(w->heroes[i].st.modes & HM_PATROL))
+        c->reach[i] = 2 * mp / 100 + 2; /* two days of movement, in tiles */
+        if (h->color == color && !(h->st.modes & HM_PATROL))
             available++;
     }
     aipath_sync(c->pf, w, c->hk->fog, color);
-    for (i = 0; i < 6; i++)
-        c->lighthouses[i] = action_lighthouses_owned(w, (uint8_t)i);
     c->pf->searches = c->pf->expanded = c->pf->reached = 0;
     castles_before = count_castles(w, color);
     logf_(c, "kingdom %d day %u: %d castles, gold %ld", color, w->day, castles_before, (long)c->k->res[RS_GOLD]);
@@ -3850,6 +3866,8 @@ void ai_kingdom_turn(World *w, uint8_t color, const AiHooks *hooks)
             transfer_slowest(c, i, hk);
     }
 done:
+    g_buf.wvg = c->wvg;
+    g_buf.nobj = c->nobj;
     c->st.searches = (unsigned)c->pf->searches;
     c->st.expanded = c->pf->expanded;
     c->st.reached = c->pf->reached;

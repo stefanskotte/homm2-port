@@ -15,7 +15,8 @@ struct Device *TimerBase;
 
 UBYTE pal[768];
 UWORD nground;
-static UBYTE *ground_file, *ground; /* nground x 1024 bytes, interleaved */
+static UBYTE *ground_file, *ground; /* nground x 1024 bytes; plane-major once loaded (ground_tile) */
+static ULONG **ground_hflip;       /* per ground tile: its mirror image, made on first use */
 UBYTE *ground_colour;
 UWORD nsprites;
 SpriteRec *sprites;
@@ -116,8 +117,22 @@ BOOL load_install(const char *dir)
     ground_colour = ground + nground * 1024UL;
     tile_chip = AllocVec(nground * 4UL * sizeof(UBYTE *), MEMF_CLEAR);
     tile_gen = AllocVec(nground * 4UL * sizeof(ULONG), MEMF_CLEAR);
-    if (!tile_chip || !tile_gen)
+    ground_hflip = AllocVec(nground * sizeof(ULONG *), MEMF_CLEAR);
+    if (!tile_chip || !tile_gen || !ground_hflip)
         return fail("out of memory for the asset tables");
+    {
+        /* The file's tiles are interleaved (row y plane p at y * 8 + p); the composites are
+         * plane-major (plane p row y at p * 32 + y): turn them once, ground_tile copies. */
+        ULONG t[256], k;
+        int y, p;
+        for (k = 0; k < nground; k++) {
+            ULONG *g = (ULONG *)(ground + k * 1024UL);
+            CopyMemQuick(g, t, sizeof t);
+            for (y = 0; y < TILE; y++)
+                for (p = 0; p < 8; p++)
+                    g[p * TILE + y] = t[y * 8 + p];
+        }
+    }
     return TRUE;
 }
 
@@ -289,6 +304,13 @@ void assets_free(void)
         FreeVec(bank[t]);
         bank[t] = NULL;
     }
+    if (ground_hflip) {
+        ULONG k;
+        for (k = 0; k < nground; k++)
+            FreeVec(ground_hflip[k]);
+        FreeVec(ground_hflip);
+        ground_hflip = NULL;
+    }
     FreeVec(ground_file);
     FreeVec(tile_chip);
     FreeVec(tile_gen);
@@ -331,13 +353,29 @@ static ULONG reverse32(ULONG v)
 
 void ground_tile(UWORD v, ULONG *out)
 {
-    const ULONG *t = (const ULONG *)(ground + (v & TILE_INDEX) * 1024UL);
+    UWORD k = (UWORD)(v & TILE_INDEX);
+    const ULONG *t = (const ULONG *)(ground + k * 1024UL);
     int y, p;
-    for (y = 0; y < TILE; y++) {
-        const ULONG *row = t + ((v & TILE_VFLIP) ? TILE - 1 - y : y) * 8;
-        for (p = 0; p < 8; p++)
-            out[p * TILE + y] = (v & TILE_HFLIP) ? reverse32(row[p]) : row[p];
+    if (v & TILE_HFLIP) {
+        if (!ground_hflip[k] && (ground_hflip[k] = AllocVec(1024, MEMF_ANY)))
+            for (y = 0; y < 256; y++)
+                ground_hflip[k][y] = reverse32(t[y]);
+        if (ground_hflip[k])
+            t = ground_hflip[k];
+        else { /* no memory: mirrored on the way */
+            for (p = 0; p < 8; p++)
+                for (y = 0; y < TILE; y++)
+                    out[p * TILE + y] = reverse32(t[p * TILE + ((v & TILE_VFLIP) ? TILE - 1 - y : y)]);
+            return;
+        }
     }
+    if (!(v & TILE_VFLIP)) {
+        CopyMemQuick((APTR)t, out, 1024);
+        return;
+    }
+    for (p = 0; p < 8; p++, t += TILE, out += TILE)
+        for (y = 0; y < TILE; y++)
+            out[y] = t[TILE - 1 - y];
 }
 
 /* ---------------------------------------------------------------- chip caches */

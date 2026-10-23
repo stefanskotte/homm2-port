@@ -99,7 +99,10 @@ int castlescreen_run(CastleScreenCtx *ctx);
 
 ULONG castlescreen_need_chip(void);
 BOOL castlescreen_chip_ok(void);
-void castlescreen_free(void); /* the blank copper list (at program exit) */
+void castlescreen_free(void); /* the blank copper list and the banks kept (at program exit) */
+/* The town's banks are kept from one visit to the next (until another town is visited): this
+ * frees them (at the end of a game). */
+void castlescreen_flush(void);
 
 /* For test scripts: screen positions (centres) of what can be clicked. */
 BOOL castlescreen_building_pos(int race, ULONG building, WORD *x, WORD *y); /* in the town view */

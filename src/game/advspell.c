@@ -104,13 +104,19 @@ int advspell_boat_position(const World *w, int hero)
 int advspell_summonable_boat(const World *w, int hero)
 {
     const Hero *h = &w->heroes[hero];
+    const uint16_t *types = w->types;
     int n = w->map.w * w->map.h, ht = world_index(w, h->x, h->y), t, best = -1, bd = 0;
     /* GetObjectPositions(centre, OBJ_BOAT) by distance, the first one not next to the hero */
     for (t = 0; t < n; t++) {
         uint8_t c;
         int d;
-        if (w->types[t] != OBJ_BOAT)
-            continue;
+        if (types[t] != OBJ_BOAT) {
+            /* a short loop to the next boat (the whole map is searched for each search) */
+            while (++t < n && types[t] != OBJ_BOAT)
+                ;
+            if (t >= n)
+                break;
+        }
         c = advmap_boat_color(w, t);
         /* other kingdoms' boats never; on the original maps the AI may not take neutral ones */
         if (c != h->color && (c != C_NONE || w->kingdoms[h->color < 6 ? h->color : 0].control != CONTROL_HUMAN))

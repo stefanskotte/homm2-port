@@ -68,13 +68,17 @@ typedef struct {
     uint8_t *smask;         /* per tile: bit k set = a step in pass_dirs[k] onto water a boat can be
                              * summoned on (only with Summon Boat; not in mask) */
     uint8_t *pen;           /* per tile, 4 entries: straight ground penalty by Pathfinding level */
-    uint8_t *guard;         /* per tile: 1 = a monster on it or next to it */
+    uint8_t *guard;         /* per tile: bit 0: a monster on it or next to it; AIP_KNOWN: mask,
+                             * smask and guard computed (aipath_ensure) */
     uint8_t *xs, *ys;       /* per tile: its coordinates (maps are at most 144 wide) */
     uint8_t *fogblk;        /* per 8x8 block: how many of its tiles are fogged for color */
     int bw, bh;             /* blocks per row / column */
     int span_radius;        /* half widths of the scouting disc rows for this radius */
     uint8_t span[64];
     uint32_t *mstr;         /* per tile: army strength of the monster there (0 = not computed) */
+    int32_t *mset;          /* the tiles whose mstr was computed since the last sync (msetn of
+                             * them; more than AIP_MSET: all of mstr is cleared) */
+    int msetn;
     uint16_t *snap_pass, *snap_types; /* World.pass / types when the caches were last synced */
     AiNode *nodes;
     int32_t *queue;
@@ -94,8 +98,19 @@ typedef struct {
     unsigned long searches, expanded, reached;
 } AiPath;
 
-/* Allocate for w's map and fill the caches. 0 on success, -1 if out of memory. */
+/* Allocate for w's map. 0 on success, -1 if out of memory. The step masks of a tile are made the
+ * first time something asks for them (aipath_ensure): a whole-map fill took seconds on the
+ * 68030 on the larger maps, a search touches a few hundred tiles. */
 int aipath_init(AiPath *p, const World *w);
+#define AIP_KNOWN 0x80
+#define AIP_MSET 1024
+void aipath_ensure_tile(AiPath *p, const World *w, int32_t tile);
+/* mask, smask and guard of tile are made */
+static inline void aipath_ensure(AiPath *p, const World *w, int32_t tile)
+{
+    if (!(p->guard[tile] & AIP_KNOWN))
+        aipath_ensure_tile(p, w, tile);
+}
 void aipath_free(AiPath *p);
 /* Start of a turn: take the fog of colour, forget cached monster strengths and refresh the
  * caches wherever World.pass / World.types differ from the last sync (other players moved). */
@@ -135,8 +150,9 @@ int aipath_build(const AiPath *p, const World *w, int32_t target, int nearest_ob
 int32_t aipath_first_step(const AiPath *p, int32_t target);
 /* A step from tile from in pass_dirs[k] is allowed (mask), or is a Summon Boat step (smask, if
  * the last search allowed them). */
-static inline int aipath_step_ok(const AiPath *p, int32_t from, int k)
+static inline int aipath_step_ok(AiPath *p, const World *w, int32_t from, int k)
 {
+    aipath_ensure(p, w, from);
     return ((p->mask[from] | (p->summon ? p->smask[from] : 0)) >> k) & 1;
 }
 /* buildDimensionDoorPath(target) for the hero of the last aipath_search_hero: the tiles of the

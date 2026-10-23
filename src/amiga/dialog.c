@@ -43,9 +43,11 @@ static WORD max3(WORD a, WORD b, WORD c)
 }
 
 /* 8 bits of a bit row of n bytes from bit off (any value; outside reads as 0). */
-static UBYTE bits8(const UBYTE *row, LONG n, LONG off)
+static inline UBYTE bits8(const UBYTE *row, LONG n, LONG off)
 {
     LONG b = off >= 0 ? off >> 3 : -((7 - off) >> 3);
+    if (b >= 0 && b + 1 < n) /* inside the row */
+        return (UBYTE)(((UWORD)(row[b] << 8) | row[b + 1]) >> (8 - (off - b * 8)));
     UWORD sh = (UWORD)(off - b * 8);
     UWORD v = (UWORD)(((b >= 0 && b < n) ? row[b] : 0) << 8 | ((b + 1 >= 0 && b + 1 < n) ? row[b + 1] : 0));
     return (UBYTE)(v >> (8 - sh));
@@ -75,7 +77,11 @@ static void blit_rows(Canvas *cv, const SpriteRec *r, WORD x, WORD y, WORD sy0, 
             LONG off = (LONG)bx * 8 - x;
             if (r->img != NO_DATA) {
                 UBYTE m = bits8(r->fast + r->mask + (ULONG)sy * srow, srow, off);
-                if (m) {
+                if (m == 0xFF) {
+                    const UBYTE *s = r->fast + r->img + (ULONG)sy * srow * 8;
+                    for (p = 0; p < 8; p++, s += srow)
+                        cv->plane[p][o + bx] = bits8(s, srow, off);
+                } else if (m) {
                     const UBYTE *s = r->fast + r->img + (ULONG)sy * srow * 8;
                     for (p = 0; p < 8; p++, s += srow)
                         cv->plane[p][o + bx] = (UBYTE)((cv->plane[p][o + bx] & ~m) | (bits8(s, srow, off) & m));

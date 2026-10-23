@@ -2,6 +2,7 @@
  * battle/battle_interface.cpp (drawing order, unit/hero/flag/obstacle placement, troop
  * counts, movement/flight/attack/missile animation timing), battle/battle_cell.cpp (cell
  * geometry and picking), battle/battle_animation.cpp (sequence playback, idle choice). */
+#include "profile.h"
 #include "battlegfx.h"
 
 #include <exec/memory.h>
@@ -166,6 +167,11 @@ static WORD shake_x, shake_y;
 static UBYTE remap[256];
 static BOOL use_pointer;
 static UBYTE *chip_mem[2], *chip[2];
+/* What each chip buffer holds, in fast RAM: the frames' copies compare with it and write only
+ * the longwords that changed (a unit's next frame changes part of its rectangle; chip RAM
+ * writes cost about 1 us each on the 68030). Valid after a whole-screen copy. */
+static UBYTE *chip_mirror[2];
+static BOOL mirror_ok[2];
 static UBYTE *fast_mem[2], *bg, *comp;
 static UWORD *lists[2][2];
 static UBYTE *null_sprite_mem;
@@ -834,6 +840,31 @@ static void copy_rect(UBYTE *dst, const UBYTE *src, const BRect *r)
             }
             while (i--)
                 *d++ = *s++;
+        }
+}
+
+/* Rectangle r (x 32-aligned) of the composite into chip buffer b, through its mirror. */
+static void to_chip(int b, const BRect *r)
+{
+    WORD y, p, n = (WORD)((r->x1 - r->x0) >> 5);
+    ULONG off = (ULONG)r->y0 * LINE + (r->x0 >> 3);
+    BOOL whole = r->x0 == 0 && r->x1 == BGFX_W && r->y0 == 0 && r->y1 == BGFX_H;
+    if (!chip_mirror[b] || !mirror_ok[b] || whole) {
+        copy_rect(chip[b], comp, r);
+        if (chip_mirror[b])
+            copy_rect(chip_mirror[b], comp, r);
+        if (whole && chip_mirror[b])
+            mirror_ok[b] = TRUE;
+        return;
+    }
+    for (y = r->y0; y < r->y1; y++, off += LINE)
+        for (p = 0; p < 8; p++) {
+            const ULONG *s = (const ULONG *)(comp + off + p * PROW);
+            ULONG *m = (ULONG *)(chip_mirror[b] + off + p * PROW), *d = (ULONG *)(chip[b] + off + p * PROW);
+            WORD i;
+            for (i = n; i > 0; i--, s++, m++, d++)
+                if (*s != *m)
+                    *m = *d = *s;
         }
 }
 
@@ -2090,8 +2121,16 @@ static void compose(const BRect *r)
         int p;
         for (y = y0; y < y1; y++)
             for (p = 0; p < 8; p++)
-                CopyMem(overlay.plane[p] + (ULONG)(y - overlay.r.y0) * overlay.bpr + ((x0 - overlay.r.x0) >> 3),
-                        comp + (ULONG)y * LINE + p * PROW + (x0 >> 3), (ULONG)((x1 - x0) >> 3));
+            {
+                /* a short row: longwords (misaligned is fine on a 68020+), then bytes */
+                const UBYTE *s = overlay.plane[p] + (ULONG)(y - overlay.r.y0) * overlay.bpr + ((x0 - overlay.r.x0) >> 3);
+                UBYTE *d = comp + (ULONG)y * LINE + p * PROW + (x0 >> 3);
+                ULONG n = (ULONG)((x1 - x0) >> 3);
+                for (; n >= 4; n -= 4, d += 4, s += 4)
+                    *(ULONG *)d = *(const ULONG *)s;
+                while (n--)
+                    *d++ = *s++;
+            }
     }
     stats.rects++;
     stats.pixels += (ULONG)(r->x1 - r->x0) * (r->y1 - r->y0);
@@ -2272,6 +2311,9 @@ BOOL bgfx_open(const char *dir, const UBYTE *pal_rgb, BOOL pointer)
         chip[b] = chip_mem[b];
         if (!(fast_mem[b] = AllocVec(BUF_BYTES + 2 * PAD, MEMF_ANY | MEMF_CLEAR)))
             return FALSE;
+        /* No mirror (chip_mirror NULL: plain copies): in the battle's rectangles most longwords
+         * change from frame to frame, so comparing first costs more than it saves. */
+        mirror_ok[b] = FALSE;
         for (k = 0; k < 2; k++)
             if (!(lists[b][k] = AllocVec(COP_WORDS * 2, MEMF_CHIP)))
                 return FALSE;
@@ -2291,7 +2333,11 @@ BOOL bgfx_open(const char *dir, const UBYTE *pal_rgb, BOOL pointer)
     color0_hi = (UWORD)(((palette[0] & 0xF0) << 4) | (palette[1] & 0xF0) | (palette[2] >> 4));
     color0_lo = (UWORD)(((palette[0] & 0x0F) << 8) | ((palette[1] & 0x0F) << 4) | (palette[2] & 0x0F));
     cycle_colours(0);
-    rnd_state ^= now();
+    {
+        char v[4]; /* the test rig: HOMM2FIXEDSEED set, the same idle animations every run */
+        if (GetVar((STRPTR)"HOMM2FIXEDSEED", (STRPTR)v, sizeof v, GVF_GLOBAL_ONLY) <= 0)
+            rnd_state ^= now();
+    }
     return TRUE;
 }
 
@@ -2331,6 +2377,9 @@ void bgfx_close(void)
         if (chip_mem[b])
             FreeMem(chip_mem[b], BUF_BYTES + 16);
         FreeVec(fast_mem[b]);
+        FreeVec(chip_mirror[b]);
+        chip_mirror[b] = NULL;
+        mirror_ok[b] = FALSE;
         for (k = 0; k < 2; k++)
             FreeVec(lists[b][k]);
         chip_mem[b] = fast_mem[b] = NULL;
@@ -2537,6 +2586,7 @@ void bgfx_frame(UWORD budget_ms)
         display_wait_frame();
     f0 = display_frames();
     t0 = now();
+    prof_begin();
     update(now_ms());
     build_items();
     diff_items();
@@ -2547,7 +2597,7 @@ void bgfx_frame(UWORD budget_ms)
     }
     ndirty = 0;
     for (i = 0; i < npend[back]; i++) {
-        copy_rect(chip[back], comp, &pend[back][i]);
+        to_chip(back, &pend[back][i]);
         stats.chip_bytes += (ULONG)((pend[back][i].x1 - pend[back][i].x0) >> 3) * 8 * (pend[back][i].y1 - pend[back][i].y0);
     }
     npend[back] = 0;
@@ -2561,6 +2611,7 @@ void bgfx_frame(UWORD budget_ms)
     showing = TRUE;
     back ^= 1;
     us = us_since(t0);
+    prof_end();
     stats.frames++;
     stats.us += us;
     if (us > stats.worst_us)

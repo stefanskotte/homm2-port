@@ -95,6 +95,8 @@ static void evaluate(const Battle *b, int ui, BattlePathCache *c)
     int qn = 0, qi, start = node_of(u->head, u->tail), wide = u_wide(u), moat = b->siege.active && b->siege.moat;
     int start_moat = -1; /* the cell of the start position that is in the moat */
 
+    if (!bd_tab_ok)
+        bd_tab_init();
     memset(c->cost, 0xFF, sizeof c->cost);
     memset(c->dist, 0, sizeof c->dist);
     memset(c->from, 0xFF, sizeof c->from); /* -1 */
@@ -156,19 +158,27 @@ static void evaluate(const Battle *b, int ui, BattlePathCache *c)
                 }
             }
         } else {
+            /* bd_around (the board's neighbour table) and passable, inline */
+            const int8_t *nb;
+            unsigned ccost, ndist;
             if (moat && ch != start_moat && siege_moat(b, ch, u))
                 step = MOAT_PENALTY;
-            n = bd_around(ch, idx);
-            for (i = 0; i < n; i++) {
-                int nn = node_of(idx[i], -1);
-                unsigned ncost;
-                if (!passable(b, idx[i]) || nn == start)
+            if (!bd_valid(ch))
+                continue;
+            nb = bd_nb_tab[ch];
+            ccost = c->cost[cur] + step;
+            ndist = c->dist[cur] + 1 > 255 ? 255 : c->dist[cur] + 1u;
+            for (i = 0; i < 6; i++) {
+                int cell = nb[i], nn;
+                if (cell < 0 || b->obj[cell] != 0 || b->at[cell] >= 0)
                     continue;
-                ncost = c->cost[cur] + step;
-                if (c->from[nn] == -1 || c->cost[nn] > ncost) {
+                nn = cell * 2;
+                if (nn == start)
+                    continue;
+                if (c->from[nn] == -1 || c->cost[nn] > ccost) {
                     c->from[nn] = (int16_t)cur;
-                    c->cost[nn] = ncost;
-                    c->dist[nn] = (uint8_t)(c->dist[cur] + 1 > 255 ? 255 : c->dist[cur] + 1);
+                    c->cost[nn] = ccost;
+                    c->dist[nn] = (uint8_t)ndist;
                     if (qn < (int)(sizeof q / sizeof q[0]))
                         q[qn++] = (int16_t)nn;
                 }
@@ -181,16 +191,23 @@ static BattlePathCache *cache(const Battle *cb, int ui)
 {
     Battle *b = (Battle *)cb; /* the cache is mutable state, also for const queries */
     const BattleUnit *u = &b->u[ui];
-    unsigned speed = u_speed(u);
-    int wide = u_wide(u), flying = u_flying(u), k;
+    unsigned speed = 0;
+    int wide = 0, flying = 0, k, known = 0;
     BattlePathCache *c;
 
     for (k = 0; k < 2; k++) {
         c = &b->pc[k];
-        if (c->unit == ui && c->head == u->head && c->tail == u->tail && c->speed == speed
-            && c->wide == wide && c->flying == flying && c->gen == b->gen)
-            return c;
+        if (c->unit == ui && c->head == u->head && c->tail == u->tail && c->gen == b->gen) {
+            if (!known) { /* the unit's speed and kind only when the position matches */
+                speed = u_speed(u), wide = u_wide(u), flying = u_flying(u);
+                known = 1;
+            }
+            if (c->speed == speed && c->wide == wide && c->flying == flying)
+                return c;
+        }
     }
+    if (!known)
+        speed = u_speed(u), wide = u_wide(u), flying = u_flying(u);
     c = &b->pc[b->pc_next];
     b->pc_next ^= 1;
     c->unit = (int8_t)ui;

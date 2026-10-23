@@ -10,6 +10,8 @@
 
 #include <stdint.h>
 
+#include "../conv/mp2.h" /* ICN_* */
+
 /* MP2::MapObjectType. Values >= 128 (OBJ_ACTION_OBJECT_TYPE) are action objects; values above
  * 255 are fheroes2 additions that original maps never contain. */
 enum {
@@ -100,35 +102,102 @@ enum {
     ICN_X_LOC1 = 61, ICN_X_LOC2 = 62, ICN_X_LOC3 = 63
 };
 
-/* Maps::getObjectTypeByIcn: the object type of a sprite, OBJ_NONE if unknown. */
-unsigned obj_type_by_icn(unsigned icn_type, unsigned index);
-/* Maps::getObjectPartByIcn() != nullptr: fheroes2 knows this sprite (its type may be OBJ_NONE). */
-int obj_part_known(unsigned icn_type, unsigned index);
-/* isObjectPartShadow (maps_tiles.cpp): the sprite is a shadow, which never blocks movement. */
-int obj_part_is_shadow(unsigned icn_type, unsigned index);
-/* Maps::Tile::isSpriteRoad: the sprite marks its tile as road. */
-int obj_part_is_road(unsigned icn_type, unsigned index);
-/* Maps::ObjectPart::isPassabilityTransparent: SHADOW or TERRAIN layer (mp2.h L_*). */
-static inline int obj_layer_is_transparent(unsigned layer) { return layer == 2 || layer == 3; }
-
-int obj_is_action(unsigned type);                /* MP2::isOffGameActionObject */
-unsigned obj_action_direction(unsigned type);    /* MP2::getActionObjectDirection (0 if none) */
-unsigned obj_base_action_type(unsigned type);    /* MP2::getBaseActionObjectType */
-int obj_is_ingame_action(unsigned type, int from_water); /* MP2::isInGameActionObject(type, fromWater) */
-int obj_is_water_action(unsigned type);          /* MP2::isWaterActionObject */
-int obj_is_pickup(unsigned type);                /* MP2::isPickupObject */
-int obj_need_stay_front(unsigned type);          /* MP2::isNeedStayFront */
-int obj_is_capture(unsigned type);               /* MP2::isCaptureObject */
-int obj_need_ext_metadata(unsigned type);        /* MP2::doesObjectNeedExtendedMetadata */
-int obj_is_short(unsigned type);                 /* isShortObject (maps_tiles.cpp) */
-int obj_is_detached_type(unsigned type);         /* isDetachedObjectType (maps_tiles.cpp) */
-int obj_is_combined(unsigned type);              /* isCombinedObject (maps_tiles.cpp) */
-
 /* Generated tables (objtab.c). */
 extern const uint16_t objtab_icn_first[65];
 extern const uint8_t objtab_run_start[];
 extern const uint16_t objtab_run_type[];
 extern const uint8_t objtab_shadow[64][32];
 extern const uint16_t objtab_type_flags[OBJTAB_NTYPES];
+
+/* objtab_type_flags bits, as written by tools/gen_objtab/h2ref.cpp. */
+#define OF_SHORT 0x0001
+#define OF_DETACHED 0x0002
+#define OF_COMBINED 0x0004
+#define OF_PICKUP 0x0008
+#define OF_STAY_FRONT 0x0010
+#define OF_CAN_ACTION 0x0020 /* getBaseActionObjectType(t) != t, i.e. t | 128 */
+#define OF_INGAME 0x0040
+#define OF_INGAME_WATER 0x0080
+#define OF_DIR_ALL 0x0100
+#define OF_DIR_CENTER_BOTTOM 0x0200
+#define OF_EXT_META 0x0400
+#define OF_CAPTURE 0x0800
+#define OF_WATER_ACTION 0x1000
+
+#define OBJ_NO_PART 0xFFFFu /* fheroes2 has no info for the sprite */
+
+/* The sprite -> object type runs as a direct table, made at the first use (objinfo.c): the map
+ * load asks for every part of every tile. The predicates are inline for the same reason (the
+ * 68030's instruction cache holds 256 bytes: calls out of the loops cost). */
+extern uint16_t objtab_direct[64 * 256];
+extern int objtab_direct_ok;
+void objtab_direct_init(void);
+static inline unsigned obj_lookup(unsigned icn_type, unsigned index)
+{
+    if (icn_type >= 64 || index > 255)
+        return OBJ_NO_PART;
+    if (!objtab_direct_ok)
+        objtab_direct_init();
+    return objtab_direct[icn_type * 256 + index];
+}
+static inline unsigned obj_type_flags(unsigned type) { return type < OBJTAB_NTYPES ? objtab_type_flags[type] : 0; }
+
+/* Maps::getObjectTypeByIcn: the object type of a sprite, OBJ_NONE if unknown. */
+static inline unsigned obj_type_by_icn(unsigned icn_type, unsigned index)
+{
+    unsigned v = obj_lookup(icn_type, index);
+    return v == OBJ_NO_PART ? OBJ_NONE : v;
+}
+/* Maps::getObjectPartByIcn() != nullptr: fheroes2 knows this sprite (its type may be OBJ_NONE). */
+static inline int obj_part_known(unsigned icn_type, unsigned index) { return obj_lookup(icn_type, index) != OBJ_NO_PART; }
+/* isObjectPartShadow (maps_tiles.cpp): the sprite is a shadow, which never blocks movement. */
+static inline int obj_part_is_shadow(unsigned icn_type, unsigned index)
+{
+    if (icn_type >= 64 || index > 255)
+        return 0;
+    return (objtab_shadow[icn_type][index >> 3] >> (index & 7)) & 1;
+}
+/* Maps::Tile::isSpriteRoad: the sprite marks its tile as road. */
+static inline int obj_part_is_road(unsigned icn_type, unsigned index)
+{
+    /* ROAD: 0, 2-7, 9, 12-14, 16-21, 26, 28-48. */
+    static const uint8_t road_bits[7] = { 0xFD, 0x72, 0x3F, 0xF4, 0xFF, 0xFF, 0x01 };
+    switch (icn_type) {
+    case ICN_ROAD:
+        return index < 56 && ((road_bits[index >> 3] >> (index & 7)) & 1);
+    case ICN_OBJNTOWN:
+        /* 13, 29, ..., 189: the entrance of every town and castle sprite set. */
+        return index <= 189 && (index & 15) == 13;
+    case ICN_OBJNTWRD:
+        return index == 13 || index == 29;
+    default:
+        return 0;
+    }
+}
+
+/* Maps::ObjectPart::isPassabilityTransparent: SHADOW or TERRAIN layer (mp2.h L_*). */
+static inline int obj_layer_is_transparent(unsigned layer) { return layer == 2 || layer == 3; }
+
+/* MP2::isOffGameActionObject */
+static inline int obj_is_action(unsigned type) { return (type & OBJ_ACTION_OBJECT_TYPE) == OBJ_ACTION_OBJECT_TYPE; }
+unsigned obj_action_direction(unsigned type);    /* MP2::getActionObjectDirection (0 if none) */
+/* MP2::getBaseActionObjectType */
+static inline unsigned obj_base_action_type(unsigned type)
+{
+    return (obj_type_flags(type) & OF_CAN_ACTION) ? (type | OBJ_ACTION_OBJECT_TYPE) : type;
+}
+/* MP2::isInGameActionObject(type, fromWater) */
+static inline int obj_is_ingame_action(unsigned type, int from_water)
+{
+    return (obj_type_flags(type) & (from_water ? OF_INGAME_WATER : OF_INGAME)) != 0;
+}
+static inline int obj_is_water_action(unsigned type) { return (obj_type_flags(type) & OF_WATER_ACTION) != 0; }   /* MP2::isWaterActionObject */
+static inline int obj_is_pickup(unsigned type) { return (obj_type_flags(type) & OF_PICKUP) != 0; }               /* MP2::isPickupObject */
+static inline int obj_need_stay_front(unsigned type) { return (obj_type_flags(type) & OF_STAY_FRONT) != 0; }     /* MP2::isNeedStayFront */
+static inline int obj_is_capture(unsigned type) { return (obj_type_flags(type) & OF_CAPTURE) != 0; }             /* MP2::isCaptureObject */
+static inline int obj_need_ext_metadata(unsigned type) { return (obj_type_flags(type) & OF_EXT_META) != 0; }     /* MP2::doesObjectNeedExtendedMetadata */
+static inline int obj_is_short(unsigned type) { return (obj_type_flags(type) & OF_SHORT) != 0; }                 /* isShortObject (maps_tiles.cpp) */
+static inline int obj_is_detached_type(unsigned type) { return (obj_type_flags(type) & OF_DETACHED) != 0; }      /* isDetachedObjectType */
+static inline int obj_is_combined(unsigned type) { return (obj_type_flags(type) & OF_COMBINED) != 0; }           /* isCombinedObject */
 
 #endif

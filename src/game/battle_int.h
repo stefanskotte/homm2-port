@@ -31,19 +31,77 @@ SDbl sd_scale2(SDbl a, int k);              /* exact a * 2^k */
 uint32_t sd_trunc_u32(SDbl a);              /* saturating truncation */
 
 /* --- board geometry (battle_board.c) --- */
-int bd_valid(int i);
-int bd_dir_valid(int i, unsigned d);
-int bd_neighbour(int i, unsigned d);        /* -1 if none */
-unsigned bd_direction(int a, int b);        /* BD_*, BD_CENTER if a == b, BD_UNKNOWN */
+/* The geometry as tables (battle_board.c, made at the first use), the lookups inline: the
+ * battle AI's inner loops ask for them all the time. */
+extern int8_t bd_nb_tab[BATTLE_CELLS][6];  /* neighbour per direction bit index (BD_TOP_LEFT = 0), -1 */
+extern uint8_t bd_valid_tab[BATTLE_CELLS]; /* BD_* bits of the valid directions */
+extern uint8_t bd_dist_tab[BATTLE_CELLS][BATTLE_CELLS];
+extern int8_t bd_dir_index[BD_CENTER];     /* a single direction bit -> 0..5, else -1 */
+extern int bd_tab_ok;
+void bd_tab_init(void);
+static inline int bd_valid(int i) { return i >= 0 && i < BATTLE_CELLS; }
+static inline int bd_dir_valid(int i, unsigned d)
+{
+    if (!bd_valid(i))
+        return 0;
+    if (d == BD_CENTER)
+        return 1;
+    if (!bd_tab_ok)
+        bd_tab_init();
+    return d < BD_CENTER && bd_dir_index[d] >= 0 && (bd_valid_tab[i] & d);
+}
+static inline int bd_neighbour(int i, unsigned d) /* -1 if none */
+{
+    if (!bd_valid(i))
+        return -1;
+    if (d == BD_CENTER)
+        return i;
+    if (!bd_tab_ok)
+        bd_tab_init();
+    return d < BD_CENTER && bd_dir_index[d] >= 0 ? bd_nb_tab[i][bd_dir_index[d]] : -1;
+}
+static inline unsigned bd_distance(int a, int b)
+{
+    if (!bd_valid(a) || !bd_valid(b))
+        return 0;
+    if (!bd_tab_ok)
+        bd_tab_init();
+    return bd_dist_tab[a][b];
+}
+/* BD_* of b seen from a, BD_CENTER if a == b, BD_UNKNOWN */
+static inline unsigned bd_direction(int a, int b)
+{
+    unsigned d;
+    if (!bd_valid(a) || !bd_valid(b))
+        return BD_UNKNOWN;
+    if (a == b)
+        return BD_CENTER;
+    if (!bd_tab_ok)
+        bd_tab_init();
+    for (d = 0; d < 6; d++)
+        if (bd_nb_tab[a][d] == b)
+            return 1u << d;
+    return BD_UNKNOWN;
+}
 int bd_near(int a, int b);
-unsigned bd_distance(int a, int b);
 unsigned bd_reflect(unsigned d);
 static inline int bd_left_side(unsigned d) { return (d & (BD_TOP_LEFT | BD_LEFT | BD_BOTTOM_LEFT)) != 0; }
 static inline int bd_right_side(unsigned d) { return (d & (BD_TOP_RIGHT | BD_RIGHT | BD_BOTTOM_RIGHT)) != 0; }
 /* positions: head and tail (-1 for one-cell units) */
 unsigned pos_distance(int h1, int t1, int h2, int t2);
 unsigned pos_cell_distance(int h, int t, int c);
-int bd_around(int c, int8_t out[6]);
+static inline int bd_around(int c, int8_t out[6])
+{
+    int n = 0, d;
+    if (!bd_valid(c))
+        return 0;
+    if (!bd_tab_ok)
+        bd_tab_init();
+    for (d = 0; d < 6; d++)
+        if (bd_nb_tab[c][d] >= 0)
+            out[n++] = bd_nb_tab[c][d];
+    return n;
+}
 int pos_around(int h, int t, int8_t out[8]);
 int bd_distance_indexes(int c, unsigned r, int8_t *out); /* without c; up to 3r(r+1) */
 int pos_distance_indexes(int h, int t, unsigned r, int8_t *out); /* sorted, without h, t */

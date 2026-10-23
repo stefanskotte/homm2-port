@@ -10,12 +10,7 @@
 #include "ground.h"
 #include "rnd.h"
 
-int bd_valid(int i)
-{
-    return i >= 0 && i < BATTLE_CELLS;
-}
-
-int bd_dir_valid(int i, unsigned d)
+static int dir_valid_calc(int i, unsigned d)
 {
     int x, y;
 
@@ -36,11 +31,11 @@ int bd_dir_valid(int i, unsigned d)
     }
 }
 
-int bd_neighbour(int i, unsigned d)
+static int neighbour_calc(int i, unsigned d)
 {
     int odd;
 
-    if (!bd_dir_valid(i, d))
+    if (!dir_valid_calc(i, d))
         return -1;
     odd = (i / BATTLE_W) & 1;
     switch (d) {
@@ -55,18 +50,34 @@ int bd_neighbour(int i, unsigned d)
     }
 }
 
-unsigned bd_direction(int a, int b)
-{
-    unsigned d;
+/* The board's geometry as tables (battle_int.h), built once from the rules above: no
+ * divisions by the width in the battle AI's inner loops (slow on the 68000 family). */
+static unsigned distance_calc(int a, int b);
+int8_t bd_nb_tab[BATTLE_CELLS][6];
+uint8_t bd_valid_tab[BATTLE_CELLS];
+uint8_t bd_dist_tab[BATTLE_CELLS][BATTLE_CELLS];
+int8_t bd_dir_index[BD_CENTER];
+int bd_tab_ok;
 
-    if (!bd_valid(a) || !bd_valid(b))
-        return BD_UNKNOWN;
-    if (a == b)
-        return BD_CENTER;
-    for (d = BD_TOP_LEFT; d < BD_CENTER; d <<= 1)
-        if (bd_neighbour(a, d) == b)
-            return d;
-    return BD_UNKNOWN;
+void bd_tab_init(void)
+{
+    int i, j, k;
+    for (k = 0; k < BD_CENTER; k++)
+        bd_dir_index[k] = -1;
+    for (k = 0; k < 6; k++)
+        bd_dir_index[1 << k] = (int8_t)k;
+    for (i = 0; i < BATTLE_CELLS; i++) {
+        bd_valid_tab[i] = 0;
+        for (k = 0; k < 6; k++) {
+            bd_nb_tab[i][k] = (int8_t)neighbour_calc(i, 1u << k);
+            if (dir_valid_calc(i, 1u << k))
+                bd_valid_tab[i] |= (uint8_t)(1u << k);
+        }
+        for (j = 0; j < i; j++) /* symmetric (distance_calc of the swapped pair is the same) */
+            bd_dist_tab[i][j] = bd_dist_tab[j][i] = (uint8_t)distance_calc(i, j);
+        bd_dist_tab[i][i] = 0;
+    }
+    bd_tab_ok = 1;
 }
 
 int bd_near(int a, int b)
@@ -87,7 +98,7 @@ unsigned bd_reflect(unsigned d)
     }
 }
 
-unsigned bd_distance(int a, int b)
+static unsigned distance_calc(int a, int b)
 {
     int x1, y1, x2, y2, du, dv;
 
@@ -138,23 +149,15 @@ unsigned pos_cell_distance(int h, int t, int c)
     return d;
 }
 
-int bd_around(int c, int8_t out[6])
+static inline void push_dir(int8_t *out, int *n, int c, unsigned d)
 {
-    unsigned d;
-    int n = 0;
-
+    int8_t v;
     if (!bd_valid(c))
-        return 0;
-    for (d = BD_TOP_LEFT; d < BD_CENTER; d <<= 1)
-        if (bd_dir_valid(c, d))
-            out[n++] = (int8_t)bd_neighbour(c, d);
-    return n;
-}
-
-static void push_dir(int8_t *out, int *n, int c, unsigned d)
-{
-    if (bd_dir_valid(c, d))
-        out[(*n)++] = (int8_t)bd_neighbour(c, d);
+        return;
+    if (!bd_tab_ok)
+        bd_tab_init();
+    if ((v = bd_nb_tab[c][bd_dir_index[d]]) >= 0) /* d: a single direction: valid iff a neighbour */
+        out[(*n)++] = v;
 }
 
 int pos_around(int h, int t, int8_t out[8])

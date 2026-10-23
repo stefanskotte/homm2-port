@@ -24,6 +24,9 @@ BOOL panellist_init(UBYTE *const planes[8], UWORD bpr, UWORD height);
 void panellist_free(void);
 /* sel_hero / sel_castle: the slot to frame, -1 for none. */
 void panellist_draw(const ListHero heroes[LIST_SLOTS], const ListCastle castles[LIST_SLOTS], int sel_hero, int sel_castle);
+/* The panel's list area may have been drawn over: the next panellist_draw writes all of it
+ * (otherwise only what changed since the last one). */
+void panellist_invalidate(void);
 /* Which slot a panel picture point is on: 0..3 heroes, 4..7 castles, -1 none. */
 int panellist_hit(WORD x, WORD y);
 

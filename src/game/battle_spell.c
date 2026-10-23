@@ -23,7 +23,7 @@
 #define MI SPF_MIND
 #define EL SPF_ELEMENTAL
 
-static const SpellInfo spells[SPELL_COUNT] = {
+const SpellInfo spell_table[SPELL_COUNT] = {
     { "Unknown", 0, 0, 0, 0, 0 },
     { "Fireball", 9, 10, 3, 8, C | D | EL | SPF_FIRE },
     { "Fireblast", 15, 10, 4, 9, C | D | EL | SPF_FIRE },
@@ -109,24 +109,19 @@ static const SpellInfo spells[SPELL_COUNT] = {
 #undef MI
 #undef EL
 
-const SpellInfo *spell_info(unsigned spell)
-{
-    return &spells[spell < SPELL_COUNT ? spell : SPELL_NONE];
-}
-
 unsigned sp_damage(unsigned spell)
 {
-    return sp_has(spell, SPF_DAMAGE) ? spells[spell].extra : 0;
+    return sp_has(spell, SPF_DAMAGE) ? spell_table[spell].extra : 0;
 }
 
 unsigned sp_restore(unsigned spell)
 {
-    return sp_has(spell, SPF_RESTORE) ? spells[spell].extra : 0;
+    return sp_has(spell, SPF_RESTORE) ? spell_table[spell].extra : 0;
 }
 
 unsigned sp_resurrect(unsigned spell)
 {
-    return sp_has(spell, SPF_RESURRECT) ? spells[spell].extra : 0;
+    return sp_has(spell, SPF_RESURRECT) ? spell_table[spell].extra : 0;
 }
 
 /* --- artifacts --- */
@@ -482,14 +477,18 @@ int spell_disabled(const Battle *b, int side, unsigned spell)
                 return 1; /* one type of elemental per combat */
         return free_position_near_hero(b, side) < 0;
     }
-    for (c = 0; c < BATTLE_CELLS; c++) {
-        if (b->at[c] >= 0) {
-            if (u_allow_spell(b, &b->u[b->at[c]], spell, side, 0))
+    {
+        /* grave_can_resurrect is 0 for the spells that do not resurrect */
+        int res = sp_has(spell, SPF_RESURRECT);
+        for (c = 0; c < BATTLE_CELLS; c++) {
+            if (b->at[c] >= 0) {
+                if (u_allow_spell(b, &b->u[b->at[c]], spell, side, 0))
+                    return 0;
+                continue;
+            }
+            if (res && grave_can_resurrect(b, c, spell, side))
                 return 0;
-            continue;
         }
-        if (grave_can_resurrect(b, c, spell, side))
-            return 0;
     }
     return 1;
 }
