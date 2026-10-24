@@ -250,6 +250,13 @@ release: package build/host/mkicon install/ReadMe LICENSE
 	cd build/release && lha -aq HoMM2-$(VERSION).lha HoMM2-Install HoMM2-Install.info
 	@ls -l build/release/HoMM2-$(VERSION).lha
 
+# The real A4000's CF card (or its master image build/cf/HoMM2-A4000-CF.img, built locally and
+# never committed): WinUAE boots it with build/hd as HOMM2:, copies the current release into
+# Games:HoMM2 and Work:HoMM2-Install, and fetches the log, settings and saves into
+# build/cf/from-card/<time>/ (tools/cf-update.sh). CFDEV=/dev/diskN for the card in a reader.
+cf-update:
+	tools/cf-update.sh $(CFDEV)
+
 installtest: package build/hd/inclick
 	@mkdir -p build/hd/src-test/DATA build/hd/src-test/MAPS
 	cp orig/gog/DATA/*.AGG build/hd/src-test/DATA/
@@ -465,4 +472,4 @@ build/host/campaigntest: src/game/tools/campaigntest.c $(wildcard src/game/*.c) 
 	$(HOSTCC) $(HOSTCFLAGS) -o $@ src/game/tools/campaigntest.c $(wildcard src/game/*.c) src/conv/mp2.c src/conv/io.c
 .PHONY: campaigntest
 
-.PHONY: release dblpaltest creditstest loadbenchtest profile membenchtest $(PHONY_CDA) qinfotest advtest hotseattest optionstest fpstest battleopts heroscreentest battletest battleplay battlespells battlesiege soundtest all convert scrolltest herotest castletest menutest launchtest package installtest clean
+.PHONY: cf-update release dblpaltest creditstest loadbenchtest profile membenchtest $(PHONY_CDA) qinfotest advtest hotseattest optionstest fpstest battleopts heroscreentest battletest battleplay battlespells battlesiege soundtest all convert scrolltest herotest castletest menutest launchtest package installtest clean
