@@ -253,6 +253,19 @@ menutest: all
 creditstest: all
 	emu/run.sh tests/credits.autorun 900 cr
 
+# Any rig test on the DblPAL display (display.h; Amiga settings' screen mode): DPTEST run with
+# HOMM2SCREEN=dblpal after loading DEVS:Monitors/DblPAL (it must be on the rig disk: OS 3.2
+# Storage disk, Monitors/DblPAL), on emu/a1200-030-dblpal.uae (DPCONFIG: another config).
+# Screenshots as the test's, named DPSHOT-*.
+#   make dblpaltest DPTEST=tests/menu.autorun DPTIME=1500 DPSHOT=dp-menu
+DPTEST ?= tests/menu.autorun
+DPTIME ?= 1500
+DPSHOT ?= dp
+DPCONFIG ?= a1200-030-dblpal.uae
+dblpaltest: all build/hd/battleplay
+	{ printf 'FailAt 1000\nDEVS:Monitors/DblPAL\nSetEnv HOMM2SCREEN dblpal\n'; cat $(DPTEST); } >build/hd/dblpal.autorun
+	until UAE_CONFIG=$(DPCONFIG) emu/run.sh build/hd/dblpal.autorun $(DPTIME) $(DPSHOT); r=$$?; [ $$r -ne 2 ]; do sleep 20; done
+
 # The castle screen (src/amiga/castlescreen.c): build and recruit by script, with screenshots.
 castletest: all
 	emu/run.sh tests/castle.autorun 600 castle
@@ -432,4 +445,4 @@ build/host/campaigntest: src/game/tools/campaigntest.c $(wildcard src/game/*.c) 
 	$(HOSTCC) $(HOSTCFLAGS) -o $@ src/game/tools/campaigntest.c $(wildcard src/game/*.c) src/conv/mp2.c src/conv/io.c
 .PHONY: campaigntest
 
-.PHONY: creditstest loadbenchtest profile membenchtest $(PHONY_CDA) qinfotest advtest hotseattest optionstest fpstest battleopts heroscreentest battletest battleplay battlespells battlesiege soundtest all convert scrolltest herotest castletest menutest launchtest package installtest clean
+.PHONY: dblpaltest creditstest loadbenchtest profile membenchtest $(PHONY_CDA) qinfotest advtest hotseattest optionstest fpstest battleopts heroscreentest battletest battleplay battlespells battlesiege soundtest all convert scrolltest herotest castletest menutest launchtest package installtest clean

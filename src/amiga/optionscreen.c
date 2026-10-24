@@ -8,6 +8,7 @@
 
 #include "../common/layout.h"
 #include "audio.h"
+#include "display.h"
 #include "settings.h"
 #include "text.h"
 
@@ -275,9 +276,10 @@ static const struct {
       "Where the music comes from: the Protracker modules of the music pack (MOD); the game CD's music copied to the hard "
       "disk by the installer (CD Copy, played by Paula); or the game CD in the drive (CD Drive: the drive plays it through "
       "its own audio output, which must be connected). Without the copy or the CD the modules play.", NULL },
-    { SET_SCREEN, "Screen Mode", "AGA; OCS/ECS and RTG not available",
-      "The display: AGA (A1200, A4000, CD32), 640 x 480 in 256 colours. The OCS/ECS and RTG (graphics card) displays are "
-      "not available in this version.", "Only the AGA display is available in this version: OCS/ECS and RTG are not available yet." },
+    { SET_SCREEN, "Screen Mode", "PAL interlaced or DblPAL (next start)",
+      "The AGA display, 640 x 480 in 256 colours: PAL interlaced (any Amiga monitor or TV; it flickers) or DblPAL (no "
+      "flicker, 48 frames a second; needs a monitor that takes 27 kHz, or a scandoubler or flicker fixer, and the DblPAL "
+      "monitor in DEVS:Monitors). Takes effect at the next start of the game. OCS/ECS and RTG are not available yet.", NULL },
     { SET_SFX_CACHE, "Effects Memory", "Chip RAM for sound effects (next start)",
       "Amiga: the chip RAM kept for the sound effects, off or 100 to 400 KB. More keeps more effects loaded; less leaves "
       "more room for the battle and castle screens. Takes effect at the next start of the game.", NULL },
@@ -308,7 +310,9 @@ static void am_value(int i, char *s, int n)
     case SET_INTRO: snprintf(s, (size_t)n, v ? "On" : "Off"); break;
     case SET_PANEL: snprintf(s, (size_t)n, v == PANEL_MINI ? "Mini" : "Full"); break;
     case SET_MUSIC_SOURCE: music_source_name(s, n); break;
-    case SET_SCREEN: snprintf(s, (size_t)n, "AGA"); break;
+    case SET_SCREEN:
+        snprintf(s, (size_t)n, v != SCREEN_DBLPAL ? "PAL Interlaced" : display_dblpal_available() ? "DblPAL" : "DblPAL (none)");
+        break;
     case SET_SFX_CACHE:
         if (v)
             snprintf(s, (size_t)n, "%d KB", v * (int)(SFX_CACHE_STEP / 1024));
@@ -323,6 +327,16 @@ static void am_value(int i, char *s, int n)
             snprintf(s, (size_t)n, "%d", v);
     }
     }
+}
+
+/* The line under the list for entry i: what the setting does, or why it cannot be had. */
+static const char *am_line(int i)
+{
+    if (am_entries[i].id == SET_SCREEN && settings_get(SET_SCREEN) == SCREEN_DBLPAL && !display_dblpal_available())
+        return "No DblPAL monitor: PAL interlaced is used";
+    if (am_entries[i].id == SET_SCREEN && settings_get(SET_SCREEN) != (disp.mode == DISP_MODE_DBLPAL ? SCREEN_DBLPAL : SCREEN_AGA))
+        return "Takes effect at the next start";
+    return am_entries[i].line;
 }
 
 static BOOL am_button_hit(int b, WORD x, WORD y)
@@ -352,9 +366,9 @@ static void am_draw(void)
     fs_draw(C, "ESCROLL", 3, AM_X + 330, (WORD)(AM_Y + 73 + (AM_N > AM_ROWS ? (LONG)am_top * (180 - 17) / (AM_N - AM_ROWS) : 0)), FALSE);
     if (am_cur >= 0 && am_cur < AM_N) {
         FsRect fc = { AM_FIELD_X, AM_FIELD_Y, AM_FIELD_X + 260, AM_FIELD_Y + 16 };
-        WORD tw = (WORD)text_width(am_entries[am_cur].line, UI_FONT_SMALL);
-        fs_text_clip(C, &fc, (WORD)(AM_FIELD_X + 4 + (252 > tw ? (252 - tw) / 2 : 0)), AM_FIELD_Y + 4, am_entries[am_cur].line,
-                     UI_FONT_SMALL, UI_TEXT_WHITE);
+        const char *line = am_line(am_cur);
+        WORD tw = (WORD)text_width(line, UI_FONT_SMALL);
+        fs_text_clip(C, &fc, (WORD)(AM_FIELD_X + 4 + (252 > tw ? (252 - tw) / 2 : 0)), AM_FIELD_Y + 4, line, UI_FONT_SMALL, UI_TEXT_WHITE);
     }
     fs_mark(AM_X - 16, AM_Y, 377 + 32, 364 + 16);
 }
@@ -461,6 +475,13 @@ BOOL options_amiga(void (*apply)(void))
                         changed = TRUE;
                         if (apply)
                             apply();
+                        if (am_entries[r].id == SET_SCREEN && settings_get(SET_SCREEN) == SCREEN_DBLPAL && !display_dblpal_available()) {
+                            am_draw();
+                            am_message(am_entries[r].name,
+                                       "The DblPAL monitor is not available (DEVS:Monitors/DblPAL is not installed or not loaded at "
+                                       "boot), so the game will use PAL interlaced.",
+                                       DLG_OK);
+                        }
                     }
                     redraw = TRUE;
                 }

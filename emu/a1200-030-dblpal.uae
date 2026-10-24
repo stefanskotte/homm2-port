@@ -1,0 +1,34 @@
+; The baseline A1200/030/25 rig (a1200-030.uae, the CPU at the real speed) for the DblPAL display
+; (27 kHz, 48 Hz, non-interlaced): the lines are shown once each (the 15 kHz configs double them).
+; The game picks DblPAL from HOMM2SCREEN=dblpal (make dblpaltest); the rig disk needs
+; DEVS:Monitors/DblPAL (OS 3.2 Storage disk: Monitors/DblPAL), run by the test script.
+use_gui=no
+kickstart_rom_file=/Users/sfs/Devel/webadf/docs/kickstart3.2.rom
+chipset=aga
+chipset_compatible=A1200
+ntsc=false
+cpu_model=68030
+mmu_model=0
+fpu_model=0
+cpu_24bit_addressing=false
+cpu_compatible=true
+cpu_cycle_exact=true
+cpu_memory_cycle_exact=true
+cpu_multiplier=7
+cycle_exact=true
+cpu_data_cache=true
+cachesize=0
+chipmem_size=4
+fastmem_size=0
+z3mem_size=16
+nr_floppies=0
+floppy0type=-1
+filesystem2=rw,DH0:System:/Users/sfs/Devel/homm2/emu/dh0,1
+filesystem2=rw,HOMM2:HOMM2:/Users/sfs/Devel/homm2/build/hd,0
+gfx_width=720
+gfx_height=576
+gfx_linemode=none
+gfx_lores=false
+gfx_resolution=hires
+gfx_center_horizontal=smart
+gfx_center_vertical=smart

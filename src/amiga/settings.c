@@ -18,7 +18,7 @@ static const char *const on_off[2] = { "off", "on" };
 static const char *const battles[2] = { "manual", "auto" };
 static const char *const music_src[3] = { "mod", "cdcopy", "cddrive" };
 static const char *const panel[2] = { "full", "mini" };
-static const char *const screen[1] = { "aga" };
+static const char *const screen[2] = { "aga", "dblpal" };
 static const char *const cache[5] = { "off", "100k", "200k", "300k", "400k" };
 
 static const Entry table[SET_COUNT] = {
@@ -35,7 +35,7 @@ static const Entry table[SET_COUNT] = {
     { "game", "battle_shadow_cursor", "the cell under the pointer shaded: on | off", 0, 1, 1, on_off },
     { "amiga", "music_source", "mod (Protracker modules) | cdcopy (the CD's music copied to the hard disk) | cddrive (the CD played by the drive)", 0, 2, 0, music_src },
     { "amiga", "panel", "the adventure screen at the start: full | mini", 0, 1, 0, panel },
-    { "amiga", "screen", "aga (OCS and RTG to come)", 0, 0, 0, screen },
+    { "amiga", "screen", "aga (PAL 640x480 interlaced) | dblpal (AGA DblPAL, no flicker: needs a 27 kHz monitor or a scandoubler; at the next start)", 0, 1, 0, screen },
     { "amiga", "fps", "frames per second over the adventure map: off | on", 0, 1, 0, on_off },
     { "amiga", "sfx_cache", "chip RAM for the sound effects: off | 100k .. 400k (at the next start)", 0, 4, 2, cache },
     { "amiga", "intro", "the videos at the start (the logos and the intro): on | off", 0, 1, 1, on_off },

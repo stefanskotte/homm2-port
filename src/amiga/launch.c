@@ -1,7 +1,8 @@
 /* Heroes2: the program the user starts. It is small, so it is on the screen at once: it shows
  * the game's loading picture (data/loading.bin, written at installation by the game itself
  * from the user's art: the message box "Loading... please wait." over black, in the game's
- * palette, data/pal.bin) on a 640x480x8 screen of the same mode as the game's display, then
+ * palette, data/pal.bin) on a 640x480x8 screen of the same mode as the game's display (PAL
+ * interlaced, or DblPAL as settings.txt asks), then
  * loads the game (Heroes2.game, ~0.6 MB) and runs it in this process with its arguments and
  * a 64 KB stack (RunCommand). The game signals the public port HoMM2.loading once its own
  * display shows the same picture; the launcher's screen closes then, so the hand-over shows
@@ -46,6 +47,7 @@ static UBYTE pal[768];
 static UBYTE *pic;
 static ULONG pic_len;
 static UWORD *blank_pointer;
+static ULONG mode_id = PAL_MONITOR_ID | HIRESLACE_KEY;
 
 static ULONG now(void)
 {
@@ -96,6 +98,30 @@ static void draw_picture(struct Screen *s)
             CopyMem(pic + 12 + ((ULONG)p * h + row) * bpr, (UBYTE *)bm->Planes[p] + (ULONG)(y + row) * bm->BytesPerRow + x / 8, bpr);
 }
 
+/* The game's display mode: DblPAL when settings.txt's "screen = dblpal" (or HOMM2SCREEN=dblpal)
+ * asks for it and the OS has the monitor, as the game decides (display.h display_select). */
+static void pick_mode(void)
+{
+    char v[8];
+    BOOL dbl = FALSE;
+    ULONG len, i;
+    UBYTE *f;
+    if (GetVar((STRPTR) "HOMM2SCREEN", (STRPTR)v, sizeof v, GVF_GLOBAL_ONLY) > 0)
+        dbl = (v[0] | 0x20) == 'd';
+    else if ((f = read_file("PROGDIR:settings.txt", &len, MEMF_ANY))) {
+        for (i = 0; i + 6 < len; i++)
+            if ((i == 0 || f[i - 1] == '\n') && !memcmp(f + i, "screen", 6)) {
+                ULONG k = i + 6;
+                while (k < len && (f[k] == ' ' || f[k] == '\t' || f[k] == '='))
+                    k++;
+                dbl = k < len && (f[k] | 0x20) == 'd';
+            }
+        FreeVec(f);
+    }
+    if (dbl && !ModeNotAvailable(DBLPALHIRESFF_KEY))
+        mode_id = DBLPALHIRESFF_KEY;
+}
+
 /* The screen's process: open it, show the picture, wait for the game's signal (or Ctrl-C from
  * the launcher when the game ended without one), close it. */
 static void screen_proc(void)
@@ -111,9 +137,10 @@ static void screen_proc(void)
         port->mp_Node.ln_Pri = 0;
         AddPort(port);
     }
-    /* The game's display mode: PAL hires interlaced 640 x 480, 8 planes (display.h). Opened
-     * behind, drawn, then brought to the front: it appears complete. */
-    s = OpenScreenTags(NULL, SA_DisplayID, PAL_MONITOR_ID | HIRESLACE_KEY, SA_Width, 640, SA_Height, 480, SA_Depth, 8,
+    /* The game's display mode: PAL hires interlaced (or DblPAL) 640 x 480, 8 planes (display.h;
+     * DblPAL's window starts 24 pixels right of the OS's default). Opened behind, drawn, then
+     * brought to the front: it appears complete. */
+    s = OpenScreenTags(NULL, SA_DisplayID, mode_id, SA_Left, mode_id == DBLPALHIRESFF_KEY ? 24 : 0, SA_Width, 640, SA_Height, 480, SA_Depth, 8,
                        SA_Behind, TRUE, SA_Quiet, TRUE, SA_ShowTitle, FALSE, SA_Type, CUSTOMSCREEN, SA_Exclusive, TRUE,
                        SA_Draggable, FALSE, TAG_END);
     t_open = now();
@@ -217,6 +244,7 @@ int main(void)
         FreeVec(p);
     }
     pic = read_file("PROGDIR:data/loading.bin", &pic_len, MEMF_ANY);
+    pick_mode();
     blank_pointer = AllocVec(16, MEMF_CHIP | MEMF_CLEAR);
     Printf("launcher: files read %ld ms after the start\n", ms_since(t0));
     main_task = FindTask(NULL);

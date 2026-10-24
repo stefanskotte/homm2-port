@@ -166,8 +166,8 @@ static const UWORD band_px[4] = { 320, 452, 480, 480 }; /* screen lines of map p
 
 #define SCREEN_W 640
 #define COP_WORDS 1024
-#define EARLY_DDFSTRT 0x0028 /* one 64-pixel block before the left edge, for fine scrolling */
-#define EARLY_DDFSTOP 0x00C8
+#define EARLY_DDFSTRT (disp.early_ddfstrt) /* one 64-pixel block before the left edge, for fine scrolling */
+#define EARLY_DDFSTOP (disp.early_ddfstop)
 #define MAX_EVENTS 8
 #define ANIM_FRAMES 12 /* map animation tick: 240 ms at 50 Hz (the original: 250 ms) */
 
@@ -473,13 +473,6 @@ static void fill_step(ULONG t0, ULONG before)
 
 /* ---------------------------------------------------------------- copper */
 
-static UWORD scroll_bits(UWORD d)
-{
-    UWORD sh = (UWORD)(d * 2); /* hires pixels -> 35 ns units */
-    UWORD v = (UWORD)(((sh >> 2) & 15) | ((sh & 3) << 8) | (((sh >> 6) & 3) << 10));
-    return (UWORD)(v | ((v & 15) << 4) | ((sh & 3) << 12) | (((sh >> 6) & 3) << 14));
-}
-
 /* Mid-screen copper work, emitted in beam order. */
 typedef struct {
     UWORD line, hpos, kind, arg;
@@ -494,8 +487,8 @@ static void build(UWORD *list, int field, LONG vx, LONG vy, int mode)
      * needs the standard fetch, so there vx itself is 64-pixel aligned and d is 0. */
     LONG q = sprites ? vx : floor_div(vx - 1, 64) * 64;
     UWORD d = (UWORD)(sprites ? 0 : q + 64 - vx);
-    ULONG a0 = ring_addr(q, vy + field), iw;
-    UWORD lines = band_px[mode] / 2, n;
+    ULONG a0 = ring_addr(q, vy + DISP_ROW0(field)), iw;
+    UWORD lines = band_px[mode] / DISP_ROWS, n;
     const Panel *pn = mode == M_PANEL ? &panel : mode == M_MINI ? &mini : NULL;
     Event ev[MAX_EVENTS];
     int nev = 0, i, j, p;
@@ -504,35 +497,35 @@ static void build(UWORD *list, int field, LONG vx, LONG vy, int mode)
     cop_init(&c, list, COP_WORDS);
     cop_move(&c, R_FMODE, 0x000F);
     cop_move(&c, R_BPLCON0, DISP_BPLCON0);
-    cop_move(&c, R_BPLCON1, scroll_bits(d));
+    cop_move(&c, R_BPLCON1, display_bplcon1(d));
     cop_move(&c, R_BPLCON2, 0x0224);
     /* Colour 0 (border and the blank line) is reloaded every frame: something in the OS
      * resets it while the display is taken over. */
-    cop_move(&c, R_BPLCON3, 0x0C80);
+    cop_move(&c, R_BPLCON3, DISP_BPLCON3);
     cop_move(&c, R_COLOR, color0_hi);
     for (p = 1; p <= 17; p++)
         cop_move(&c, R_COLOR + 2 * p, cycle_hi[p]);
-    cop_move(&c, R_BPLCON3, 0x0E80);
+    cop_move(&c, R_BPLCON3, DISP_BPLCON3 | 0x0200);
     cop_move(&c, R_COLOR, color0_lo);
     for (p = 1; p <= 17; p++)
         cop_move(&c, R_COLOR + 2 * p, cycle_lo[p]);
-    cop_move(&c, R_BPLCON3, 0x0C80);
+    cop_move(&c, R_BPLCON3, DISP_BPLCON3);
     /* sprite colours from 240: pointer 249..251, sprite panel 241..255; the FPS counter's bank
-     * for the odd sprites (fpsmeter.h) */
+     * for the sprites of its parity (fpsmeter.h) */
     cop_move(&c, R_BPLCON4, sprites ? 0x00FF : fps_bplcon4());
     cop_move(&c, R_DIWSTRT, DISP_DIWSTRT);
     cop_move(&c, R_DIWSTOP, DISP_DIWSTOP);
     cop_move(&c, R_DIWHIGH, DISP_DIWHIGH);
     cop_move(&c, R_DDFSTRT, sprites ? DISP_DDFSTRT : EARLY_DDFSTRT);
     cop_move(&c, R_DDFSTOP, sprites ? DISP_DDFSTOP : EARLY_DDFSTOP);
-    cop_move(&c, R_BPL1MOD, RING_W); /* interlace: skip the other field's row */
-    cop_move(&c, R_BPL2MOD, RING_W);
+    cop_move(&c, R_BPL1MOD, DISP_MOD(RING_W, RING_W)); /* interlace: skip the other field's row */
+    cop_move(&c, R_BPL2MOD, DISP_MOD(RING_W, RING_W));
     for (p = 0; p < 8; p++)
         cop_ptr(&c, R_BPLPT + 4 * p, ring.plane[p] + a0);
     for (n = 0; n < 8; n++)
         cop_ptr(&c, R_SPRPT + 4 * n,
                 sprites ? (n < SPR_PANEL_SPRITES ? sprpanel_sprite(n, field) : null_sprite)
-                        : n == UI_POINTER_SPRITE && have_pointer ? pointer_sprite(field)
+                        : have_pointer && pointer_sprite(n, field) ? pointer_sprite(n, field)
                         : n == FPS_SPRITE && fps_sprite(field) ? fps_sprite(field) : null_sprite);
     if (sprites)
         sprpanel_band_colours(&c, 0);
@@ -540,9 +533,9 @@ static void build(UWORD *list, int field, LONG vx, LONG vy, int mode)
     /* The line that crosses the end of the ring reads on into the guard; after it the
      * pointers go back by RING_N. Only the low words change (see ring.h). The write must
      * fall between the line's last fetch and the next line's first. */
-    iw = (RING_N - a0 + 2 * RING_W - 1) / (2 * RING_W);
+    iw = (RING_N - a0 + DISP_ROWS * RING_W - 1) / (DISP_ROWS * RING_W);
     if (iw < lines) {
-        Event e = { (UWORD)(sprites ? iw : iw - 1), (UWORD)(sprites ? 0x06 : 0xDA), E_WRAP, 0 };
+        Event e = { (UWORD)(sprites ? iw : iw - 1), (UWORD)(sprites ? 0x06 : disp.wrap_hpos), E_WRAP, 0 };
         ev[nev++] = e;
     }
     if (pn) {
@@ -570,14 +563,14 @@ static void build(UWORD *list, int field, LONG vx, LONG vy, int mode)
         switch (ev[i].kind) {
         case E_WRAP:
             for (p = 0; p < 8; p++)
-                cop_move(&c, R_BPLPT + 4 * p + 2, (UWORD)(ULONG)(ring.plane[p] + a0 + iw * 2 * RING_W - RING_N));
+                cop_move(&c, R_BPLPT + 4 * p + 2, (UWORD)(ULONG)(ring.plane[p] + a0 + iw * DISP_ROWS * RING_W - RING_N));
             break;
         case E_PANEL:
             /* One blank line between map and panel gives the copper time to switch. */
             cop_move(&c, R_BPLCON0, DISP_BPLCON0_OFF);
-            cop_move(&c, R_BPLCON1, 0);
+            cop_move(&c, R_BPLCON1, DISP_BPLCON1);
             for (p = 0; p < 8; p++)
-                cop_ptr(&c, R_BPLPT + 4 * p, pn->plane[p] + (2 + field) * RING_W);
+                cop_ptr(&c, R_BPLPT + 4 * p, pn->plane[p] + (DISP_ROWS + DISP_ROW0(field)) * RING_W);
             cop_wait(&c, DISP_FIRST_LINE + lines + 1, 0x00);
             cop_move(&c, R_BPLCON0, DISP_BPLCON0);
             break;
@@ -594,7 +587,8 @@ static void show(LONG vx, LONG vy, int mode)
     fill_ensure(vy, mode); /* the rows below the view after a fill, if it shows them now */
     back ^= 1;
     build(lists[back][0], 0, vx, vy, mode);
-    build(lists[back][1], 1, vx, vy, mode);
+    if (DISP_ROWS > 1)
+        build(lists[back][1], 1, vx, vy, mode);
     display_show(lists[back][0], lists[back][1]);
 }
 
@@ -8023,7 +8017,8 @@ static BOOL opt_any_pos(int what, WORD *x, WORD *y)
 }
 
 /* OPTIONSTEST: every option clicked once, a right-click, then the Amiga settings (every entry
- * clicked: the FPS counter on, the mini panel, the music source's message, the effects' memory;
+ * clicked: the FPS counter on, the mini panel, the music source's message, the screen mode (DblPAL;
+ * without the DblPAL monitor its message), the effects' memory;
  * a right-click; Okay), Okay; the file is printed by the autorun script; the map with the FPS
  * counter after two seconds. */
 static void options_test(void)
@@ -8032,7 +8027,7 @@ static void options_test(void)
                                     { 'C', 4, NULL }, { 'C', 5, NULL }, { 'C', 7, NULL }, { 'C', 8, NULL },
                                     { 'S', 0, "changed" }, { 'R', 4, NULL }, { 'S', 0, "tip" }, { 'U', 0, NULL },
                                     { 'C', 6, NULL }, { 'S', 0, "amiga" }, { 'C', 0, NULL }, { 'C', 1, NULL }, { 'C', 2, NULL },
-                                    { 'S', 0, "amiga-only" }, { 'Y', 0, NULL }, { 'C', 3, NULL }, { 'Y', 0, NULL },
+                                    { 'S', 0, "amiga-only" }, { 'Y', 0, NULL }, { 'C', 3, NULL }, { 'S', 0, "amiga-screen" }, { 'Y', 0, NULL },
                                     { 'C', 4, NULL }, { 'C', 4, NULL }, { 'S', 0, "amiga-changed" }, { 'R', 0, NULL },
                                     { 'S', 0, "amiga-tip" }, { 'U', 0, NULL }, { 'C', OPT_AMIGA_OK, NULL },
                                     { 'S', 0, "options-back" }, { 'C', 9, NULL }, { 0, 0, NULL } };
@@ -8122,6 +8117,9 @@ int main(void)
         const char *m = (const char *)args[3];
         mode = (m[0] | 0x20) == 'm' ? M_MINI : (m[0] | 0x20) == 'f' ? M_FULL : M_PANEL;
     }
+    /* The display mode (Amiga settings' screen mode; the sprites and copper lists follow it). */
+    if (display_select(settings_get(SET_SCREEN) == SCREEN_DBLPAL ? DISP_MODE_DBLPAL : DISP_MODE_PAL) != DISP_MODE_PAL)
+        sprite_layout = FALSE; /* the sprite panel is for the interlaced display */
     if (sprite_layout && mode != M_FULL)
         mode = M_SPRITE;
     data_dir = args[0] ? (const char *)args[0] : "PROGDIR:data";

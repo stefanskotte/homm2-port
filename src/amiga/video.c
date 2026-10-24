@@ -105,32 +105,49 @@ void video_free(void)
 }
 
 /* A frame's copper list: 320 x h lores, 8 planes, 64-bit fetch, centred in the PAL screen,
- * the frame's 256 colours (24-bit through the AGA banks, high then low nibbles). */
+ * the frame's 256 colours (24-bit through the AGA banks, high then low nibbles). DblPAL: hires
+ * pixels (twice the super hires screen's) and every row on two lines (bitplane scan doubling:
+ * the modulos alternate, one repeats the row, the other goes on to the next). */
 static void build_list(UWORD *mem, const UBYTE *planes, UWORD h, const UBYTE *rgb)
 {
     Cop c;
-    UWORD vs0 = (UWORD)(DISP_FIRST_LINE + (256 - h) / 2), ve = (UWORD)(vs0 + h), bank, i, b3 = 0x0C20; /* BRDRBLNK */
+    BOOL dbl = disp.mode == DISP_MODE_DBLPAL;
+    UWORD vs0 = (UWORD)(DISP_FIRST_LINE + (dbl ? (DISP_FIELD_LINES - 2 * h) / 2 : (256 - h) / 2)), ve = (UWORD)(vs0 + (dbl ? 2 * h : h)), bank,
+          i, b3 = 0x0C20; /* BRDRBLNK */
+    UWORD diw[3];
     int p;
     if (with_pointer)
-        b3 |= 0x0080; /* the pointer: hires sprite pixels, as on the game's screens */
+        b3 |= DISP_BPLCON3 & 0x00C0; /* the pointer: its sprite pixels as on the game's screens */
     cop_init(&c, mem, LIST_WORDS);
-    cop_move(&c, R_FMODE, with_pointer ? 0x000F : 0x0003); /* 64-bit sprites for the pointer */
-    cop_move(&c, R_BPLCON0, 0x0211); /* lores, colour, 8 planes, ECSENA */
-    cop_move(&c, R_BPLCON1, 0);
+    cop_move(&c, R_FMODE, (UWORD)((with_pointer ? 0x000F : 0x0003) | (dbl ? 0x4000 : 0))); /* 64-bit sprites for the pointer */
+    cop_move(&c, R_BPLCON0, dbl ? 0x8211 : 0x0211); /* lores (DblPAL: hires), colour, 8 planes, ECSENA */
+    cop_move(&c, R_BPLCON1, DISP_BPLCON1);
     cop_move(&c, R_BPLCON2, 0x0224);
     cop_move(&c, R_BPLCON4, 0x0011);
-    cop_move(&c, R_DIWSTRT, (UWORD)(((vs0 & 0xFF) << 8) | 0x81));
-    cop_move(&c, R_DIWSTOP, (UWORD)(((ve & 0xFF) << 8) | 0xC1));
-    cop_move(&c, R_DIWHIGH, (UWORD)(0x2000 | ((ve >> 8) << 8) | (vs0 >> 8)));
-    cop_move(&c, R_DDFSTRT, 0x0038);
-    cop_move(&c, R_DDFSTOP, 0x00B8);
-    cop_move(&c, R_BPL1MOD, 0);
-    cop_move(&c, R_BPL2MOD, 0);
+    if (dbl) {
+        /* the screen's window and fetch: 384 pixels a line (as the screen's 704), of the row's 320 */
+        display_diw(vs0, ve, &diw[0], &diw[1], &diw[2]);
+        cop_move(&c, R_DIWSTRT, diw[0]);
+        cop_move(&c, R_DIWSTOP, diw[1]);
+        cop_move(&c, R_DIWHIGH, diw[2]);
+        cop_move(&c, R_DDFSTRT, DISP_DDFSTRT);
+        cop_move(&c, R_DDFSTOP, DISP_DDFSTOP);
+        cop_move(&c, R_BPL1MOD, (UWORD)-(ROWB + 8));
+        cop_move(&c, R_BPL2MOD, (UWORD)-8);
+    } else {
+        cop_move(&c, R_DIWSTRT, (UWORD)(((vs0 & 0xFF) << 8) | 0x81));
+        cop_move(&c, R_DIWSTOP, (UWORD)(((ve & 0xFF) << 8) | 0xC1));
+        cop_move(&c, R_DIWHIGH, (UWORD)(0x2000 | ((ve >> 8) << 8) | (vs0 >> 8)));
+        cop_move(&c, R_DDFSTRT, 0x0038);
+        cop_move(&c, R_DDFSTOP, 0x00B8);
+        cop_move(&c, R_BPL1MOD, 0);
+        cop_move(&c, R_BPL2MOD, 0);
+    }
     for (p = 0; p < 8; p++)
         cop_ptr(&c, (UWORD)(R_BPLPT + 4 * p), planes + (ULONG)p * ROWB * h);
     for (p = 0; p < 8; p++)
         cop_ptr(&c, (UWORD)(R_SPRPT + 4 * p),
-                p == UI_POINTER_SPRITE && with_pointer ? (UBYTE *)pointer_sprite(0) : (UBYTE *)blank_mem + BLANK_SPRITE);
+                with_pointer && pointer_sprite(p, 0) ? (UBYTE *)pointer_sprite(p, 0) : (UBYTE *)blank_mem + BLANK_SPRITE);
     if (with_pointer)
         cop_move(&c, R_BPLCON4, 0x00FF); /* sprite colours from 240 (the pointer's 249..251) */
     for (bank = 0; bank < 8; bank++) {

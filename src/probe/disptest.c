@@ -76,7 +76,7 @@ static void make_sprite(int n, UWORD x, UWORD vstart)
 {
     UWORD *s = sprdata[n];
     UWORD vstop = vstart + SPR_LINES;
-    ULONG h = 0x80 * 4 + 2 * x; /* 35 ns units; hires pixel = 2 units */
+    ULONG h = disp.spr_h0 + disp.px35 * x; /* 35 ns units; hires pixel = 2 units */
     int y, k;
     memset(s, 0, 16 + SPR_LINES * 16 + 16);
     s[0] = (UWORD)(((vstart & 0xFF) << 8) | ((h >> 3) & 0xFF));
@@ -94,17 +94,14 @@ static void build(int field, UWORD ddfstrt, UWORD ddfstop, WORD mod, UWORD scrol
 {
     Cop c;
     int p, n;
-    UWORD sh = (UWORD)(scroll * 2); /* hires pixels -> 35 ns units */
-    UWORD con1 = (UWORD)(((sh >> 2) & 15) | ((sh & 3) << 8) | ((sh >> 6) & 3) << 10);
-    con1 |= (UWORD)(con1 << 4) & 0x00F0;
-    con1 |= (UWORD)((sh & 3) << 12) | (UWORD)(((sh >> 6) & 3) << 14);
+    UWORD con1 = display_bplcon1(scroll);
 
     cop_init(&c, lists[field], 512);
     cop_move(&c, R_FMODE, 0x000F);
     cop_move(&c, R_BPLCON0, DISP_BPLCON0);
     cop_move(&c, R_BPLCON1, con1);
     cop_move(&c, R_BPLCON2, 0x0224);
-    cop_move(&c, R_BPLCON3, 0x0C80); /* hires sprites */
+    cop_move(&c, R_BPLCON3, DISP_BPLCON3); /* sprite pixels as the screen's */
     cop_move(&c, R_BPLCON4, 0x0011);
     cop_move(&c, R_DIWSTRT, DISP_DIWSTRT);
     cop_move(&c, R_DIWSTOP, DISP_DIWSTOP);
@@ -114,7 +111,7 @@ static void build(int field, UWORD ddfstrt, UWORD ddfstop, WORD mod, UWORD scrol
     cop_move(&c, R_BPL1MOD, (UWORD)mod);
     cop_move(&c, R_BPL2MOD, (UWORD)mod);
     for (p = 0; p < 8; p++)
-        cop_ptr(&c, R_BPLPT + 4 * p, plane[p] + field * W);
+        cop_ptr(&c, R_BPLPT + 4 * p, plane[p] + DISP_ROW0(field) * W);
     for (n = 0; n < NSPR; n++)
         cop_ptr(&c, R_SPRPT + 4 * n, sprdata[n]);
     if (split == 1) {
@@ -178,6 +175,7 @@ int main(void)
     lists[1] = AllocMem(2048, MEMF_CHIP);
     if (!lists[0] || !lists[1])
         goto out;
+    display_select(-1);
     pattern();
     make_palette();
     for (n = 0; n < NSPR; n++)

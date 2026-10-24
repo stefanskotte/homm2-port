@@ -1108,29 +1108,29 @@ static void build_list(UWORD *list, UBYTE *buf, int field)
     cop_init(&c, list, COP_WORDS);
     cop_move(&c, R_FMODE, 0x000F);
     cop_move(&c, R_BPLCON0, DISP_BPLCON0);
-    cop_move(&c, R_BPLCON1, 0);
+    cop_move(&c, R_BPLCON1, DISP_BPLCON1);
     cop_move(&c, R_BPLCON2, 0x0224);
-    cop_move(&c, R_BPLCON3, 0x0C80);
+    cop_move(&c, R_BPLCON3, DISP_BPLCON3);
     cop_move(&c, R_COLOR, color0_hi);
     for (p = 1; p <= 17; p++)
         cop_move(&c, R_COLOR + 2 * p, cycle_hi[p]);
-    cop_move(&c, R_BPLCON3, 0x0E80);
+    cop_move(&c, R_BPLCON3, DISP_BPLCON3 | 0x0200);
     cop_move(&c, R_COLOR, color0_lo);
     for (p = 1; p <= 17; p++)
         cop_move(&c, R_COLOR + 2 * p, cycle_lo[p]);
-    cop_move(&c, R_BPLCON3, 0x0C80);
+    cop_move(&c, R_BPLCON3, DISP_BPLCON3);
     cop_move(&c, R_BPLCON4, fps_bplcon4()); /* the pointer's bank, the FPS counter's */
     cop_move(&c, R_DIWSTRT, DISP_DIWSTRT);
     cop_move(&c, R_DIWSTOP, DISP_DIWSTOP);
     cop_move(&c, R_DIWHIGH, DISP_DIWHIGH);
     cop_move(&c, R_DDFSTRT, DISP_DDFSTRT);
     cop_move(&c, R_DDFSTOP, DISP_DDFSTOP);
-    cop_move(&c, R_BPL1MOD, (UWORD)(2 * LINE - PROW));
-    cop_move(&c, R_BPL2MOD, (UWORD)(2 * LINE - PROW));
+    cop_move(&c, R_BPL1MOD, DISP_MOD(LINE, PROW));
+    cop_move(&c, R_BPL2MOD, DISP_MOD(LINE, PROW));
     for (p = 0; p < 8; p++)
-        cop_ptr(&c, R_BPLPT + 4 * p, buf + field * LINE + p * PROW);
+        cop_ptr(&c, R_BPLPT + 4 * p, buf + DISP_ROW0(field) * LINE + p * PROW - DISP_FETCH_OFF);
     for (n = 0; n < 8; n++)
-        cop_ptr(&c, R_SPRPT + 4 * n, n == UI_POINTER_SPRITE && ctx->pointer ? pointer_sprite(field)
+        cop_ptr(&c, R_SPRPT + 4 * n, ctx->pointer && pointer_sprite(n, field) ? pointer_sprite(n, field)
                                      : n == FPS_SPRITE && fps_sprite(field) ? fps_sprite(field) : (UWORD *)null_sprite);
     cop_end(&c);
 }
@@ -1268,7 +1268,8 @@ static void cs_frame(void)
         int b = flip ? back : front;
         lp ^= 1;
         build_list(lists[lp][0], chip_mem[b], 0);
-        build_list(lists[lp][1], chip_mem[b], 1);
+        if (DISP_ROWS > 1)
+            build_list(lists[lp][1], chip_mem[b], 1);
         cop_sig[lp] = sig;
         display_show(lists[lp][0], lists[lp][1]);
         shown_at = display_frames();
@@ -3885,7 +3886,8 @@ static void show_first(void)
     display_palette(palette);
     lp = 1;
     build_list(lists[1][0], chip_mem[1], 0);
-    build_list(lists[1][1], chip_mem[1], 1);
+    if (DISP_ROWS > 1)
+        build_list(lists[1][1], chip_mem[1], 1);
     cop_sig[1] = copper_sig();
     display_show(lists[1][0], lists[1][1]);
     frame_at = shown_at = display_frames();

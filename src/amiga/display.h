@@ -1,8 +1,8 @@
-/* Own copper lists for the 640x480x8 PAL interlaced AGA display.
+/* Own copper lists for the 640x480x8 AGA display, PAL interlaced or DblPAL.
  *
  * The engine takes the display over from graphics.library (LoadView(NULL)) and runs its
- * own copper lists, one per field, so it can scroll the map band in hardware, switch
- * bitplane pointers mid-screen and position AGA sprites. An Intuition screen stays open
+ * own copper lists, one per field (DblPAL: the first one, every frame), so it can scroll the
+ * map band in hardware, switch bitplane pointers mid-screen and position AGA sprites. An Intuition screen stays open
  * underneath only to own the input. A vertical-blank server starts the list that matches
  * the field of each frame; the caller builds lists and hands them over with
  * display_show(), which takes effect at the next frame. */
@@ -29,20 +29,71 @@
 #define R_DIWHIGH 0x1E4
 #define R_FMODE 0x1FC
 
-/* What the OS uses for PAL hires-lace 640x480x8 (dumped with src/probe/copdump.c). */
-#define DISP_DIWSTRT 0x2C81
-#define DISP_DIWSTOP 0x1CC1
-#define DISP_DIWHIGH 0x2100
-#define DISP_DDFSTRT 0x0038
-#define DISP_DDFSTOP 0x00D8
-#define DISP_BPLCON0 0x8214 /* hires, colour, 8 planes, interlace */
-#define DISP_BPLCON0_OFF 0x8204
-#define DISP_FIRST_LINE 0x2C /* vertical beam position of display line 0 in each field */
-#define DISP_FIELD_LINES 240
+/* The display mode, chosen before display_open() (display_select): PAL hires interlaced, two
+ * fields of 240 lines each showing every other row of the 640x480 frame; or DblPAL (27 kHz,
+ * 48 Hz, super hires pixels), every row in every frame, no flicker, but only for monitors
+ * (or scandoublers) that take 27 kHz; its 8-plane fetch takes about twice the chip bus time. The values are what the OS uses for each (dumped with
+ * src/probe/copdump.c); DblPAL's beam timing comes from the OS's DblPAL monitor at runtime. */
+enum { DISP_MODE_PAL, DISP_MODE_DBLPAL };
+typedef struct {
+    UBYTE mode;
+    UBYTE lace;           /* two fields: line l of field f shows frame row 2 l + f */
+    UBYTE rows;           /* frame rows per display line: 2 interlaced, 1 */
+    UBYTE px35;           /* a screen pixel in 35 ns units (sprite positions, BPLCON1): 2 hires, 1 */
+    UBYTE pointer_sprite; /* the sprite channel of the mouse pointer (pointer.h) */
+    UBYTE fps_sprite;     /* the FPS counter's (fpsmeter.h) */
+    UWORD diwstrt, diwstop, diwhigh, ddfstrt, ddfstop;
+    UWORD early_ddfstrt, early_ddfstop; /* one 64-pixel block before the left edge, for fine scrolling */
+    UWORD fetch_off;     /* bytes before a row's start where a picture's fetch begins (DblPAL: the
+                          * early fetch is the standard one, the window starts 64 pixels into it) */
+    UWORD bplcon0, bplcon0_off, bplcon3; /* bplcon3: colour bank 0, the sprite resolution */
+    UWORD first_line;    /* vertical beam position of display line 0 (in each field) */
+    UWORD lines;         /* display lines per field (frame) */
+    UWORD spr_h0;        /* sprite position of screen x 0, 35 ns units */
+    UWORD wrap_hpos;     /* the copper's horizontal position for pointer writes between two lines
+                          * of the early fetch: after one line's last fetch, before the next's */
+    UWORD hz;            /* frames per second (DblPAL: from the monitor's timing, about 47) */
+    UWORD page_hpos;     /* the WAIT at the end of line 255 (511) that gets the copper into the next
+                          * 256-line page: a few colour clocks before the line ends */
+} DispMode;
+extern DispMode disp;
+
+#define DISP_DIWSTRT (disp.diwstrt)
+#define DISP_DIWSTOP (disp.diwstop)
+#define DISP_DIWHIGH (disp.diwhigh)
+#define DISP_DDFSTRT (disp.ddfstrt)
+#define DISP_DDFSTOP (disp.ddfstop)
+#define DISP_BPLCON0 (disp.bplcon0)
+#define DISP_BPLCON0_OFF (disp.bplcon0_off)
+#define DISP_BPLCON3 (disp.bplcon3)
+#define DISP_FIRST_LINE (disp.first_line)
+#define DISP_FIELD_LINES (disp.lines)
+#define DISP_ROWS (disp.rows)
+#define DISP_POINTER_SPRITE (disp.pointer_sprite)
+#define DISP_BPLCON1 0 /* no delay: the fetch from fetch_off on */
+#define DISP_FETCH_OFF (disp.fetch_off)
+/* The first frame row of field f, the modulo of a bitplane with rows of line bytes (fetch
+ * bytes fetched per line), the first line of field f that shows a frame row >= y. */
+#define DISP_ROW0(f) (disp.lace ? (f) : 0)
+#define DISP_MOD(line, fetch) ((UWORD)(disp.rows * (line) - (fetch)))
+#define DISP_LINE_AT(y, f) (disp.lace ? ((y) - (f) + 1) >> 1 : (y))
+
+/* Pick the mode before display_open() (and before building sprites or copper lists): want is
+ * DISP_MODE_*, or -1 for the default; the environment variable HOMM2SCREEN (pal | dblpal)
+ * overrides it (the test rig). DblPAL falls back to PAL when the OS has no DblPAL monitor
+ * (DEVS:Monitors/DblPAL not loaded). Returns the mode chosen. */
+int display_select(int want);
+/* BPLCON1 for the picture moved right by d screen pixels (0..63; the early fetch's fine scroll). */
+UWORD display_bplcon1(UWORD d);
+/* The OS has the DblPAL monitor (640x480 non-interlaced). */
+BOOL display_dblpal_available(void);
+/* Display window registers for beam lines v0 (first) .. v1 (the first after), horizontally
+ * as the mode's. */
+void display_diw(UWORD v0, UWORD v1, UWORD *strt, UWORD *stop, UWORD *high);
 
 typedef struct {
     UWORD *start, *p, *end;
-    BOOL past255; /* a WAIT for line 255 has been emitted */
+    UWORD page; /* the WAITs compare 8 bits of the line: the 256-line page they are in */
 } Cop;
 
 void cop_init(Cop *c, UWORD *buf, ULONG words);
@@ -60,7 +111,7 @@ void display_close(void);
 void display_blank(void);
 /* graphics.library's View away again (another program's screen closing brings one back). */
 void display_retake(void);
-/* Make lof/shf the lists for the long and short field, from the next frame on. */
+/* Make lof/shf the lists for the long and short field, from the next frame on (DblPAL: lof). */
 void display_show(const UWORD *lof, const UWORD *shf);
 /* Load the 256-entry palette (8-bit RGB triplets) straight into the colour registers. */
 void display_palette(const UBYTE *rgb);

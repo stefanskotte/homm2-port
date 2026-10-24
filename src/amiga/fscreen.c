@@ -513,30 +513,30 @@ static void build_list(UWORD *list, UBYTE *buf, int field)
     cop_init(&c, list, COP_WORDS);
     cop_move(&c, R_FMODE, 0x000F);
     cop_move(&c, R_BPLCON0, DISP_BPLCON0);
-    cop_move(&c, R_BPLCON1, 0);
+    cop_move(&c, R_BPLCON1, DISP_BPLCON1);
     cop_move(&c, R_BPLCON2, 0x0224);
     /* Colour 0 and the cycling entries are reloaded every frame, as on the map. */
-    cop_move(&c, R_BPLCON3, 0x0C80);
+    cop_move(&c, R_BPLCON3, DISP_BPLCON3);
     cop_move(&c, R_COLOR, color0_hi);
     for (p = 1; p <= 17; p++)
         cop_move(&c, R_COLOR + 2 * p, cycle_hi[p]);
-    cop_move(&c, R_BPLCON3, 0x0E80);
+    cop_move(&c, R_BPLCON3, DISP_BPLCON3 | 0x0200);
     cop_move(&c, R_COLOR, color0_lo);
     for (p = 1; p <= 17; p++)
         cop_move(&c, R_COLOR + 2 * p, cycle_lo[p]);
-    cop_move(&c, R_BPLCON3, 0x0C80);
+    cop_move(&c, R_BPLCON3, DISP_BPLCON3);
     cop_move(&c, R_BPLCON4, 0x00FF);
     cop_move(&c, R_DIWSTRT, DISP_DIWSTRT);
     cop_move(&c, R_DIWSTOP, DISP_DIWSTOP);
     cop_move(&c, R_DIWHIGH, DISP_DIWHIGH);
     cop_move(&c, R_DDFSTRT, DISP_DDFSTRT);
     cop_move(&c, R_DDFSTOP, DISP_DDFSTOP);
-    cop_move(&c, R_BPL1MOD, (UWORD)(2 * FS_LINE - FS_PROW));
-    cop_move(&c, R_BPL2MOD, (UWORD)(2 * FS_LINE - FS_PROW));
+    cop_move(&c, R_BPL1MOD, DISP_MOD(FS_LINE, FS_PROW));
+    cop_move(&c, R_BPL2MOD, DISP_MOD(FS_LINE, FS_PROW));
     for (p = 0; p < 8; p++)
-        cop_ptr(&c, R_BPLPT + 4 * p, buf + field * FS_LINE + p * FS_PROW);
+        cop_ptr(&c, R_BPLPT + 4 * p, buf + DISP_ROW0(field) * FS_LINE + p * FS_PROW - DISP_FETCH_OFF);
     for (n = 0; n < 8; n++)
-        cop_ptr(&c, R_SPRPT + 4 * n, n == UI_POINTER_SPRITE && use_pointer ? pointer_sprite(field) : (UWORD *)null_sprite);
+        cop_ptr(&c, R_SPRPT + 4 * n, use_pointer && pointer_sprite(n, field) ? pointer_sprite(n, field) : (UWORD *)null_sprite);
     cop_end(&c);
 }
 
@@ -584,7 +584,8 @@ void fs_fade_to(int level, int frames)
 static void show_buffer(int b)
 {
     build_list(lists[b][0], chip_mem[b], 0);
-    build_list(lists[b][1], chip_mem[b], 1);
+    if (DISP_ROWS > 1)
+        build_list(lists[b][1], chip_mem[b], 1);
     display_show(lists[b][0], lists[b][1]);
 }
 
@@ -870,31 +871,32 @@ void fs_present_rows(WORD y0, WORD h)
     CopyMemQuick(comp.base + (ULONG)y0 * FS_LINE, strip, (ULONG)FS_LINE * h);
     for (f = 0; f < 2; f++) {
         Cop c;
-        /* this field's first line in the strip: frame row 2 L + f >= y0 */
-        WORD l0 = (WORD)((y0 - f + 1) >> 1), l1 = (WORD)((y0 + h - f + 1) >> 1);
+        /* this field's first line in the strip: frame row 2 L + f >= y0 (DblPAL: L >= y0) */
+        WORD l0 = (WORD)DISP_LINE_AT(y0, f), l1 = (WORD)DISP_LINE_AT(y0 + h, f);
         /* The vertical display window does it: no bitplane fetch outside it, the border
          * (colour 0) instead; nothing changes in the middle of the frame. */
-        UWORD v0 = (UWORD)(DISP_FIRST_LINE + l0), v1 = (UWORD)(DISP_FIRST_LINE + l1);
+        UWORD diw[3];
+        display_diw((UWORD)(DISP_FIRST_LINE + l0), (UWORD)(DISP_FIRST_LINE + l1), &diw[0], &diw[1], &diw[2]);
         cop_init(&c, strip_list[f], COP_WORDS);
         cop_move(&c, R_FMODE, 0x000F);
         cop_move(&c, R_BPLCON0, DISP_BPLCON0);
-        cop_move(&c, R_BPLCON1, 0);
+        cop_move(&c, R_BPLCON1, DISP_BPLCON1);
         cop_move(&c, R_BPLCON2, 0x0224);
-        cop_move(&c, R_BPLCON3, 0x0C80);
+        cop_move(&c, R_BPLCON3, DISP_BPLCON3);
         cop_move(&c, R_COLOR, color0_hi);
-        cop_move(&c, R_BPLCON3, 0x0E80);
+        cop_move(&c, R_BPLCON3, DISP_BPLCON3 | 0x0200);
         cop_move(&c, R_COLOR, color0_lo);
-        cop_move(&c, R_BPLCON3, 0x0C80);
+        cop_move(&c, R_BPLCON3, DISP_BPLCON3);
         cop_move(&c, R_BPLCON4, 0x00FF);
-        cop_move(&c, R_DIWSTRT, (UWORD)(((v0 & 0xFF) << 8) | (DISP_DIWSTRT & 0xFF)));
-        cop_move(&c, R_DIWSTOP, (UWORD)(((v1 & 0xFF) << 8) | (DISP_DIWSTOP & 0xFF)));
-        cop_move(&c, R_DIWHIGH, (UWORD)((DISP_DIWHIGH & 0x2020) | ((v1 >> 8) & 7) << 8 | ((v0 >> 8) & 7)));
+        cop_move(&c, R_DIWSTRT, diw[0]);
+        cop_move(&c, R_DIWSTOP, diw[1]);
+        cop_move(&c, R_DIWHIGH, diw[2]);
         cop_move(&c, R_DDFSTRT, DISP_DDFSTRT);
         cop_move(&c, R_DDFSTOP, DISP_DDFSTOP);
-        cop_move(&c, R_BPL1MOD, (UWORD)(2 * FS_LINE - FS_PROW));
-        cop_move(&c, R_BPL2MOD, (UWORD)(2 * FS_LINE - FS_PROW));
+        cop_move(&c, R_BPL1MOD, DISP_MOD(FS_LINE, FS_PROW));
+        cop_move(&c, R_BPL2MOD, DISP_MOD(FS_LINE, FS_PROW));
         for (p = 0; p < 8; p++)
-            cop_ptr(&c, R_BPLPT + 4 * p, strip + (ULONG)(2 * l0 + f - y0) * FS_LINE + p * FS_PROW);
+            cop_ptr(&c, R_BPLPT + 4 * p, strip + (ULONG)(DISP_ROWS * l0 + DISP_ROW0(f) - y0) * FS_LINE + p * FS_PROW - DISP_FETCH_OFF);
         for (n = 0; n < 8; n++)
             cop_ptr(&c, R_SPRPT + 4 * n, (UWORD *)null_sprite);
         cop_end(&c);
@@ -909,7 +911,8 @@ void fs_present(void)
     copy_rect(chip_mem[1], comp.base, &(FsRect){ 0, 0, FS_W, FS_H });
     npend[0] = npend[1] = 0;
     build_list(lists[0][0], chip_mem[0], 0);
-    build_list(lists[0][1], chip_mem[0], 1);
+    if (DISP_ROWS > 1)
+        build_list(lists[0][1], chip_mem[0], 1);
     display_show(lists[0][0], lists[0][1]);
     back = 1;
 }

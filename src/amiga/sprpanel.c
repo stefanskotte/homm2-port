@@ -7,7 +7,7 @@
 
 #include "assets.h"
 
-#define LINES (DISP_FIELD_LINES)
+#define LINES 240 /* field lines: the sprite panel is for the PAL interlaced display only */
 #define SPR_BYTES (16 + LINES * 16 + 16) /* control, 64-bit DATA + DATB per line, end */
 #define MAX_BANDS 8
 

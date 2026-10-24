@@ -24,7 +24,8 @@
  *   music_source = mod  # mod (Protracker modules) | cdcopy (the CD's music copied to the hard
  *                       # disk) | cddrive (the CD played by the drive)
  *   panel = full        # the adventure screen at the start: full | mini
- *   screen = aga        # aga (OCS and RTG to come)
+ *   screen = aga        # aga (PAL 640x480 interlaced) | dblpal (AGA DblPAL, no flicker: needs a
+ *                       # 27 kHz monitor or a scandoubler; at the next start)
  *   fps = off           # frames per second over the adventure map: off | on
  *   sfx_cache = 200k    # chip RAM for the sound effects: off | 100k .. 400k (at the next start)
  *   intro = on          # the videos at the start (the logos and the intro): on | off
@@ -41,7 +42,7 @@
 
 enum { MUSIC_SRC_MOD, MUSIC_SRC_CDCOPY, MUSIC_SRC_CDDRIVE }; /* SET_MUSIC_SOURCE values (audio.h MUSIC_FROM_*) */
 enum { PANEL_FULL, PANEL_MINI }; /* SET_PANEL */
-enum { SCREEN_AGA };             /* SET_SCREEN */
+enum { SCREEN_AGA, SCREEN_DBLPAL }; /* SET_SCREEN: PAL interlaced, DblPAL (display.h) */
 #define SFX_CACHE_STEP (100UL * 1024) /* SET_SFX_CACHE: 0 off, n x 100 KB */
 
 /* The entries, in the file's order. */

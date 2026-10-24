@@ -16,7 +16,11 @@
 
 #include <exec/types.h>
 
-#define FPS_SPRITE 1 /* the sprite channel (0..4 survive the scroller's early fetch) */
+#include "display.h"
+
+/* The sprite channel: 1 (0..4 survive the scroller's early fetch); DblPAL 2 (0..2 survive its
+ * fetch, the pointer has 0 and 1). */
+#define FPS_SPRITE (disp.fps_sprite)
 
 /* After text_load: the sprite memory, the colours from pal (256 x RGB8). FALSE: no chip RAM. */
 BOOL fps_init(const UBYTE *pal);
@@ -29,8 +33,8 @@ void fps_tick(BOOL late);
 void fps_reset(void);
 /* The sprite data for interlace field 0 / 1, NULL when off: for the copper list's SPRxPT. */
 const UWORD *fps_sprite(int field);
-/* BPLCON4 for the copper list: pointer bank 240 for the even sprites, the counter's bank for
- * the odd ones (0x00FF when off, as before). */
+/* BPLCON4 for the copper list: the pointer's bank 240, the counter's bank for the other sprites
+ * of its parity (odd; DblPAL even); 0x00FF when off, as before. */
 UWORD fps_bplcon4(void);
 
 /* For the tests: the last second's figures and the drawing time of the last update. */

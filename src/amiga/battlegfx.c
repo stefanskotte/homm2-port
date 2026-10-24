@@ -2701,14 +2701,6 @@ static void diff_items(void)
 
 static LONG floor_div(LONG a, LONG b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
 
-/* scroll.c scroll_bits: BPLCON1 for a delay of d hires pixels */
-static UWORD scroll_bits(UWORD d)
-{
-    UWORD sh = (UWORD)(d * 2);
-    UWORD v = (UWORD)(((sh >> 2) & 15) | ((sh & 3) << 8) | (((sh >> 6) & 3) << 10));
-    return (UWORD)(v | ((v & 15) << 4) | ((sh & 3) << 12) | (((sh >> 6) & 3) << 14));
-}
-
 /* The copper list for buf's field, written straight (no cop_move calls: two lists a frame).
  * It always fits: about 620 moves with the whole palette, COP_WORDS 1300. */
 /* bgfx_show's lists, while both buffers are still all colour 0: no bitplanes (the same
@@ -2724,25 +2716,27 @@ static void build_list(UWORD *list, UBYTE *buf, int field)
     /* Shaking: the picture moves right by shake_x with the early fetch and a delay (as
      * scroll.c scrolls), down or up by shake_y lines with the display window and the
      * pointers (even line counts keep the fields apart). */
+    UWORD rows = DISP_ROWS, b3 = DISP_BPLCON3, diw[3];
     LONG vx = -shake_x, q = 0, up = 0, down = 0;
     UWORD d = 0;
-    if (shake_x) {
+    if (shake_x || DISP_FETCH_OFF) { /* DblPAL: every picture from one block early (display.h) */
         q = floor_div(vx - 1, 64) * 64;
         d = (UWORD)(q + 64 - vx);
     }
     if (shake_y > 0)
-        down = shake_y & ~1;
+        down = shake_y & -(LONG)rows;
     else if (shake_y < 0)
-        up = (-shake_y) & ~1;
+        up = (-shake_y) & -(LONG)rows;
+    display_diw((UWORD)(DISP_FIRST_LINE + down / rows), (UWORD)(DISP_FIRST_LINE + DISP_FIELD_LINES - up / rows), &diw[0], &diw[1], &diw[2]);
     CM(R_FMODE, 0x000F);
     CM(R_BPLCON0, planes_off ? DISP_BPLCON0_OFF : DISP_BPLCON0);
-    CM(R_BPLCON1, scroll_bits(d));
+    CM(R_BPLCON1, display_bplcon1(d));
     CM(R_BPLCON2, 0x0224);
-    CM(R_BPLCON3, 0x0C80);
+    CM(R_BPLCON3, b3);
     CM(R_COLOR, color0_hi);
     for (p = 1; p <= 17; p++)
         CM(R_COLOR + 2 * p, cycle_hi[p]);
-    CM(R_BPLCON3, 0x0E80);
+    CM(R_BPLCON3, b3 | 0x0200);
     CM(R_COLOR, color0_lo);
     for (p = 1; p <= 17; p++)
         CM(R_COLOR + 2 * p, cycle_lo[p]);
@@ -2753,28 +2747,28 @@ static void build_list(UWORD *list, UBYTE *buf, int field)
         for (bank = 0; bank < 8; bank++) {
             const UBYTE *pc = cur_pal + bank * 32 * 3;
             int i0 = bank ? 0 : 18, i1 = (bank == 3 || bank == 7) ? 24 : 32;
-            CM(R_BPLCON3, 0x0C80 | (bank << 13));
+            CM(R_BPLCON3, b3 | (bank << 13));
             for (p = i0; p < i1; p++)
                 CM(R_COLOR + 2 * p, ((pc[p * 3] & 0xF0) << 4) | (pc[p * 3 + 1] & 0xF0) | (pc[p * 3 + 2] >> 4));
-            CM(R_BPLCON3, 0x0E80 | (bank << 13));
+            CM(R_BPLCON3, b3 | 0x0200 | (bank << 13));
             for (p = i0; p < i1; p++)
                 CM(R_COLOR + 2 * p, ((pc[p * 3] & 0x0F) << 8) | ((pc[p * 3 + 1] & 0x0F) << 4) | (pc[p * 3 + 2] & 0x0F));
         }
     }
-    CM(R_BPLCON3, 0x0C80);
+    CM(R_BPLCON3, b3);
     CM(R_BPLCON4, fps_bplcon4()); /* the pointer's bank, the FPS counter's */
-    CM(R_DIWSTRT, DISP_DIWSTRT + ((down / 2) << 8));
-    CM(R_DIWSTOP, DISP_DIWSTOP - ((up / 2) << 8));
-    CM(R_DIWHIGH, DISP_DIWHIGH);
-    CM(R_DDFSTRT, shake_x ? 0x0028 : DISP_DDFSTRT);
-    CM(R_DDFSTOP, shake_x ? 0x00C8 : DISP_DDFSTOP);
+    CM(R_DIWSTRT, diw[0]);
+    CM(R_DIWSTOP, diw[1]);
+    CM(R_DIWHIGH, diw[2]);
+    CM(R_DDFSTRT, shake_x ? disp.early_ddfstrt : DISP_DDFSTRT);
+    CM(R_DDFSTOP, shake_x ? disp.early_ddfstop : DISP_DDFSTOP);
     /* The fetch is 704 pixels (88 bytes) per line; interlace skips the other field's line. */
-    CM(R_BPL1MOD, 2 * LINE - PROW);
-    CM(R_BPL2MOD, 2 * LINE - PROW);
+    CM(R_BPL1MOD, DISP_MOD(LINE, PROW));
+    CM(R_BPL2MOD, DISP_MOD(LINE, PROW));
     for (p = 0; p < 8; p++)
-        CP(R_BPLPT + 4 * p, buf + (field + up) * LINE + p * PROW + q / 8);
+        CP(R_BPLPT + 4 * p, buf + (DISP_ROW0(field) + up) * LINE + p * PROW + q / 8);
     for (n = 0; n < 8; n++)
-        CP(R_SPRPT + 4 * n, n == UI_POINTER_SPRITE && use_pointer ? pointer_sprite(field)
+        CP(R_SPRPT + 4 * n, use_pointer && pointer_sprite(n, field) ? pointer_sprite(n, field)
                             : n == FPS_SPRITE && fps_sprite(field) ? fps_sprite(field) : null_sprite);
     c[0] = 0xFFFF, c[1] = 0xFFFE; /* cop_end */
 }
@@ -3078,7 +3072,8 @@ void bgfx_show(void)
     lp = back ^ 1;
     planes_off = TRUE;
     build_list(lists[lp][0], chip[back ^ 1], 0);
-    build_list(lists[lp][1], chip[back ^ 1], 1);
+    if (DISP_ROWS > 1)
+        build_list(lists[lp][1], chip[back ^ 1], 1);
     planes_off = FALSE;
     cop_sig[lp] = copper_sig();
     display_show(lists[lp][0], lists[lp][1]);
@@ -3301,7 +3296,8 @@ void bgfx_frame(UWORD budget_ms)
         int b = flip ? back : front;
         lp ^= 1;
         build_list(lists[lp][0], chip[b], 0);
-        build_list(lists[lp][1], chip[b], 1);
+        if (DISP_ROWS > 1)
+            build_list(lists[lp][1], chip[b], 1);
         cop_sig[lp] = sig;
         if (pal_frames && cur_pal == palette)
             pal_frames--; /* the normal palette is back in the registers after two frames */

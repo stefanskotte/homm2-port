@@ -1,6 +1,7 @@
 /* Memory speeds under the game's display (make membenchtest).
  *
- * The map's display (PAL hires interlace, 8 planes, FMODE 3, the early 704-pixel fetch) is put
+ * The map's display (PAL hires interlace or DblPAL as display_select picks it: HOMM2SCREEN=dblpal;
+ * 8 planes, FMODE 3, the early 704-pixel fetch) is put
  * up from a ring-sized chip bitmap, then the CPU's access patterns of the drawing code are
  * timed: chip writes (long and word, along a row and down a column of 88-byte rows), copies
  * from fast RAM into chip RAM, fast RAM copies and reads; then the same with the bitplane DMA
@@ -35,12 +36,12 @@ static void build(UWORD *l, int field, BOOL planes_on)
     cop_move(&c, R_DIWSTRT, DISP_DIWSTRT);
     cop_move(&c, R_DIWSTOP, DISP_DIWSTOP);
     cop_move(&c, R_DIWHIGH, DISP_DIWHIGH);
-    cop_move(&c, R_DDFSTRT, 0x0028);
-    cop_move(&c, R_DDFSTOP, 0x00C8);
-    cop_move(&c, R_BPL1MOD, W);
-    cop_move(&c, R_BPL2MOD, W);
+    cop_move(&c, R_DDFSTRT, disp.early_ddfstrt);
+    cop_move(&c, R_DDFSTOP, disp.early_ddfstop);
+    cop_move(&c, R_BPL1MOD, DISP_MOD(W, W));
+    cop_move(&c, R_BPL2MOD, DISP_MOD(W, W));
     for (p = 0; p < 8; p++)
-        cop_ptr(&c, R_BPLPT + 4 * p, chip + p * PLANE + field * W);
+        cop_ptr(&c, R_BPLPT + 4 * p, chip + p * PLANE + DISP_ROW0(field) * W);
     cop_end(&c);
 }
 
@@ -138,6 +139,7 @@ int main(void)
     int rc = RETURN_FAIL;
     if (!timer_open())
         return RETURN_FAIL;
+    display_select(-1);
     chip = AllocMem(8 * PLANE + 64, MEMF_CHIP | MEMF_CLEAR);
     fast = AllocVec(N, MEMF_FAST | MEMF_CLEAR);
     fast2 = AllocVec(N, MEMF_FAST | MEMF_CLEAR);
@@ -151,7 +153,9 @@ int main(void)
             display_show(lists[0], lists[1]);
             display_wait_frame();
             display_wait_frame();
-            Printf("%s:\n", (ULONG)(k == 0 ? "map display on (hires lace 8 planes, FMODE 3, 704-px fetch)" : "bitplane DMA off"));
+            Printf("%s:\n", (ULONG)(k == 0 ? (disp.mode == DISP_MODE_DBLPAL ? "map display on (DblPAL super hires 8 planes, FMODE 3, 704-px fetch)"
+                                                                         : "map display on (hires lace 8 planes, FMODE 3, 704-px fetch)")
+                                            : "bitplane DMA off"));
             run_tests();
         }
         display_blank();

@@ -10,11 +10,11 @@
 #include "display.h"
 
 #define MAX_H 32
-#define FIELD_ROWS (MAX_H / 2 + 1)
+#define FIELD_ROWS MAX_H /* interlaced: MAX_H / 2 + 1 */
 #define SPR_BYTES (16 + FIELD_ROWS * 16 + 16)
 
 static UBYTE *mem;
-static UWORD *spr[2];
+static UWORD *spr[2], *spr_odd; /* the fields' data; DblPAL: the attached sprite's */
 static UBYTE *pix;
 static UWORD pw, ph;
 
@@ -33,7 +33,7 @@ BOOL pointer_load(const char *dir, UBYTE *pal)
     }
     CopyMem(f + 8, pal + UI_POINTER_COLOUR * 3, 9);
     pix = AllocVec((ULONG)pw * ph, MEMF_ANY);
-    mem = AllocMem(SPR_BYTES * 2, MEMF_CHIP | MEMF_CLEAR); /* 8-byte aligned for the 64-bit fetch */
+    mem = AllocMem(SPR_BYTES * 3, MEMF_CHIP | MEMF_CLEAR); /* 8-byte aligned for the 64-bit fetch */
     if (!pix || !mem) {
         FreeVec(f);
         return FALSE;
@@ -41,6 +41,7 @@ BOOL pointer_load(const char *dir, UBYTE *pal)
     CopyMem(f + 17, pix, (ULONG)pw * ph);
     spr[0] = (UWORD *)mem;
     spr[1] = (UWORD *)(mem + SPR_BYTES);
+    spr_odd = (UWORD *)(mem + 2 * SPR_BYTES);
     FreeVec(f);
     pointer_move(320, 240);
     return TRUE;
@@ -49,7 +50,7 @@ BOOL pointer_load(const char *dir, UBYTE *pal)
 void pointer_free(void)
 {
     if (mem)
-        FreeMem(mem, SPR_BYTES * 2);
+        FreeMem(mem, SPR_BYTES * 3);
     FreeVec(pix);
     mem = NULL;
     pix = NULL;
@@ -57,34 +58,48 @@ void pointer_free(void)
 
 void pointer_move(WORD x, WORD y)
 {
-    ULONG h = 0x80 * 4 + 2 * (LONG)x; /* 35 ns units */
-    int f;
-    for (f = 0; f < 2; f++) {
-        UWORD *s = spr[f];
-        /* Field f shows screen lines 2k + f: the first one at or below y. */
-        WORD k0 = (WORD)((y - f + 1) >> 1), k, n = 0;
-        UWORD vstart = (UWORD)(DISP_FIRST_LINE + k0), vstop;
+    ULONG h = disp.spr_h0 + disp.px35 * (LONG)x; /* 35 ns units */
+    int f, rows = DISP_ROWS;
+    BOOL attach = disp.mode == DISP_MODE_DBLPAL;
+    for (f = 0; f < rows; f++) {
+        UWORD *s = spr[f], *o = spr_odd;
+        /* Field f shows screen lines 2k + f (DblPAL: every line k): the first one at or below y. */
+        WORD k0 = (WORD)DISP_LINE_AT(y, f), k, n = 0;
+        UWORD vstart = (UWORD)(DISP_FIRST_LINE + k0), vstop, ctl;
         memset(s, 0, SPR_BYTES);
-        for (k = k0; 2 * k + f < y + (WORD)ph; k++, n++) {
-            const UBYTE *row = pix + (ULONG)(2 * k + f - y) * pw;
-            UWORD a = 0, b = 0, i;
+        if (attach)
+            memset(o, 0, SPR_BYTES);
+        for (k = k0; rows * k + DISP_ROW0(f) < y + (WORD)ph; k++, n++) {
+            const UBYTE *row = pix + (ULONG)(rows * k + DISP_ROW0(f) - y) * pw;
+            UWORD a = 0, b = 0, m = 0, i;
             for (i = 0; i < 16; i++) {
                 UBYTE c = i < pw ? row[i] : 0;
                 a = (UWORD)((a << 1) | (c & 1));
                 b = (UWORD)((b << 1) | ((c >> 1) & 1));
+                m = (UWORD)((m << 1) | (c != 0));
             }
             s[8 + n * 8] = a;     /* DATA, first word of 64 bits */
             s[8 + n * 8 + 4] = b; /* DATB */
+            if (attach)
+                o[8 + n * 8 + 4] = m; /* colour bit 3: 8 + c */
         }
         vstop = (UWORD)(vstart + n);
         s[0] = (UWORD)(((vstart & 0xFF) << 8) | ((h >> 3) & 0xFF));
-        s[4] = (UWORD)(((vstop & 0xFF) << 8) | ((vstart & 0x200) ? 0x40 : 0) | ((vstop & 0x200) ? 0x20 : 0) |
-                       ((h & 2) ? 0x10 : 0) | ((h & 1) ? 0x08 : 0) | ((vstart & 0x100) ? 4 : 0) |
-                       ((vstop & 0x100) ? 2 : 0) | ((h & 4) ? 1 : 0));
+        ctl = (UWORD)(((vstop & 0xFF) << 8) | ((vstart & 0x200) ? 0x40 : 0) | ((vstop & 0x200) ? 0x20 : 0) | ((h & 2) ? 0x10 : 0) |
+                      ((h & 1) ? 0x08 : 0) | ((vstart & 0x100) ? 4 : 0) | ((vstop & 0x100) ? 2 : 0) | ((h & 4) ? 1 : 0));
+        s[4] = ctl;
+        if (attach) {
+            o[0] = s[0];
+            o[4] = (UWORD)(ctl | 0x80); /* ATT */
+        }
     }
 }
 
-const UWORD *pointer_sprite(int field)
+const UWORD *pointer_sprite(int n, int field)
 {
-    return spr[field];
+    if (n == DISP_POINTER_SPRITE)
+        return spr[disp.lace ? field : 0];
+    if (n == DISP_POINTER_SPRITE + 1 && disp.mode == DISP_MODE_DBLPAL)
+        return spr_odd;
+    return NULL;
 }

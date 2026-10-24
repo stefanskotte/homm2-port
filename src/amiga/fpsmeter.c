@@ -15,7 +15,7 @@
 #define FPS_Y 4
 #define FPS_W 64  /* one 64-bit sprite row */
 #define FPS_H 24  /* two small-font lines and a pixel around them */
-#define FIELD_ROWS (FPS_H / 2)
+#define FIELD_ROWS FPS_H /* interlaced: FPS_H / 2 */
 #define SPR_BYTES (16 + FIELD_ROWS * 16 + 16)
 #define BPR (FPS_W / 8)
 
@@ -27,23 +27,23 @@ static BOOL on;
 static ULONG win_start, drawn, late_n, t_render;
 static UWORD value, late_value;
 
-/* The bank of sprite 1's colours (bank * 16 + 1..3): the darkest and brightest pair; not the
- * banks with the colour cycling entries (1..17). */
+/* The bank of the counter sprite's colours (bank * 16 + its pair's 4 entries + 1..3): the
+ * darkest and brightest pair; not the banks with the colour cycling entries (1..17). */
 static void pick_colours(const UBYTE *pal)
 {
-    int b, i, best = -1;
+    int b, i, best = -1, o = FPS_SPRITE / 2 * 4;
     for (i = 0; i < 256; i++)
         lum[i] = (UBYTE)((pal[i * 3] * 3 + pal[i * 3 + 1] * 6 + pal[i * 3 + 2]) / 10);
     for (b = 2; b < 16; b++) {
         int lo = 1, hi = 1, k;
         for (k = 2; k <= 3; k++) {
-            if (lum[b * 16 + k] < lum[b * 16 + lo])
+            if (lum[b * 16 + o + k] < lum[b * 16 + o + lo])
                 lo = k;
-            if (lum[b * 16 + k] > lum[b * 16 + hi])
+            if (lum[b * 16 + o + k] > lum[b * 16 + o + hi])
                 hi = k;
         }
         /* a dark enough box first, then the contrast */
-        k = (lum[b * 16 + lo] < 70 ? 256 : 0) + lum[b * 16 + hi] - lum[b * 16 + lo];
+        k = (lum[b * 16 + o + lo] < 70 ? 256 : 0) + lum[b * 16 + o + hi] - lum[b * 16 + o + lo];
         if (k > best)
             best = k, bank = (UBYTE)b, dark = (UBYTE)lo, bright = (UBYTE)hi;
     }
@@ -75,8 +75,8 @@ static void render(void)
     UBYTE *pl[8];
     char l1[16], l2[16];
     ULONG t0 = now();
-    ULONG h = 0x80 * 4 + 2 * FPS_X; /* 35 ns units, as the pointer */
-    int p, f, y;
+    ULONG h = disp.spr_h0 + disp.px35 * FPS_X; /* 35 ns units, as the pointer */
+    int p, f, y, rows = DISP_ROWS;
     for (p = 0; p < 8; p++) {
         pl[p] = buf[p];
         memset(buf[p], 0, sizeof buf[p]);
@@ -85,12 +85,12 @@ static void render(void)
     snprintf(l2, sizeof l2, "%u late", (unsigned)late_value);
     text_draw(pl, BPR, 3, 1, l1, UI_FONT_SMALL, UI_TEXT_WHITE);
     text_draw(pl, BPR, 3, 12, l2, UI_FONT_SMALL, late_value ? UI_TEXT_YELLOW : UI_TEXT_WHITE);
-    for (f = 0; f < 2; f++) {
-        /* field f shows the screen lines 2k + f: the first one at or below FPS_Y */
-        int k0 = (FPS_Y - f + 1) >> 1, n = 0;
-        UWORD *s = spr[f], vstart = (UWORD)(DISP_FIRST_LINE + k0), vstop = (UWORD)(vstart + FIELD_ROWS);
+    for (f = 0; f < rows; f++) {
+        /* field f shows the screen lines 2k + f (DblPAL: every line k): the first one at or below FPS_Y */
+        int k0 = DISP_LINE_AT(FPS_Y, f), n = 0;
+        UWORD *s = spr[f], vstart = (UWORD)(DISP_FIRST_LINE + k0), vstop = (UWORD)(vstart + FPS_H / rows);
         memset(s, 0, SPR_BYTES);
-        for (y = 2 * k0 + f - FPS_Y; y < FPS_H && n < FIELD_ROWS; y += 2, n++) {
+        for (y = rows * k0 + DISP_ROW0(f) - FPS_Y; y < FPS_H && n < FPS_H / rows; y += rows, n++) {
             int w;
             for (w = 0; w < 4; w++) {
                 UWORD a = 0, b = 0;
@@ -143,17 +143,17 @@ void fps_tick(BOOL late)
     if (late)
         late_n++;
     d = display_frames() - win_start;
-    if (d >= 50) { /* a second at 50 Hz */
-        value = (UWORD)((drawn * 50 + d / 2) / d);
+    if (d >= disp.hz) { /* a second */
+        value = (UWORD)((drawn * disp.hz + d / 2) / d);
         late_value = (UWORD)late_n;
         render();
         fps_reset();
     }
 }
 
-const UWORD *fps_sprite(int field) { return on ? spr[field & 1] : NULL; }
+const UWORD *fps_sprite(int field) { return on ? spr[disp.lace ? field & 1 : 0] : NULL; }
 
-UWORD fps_bplcon4(void) { return (UWORD)(on ? 0x00F0 | bank : 0x00FF); }
+UWORD fps_bplcon4(void) { return (UWORD)(!on ? 0x00FF : FPS_SPRITE & 1 ? 0x00F0 | bank : 0x000F | bank << 4); }
 
 UWORD fps_value(void) { return value; }
 UWORD fps_late(void) { return late_value; }
