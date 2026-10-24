@@ -39,6 +39,53 @@
 (if (<> #target #aga)
     (message "This version of the game only has the AGA graphics yet: AGA will be installed."))
 
+;; The AGA screen mode (the Amiga settings' Screen Mode, settings.txt's "screen"): PAL interlaced,
+;; which any Amiga monitor or TV shows, or DblPAL, without the flicker, for a monitor that takes
+;; 27 kHz (or a scandoubler or flicker fixer). DblPAL needs the OS's DblPAL monitor driver in
+;; DEVS:Monitors (OS 3.x Storage disk: Monitors/DblPAL); the installer offers to copy it from
+;; SYS:Storage/Monitors. HOMM2SCREEN (pal | dblpal) names it for unattended installs.
+(set #has-dblpal (if (exists "DEVS:Monitors/DblPAL" (noreq)) 1 0))
+(set #screen
+    (askchoice
+        (prompt "Which screen mode should the game use?\n\n"
+                "You can change it later in the game (System Options, Amiga Settings, Screen Mode).")
+        (help "PAL interlaced: 640 x 480 on any Amiga monitor or TV, but it flickers, most of all thin "
+              "lines and small text.\n\n"
+              "DblPAL: the same picture without the flicker. It needs a monitor that takes 27 kHz "
+              "(a multisync monitor such as the 1940 or 1942, or many TFTs), or a scandoubler or flicker "
+              "fixer. A plain 31 kHz VGA monitor does not show it. The game is a little slower in DblPAL: "
+              "the display reads chip RAM twice as fast, which leaves the processor less of it.\n\n"
+              "DblPAL also needs the DblPAL monitor driver in DEVS:Monitors, from the Storage disk of "
+              "AmigaOS 3.x (Monitors/DblPAL).")
+        (choices "PAL interlaced (any monitor)"
+                 (cat "DblPAL, no flicker (27 kHz monitor)"
+                      (if #has-dblpal "" " - its driver is not installed")))
+        (default (if (= (getenv "HOMM2SCREEN") "dblpal") 1 0))))
+(if (and (= #screen 1) (not #has-dblpal))
+    (if (exists "SYS:Storage/Monitors/DblPAL" (noreq))
+        (if (askbool
+                (prompt "The DblPAL monitor driver is not installed (DEVS:Monitors/DblPAL), but it is in "
+                        "SYS:Storage/Monitors.\n\nInstall it to DEVS:Monitors?")
+                (help "The monitor drivers in DEVS:Monitors are loaded when the Amiga starts. The game "
+                      "uses PAL interlaced until the DblPAL driver is there.")
+                (choices "Yes, install the driver" "No")
+                (default 1))
+            (
+                (copyfiles
+                    (prompt "Installing the DblPAL monitor driver")
+                    (help @copyfiles-help)
+                    (source "SYS:Storage/Monitors/DblPAL")
+                    (dest "DEVS:Monitors")
+                    (infos))
+                ; loaded now, as the Startup-sequence does at the next start
+                (run "DEVS:Monitors/DblPAL" (safe))
+            )
+            (message "The game uses PAL interlaced until the DblPAL monitor driver is installed "
+                     "(SYS:Storage/Monitors/DblPAL to DEVS:Monitors)."))
+        (message "The DblPAL monitor driver is not installed. Copy Monitors/DblPAL from the Storage disk "
+                 "of AmigaOS 3.x to DEVS:Monitors (and start the Amiga again): until then the game uses "
+                 "PAL interlaced.")))
+
 ; The original game files.
 (set #src-default (getenv "HOMM2SRC"))
 (if (= #src-default "")
@@ -335,6 +382,7 @@
         (set #cda-failed 1))
 )
 (set #cda-failed 0)
+(set #cdcopy 0)
 (if (<> #cda "")
     (
         ; an image is read in one pass (its tracks are found on the way), the drive by tracks
@@ -351,9 +399,21 @@
         (if #cda-failed
             (message "Not all of the CD's music could be copied: the tracks that are missing come from the music pack."))
         ; the game plays the copy (Amiga settings: Music Source), unless the settings are there already
-        (if (not (exists (tackon #game "settings.txt")))
-            (textfile (dest (tackon #game "settings.txt")) (append "[amiga]\nmusic_source = cdcopy\n")))
+        (set #cdcopy 1)
     ))
+
+;; The Amiga settings chosen here (settings.txt's [amiga] section; the game writes the whole file
+;; when they are changed in System Options). A game installed before keeps its settings, but the
+;; screen mode chosen now (the last "screen" line counts).
+(set #settings (tackon #game "settings.txt"))
+(if (exists #settings)
+    (run (cat "Echo >>\"" #settings "\" \"[amiga]*Nscreen = " (select #screen "aga" "dblpal") "\"") (safe))
+    (if (or #cdcopy #screen)
+        (textfile
+            (dest #settings)
+            (append (cat "[amiga]\n"
+                         (if #cdcopy "music_source = cdcopy\n" "")
+                         (if #screen "screen = dblpal\n" ""))))))
 
 (copyfiles
     (prompt "Copying the maps")
