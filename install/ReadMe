@@ -84,6 +84,9 @@ Amiga Settings button; Game Settings in the main menu opens Amiga Settings:
 - Intro Videos: the videos at the start, on or off.
 - Animation: Full, Reduced or Low. Less animation on the map, in the castles
   and in battles gives a slow Amiga more time for scrolling and battles.
+- Log File: the game writes what it does to HoMM2/log.txt (the Amiga's
+  processor and memory, load times, slow frames, errors). Please send it
+  with a report.
 
 The settings are kept in HoMM2/settings.txt, a text file.
 
@@ -92,7 +95,7 @@ This is a test release
 ----------------------
 
 Please report what you find, with your Amiga's processor, memory, OS version
-and screen mode:
+and screen mode, or with HoMM2/log.txt (Amiga Settings, Log File):
 
 - crashes or hangs, and what you did just before,
 - wrong pictures or colours, flicker other than the interlace,
