@@ -286,6 +286,11 @@ static const struct {
     { SET_INTRO, "Intro Videos", "The logos and the intro at the start",
       "Amiga: play the videos at the start of the game, the New World Computing and Cyberlore logos and the intro "
       "(a click or a key skips each one). Off: the game starts in the main menu.", NULL },
+    { SET_ANIMATION, "Animation", "Less animation: faster on slow Amigas",
+      "Amiga: how much moves on the adventure map, in the castle and on the battlefield. Full: as the original. "
+      "Reduced: the map's objects, the castle's buildings, the battle flags and the units' idle moves half as often. "
+      "Low: they all stand still, as do the main menu's lantern and the computer players' hourglass (water and lava "
+      "still cycle their colours). The map takes effect at once, the castle and the battle the next time.", NULL },
 };
 #define AM_N ((int)(sizeof am_entries / sizeof *am_entries))
 
@@ -309,6 +314,7 @@ static void am_value(int i, char *s, int n)
     case SET_FPS:
     case SET_INTRO: snprintf(s, (size_t)n, v ? "On" : "Off"); break;
     case SET_PANEL: snprintf(s, (size_t)n, v == PANEL_MINI ? "Mini" : "Full"); break;
+    case SET_ANIMATION: snprintf(s, (size_t)n, v == ANIMD_LOW ? "Low" : v == ANIMD_REDUCED ? "Reduced" : "Full"); break;
     case SET_MUSIC_SOURCE: music_source_name(s, n); break;
     case SET_SCREEN:
         snprintf(s, (size_t)n, v != SCREEN_DBLPAL ? "PAL Interlaced" : display_dblpal_available() ? "DblPAL" : "DblPAL (none)");

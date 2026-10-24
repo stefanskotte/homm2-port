@@ -80,6 +80,8 @@ typedef struct {
     UBYTE grid;          /* the hex grid */
     UBYTE shadow_move;   /* the cells the current unit can reach shaded */
     UBYTE shadow_cursor; /* the cell under the pointer shaded */
+    UBYTE detail;        /* the units' and heroes' idle animations and the flags (bgfx_set_detail);
+                          * not in the dialog: the Amiga settings' animation */
 } BattleOpts;
 
 typedef struct {

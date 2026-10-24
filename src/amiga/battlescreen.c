@@ -1549,6 +1549,7 @@ int battlescreen_fight(Battle *b, BattleResult *r, void *vctx)
     ctx->chip_free_open = AvailMem(MEMF_CHIP);
     ctx->shown = 1;
     bgfx_set_speed(opts->speed);
+    bgfx_set_detail(opts->detail);
     if (!scene_set())
         PutStr("battle: some graphics banks are missing\n");
     bs_book_reset();

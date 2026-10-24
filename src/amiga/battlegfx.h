@@ -206,6 +206,11 @@ ULONG bgfx_time(void);         /* the battle clock, ms */
 /* The battle speed (fheroes2 Settings::BattleSpeed, 1..10, 4 the default: the times above):
  * the battle clock runs faster or slower from now on. */
 void bgfx_set_speed(int speed);
+/* How much moves while nothing happens (the Amiga settings' animation, settings.h ANIMD_*):
+ * BGFX_DETAIL_FULL as the original; REDUCED the idle animations half as often and the flags at
+ * half speed; LOW no idle animations, the flags still. */
+enum { BGFX_DETAIL_FULL, BGFX_DETAIL_REDUCED, BGFX_DETAIL_LOW };
+void bgfx_set_detail(int detail);
 /* The hex grid on or off in the battle (BgfxScene.grid): the background is drawn again. */
 void bgfx_set_grid(BOOL on);
 int bgfx_random(int lo, int hi); /* lo..hi, the renderer's own generator (not the battle's) */

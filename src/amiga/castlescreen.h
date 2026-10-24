@@ -81,6 +81,8 @@ typedef struct {
     void *hook_user;
     FsHookFn hero_hook;   /* the visiting hero's screen's (heroscreen.h), NULL normally */
     void *hero_hook_user;
+    UBYTE anim_vbl;       /* the buildings' animation: a frame every anim_vbl vertical blanks (10 as
+                           * the original), 0 none (nor in the dialogs' pictures) */
     /* out */
     UBYTE built;          /* something was built */
     ULONG recruited;      /* monsters recruited */

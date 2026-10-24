@@ -170,6 +170,9 @@ static const UWORD band_px[4] = { 320, 452, 480, 480 }; /* screen lines of map p
 #define EARLY_DDFSTOP (disp.early_ddfstop)
 #define MAX_EVENTS 8
 #define ANIM_FRAMES 12 /* map animation tick: 240 ms at 50 Hz (the original: 250 ms) */
+/* The tick's period in frames by the Amiga settings' animation (settings.h ANIMD_*): ANIM_FRAMES,
+ * twice that, 0 none (the colours cycle every ANIM_FRAMES all the same). */
+static UWORD anim_frames = ANIM_FRAMES;
 
 typedef struct {
     UBYTE *plane[8];
@@ -190,7 +193,7 @@ static UWORD color0_hi, color0_lo;
 static const UBYTE cycle_sets[4][3] = { { 1, 4, 0 }, { 5, 4, 0 }, { 9, 5, 1 }, { 14, 4, 0 } }; /* slot, length, forward */
 static UBYTE cycle_rgb[18][3];
 static UWORD cycle_hi[18], cycle_lo[18];
-static ULONG anim_tick, frame_no;
+static ULONG anim_tick, frame_no, cycle_step;
 static BOOL anim_pending; /* the animation tick is due (it waits for a frame with room) */
 static UWORD anim_waited;  /* frames it waited */
 #define ANIM_WAIT_MAX 3
@@ -1430,6 +1433,7 @@ static void open_castle(int c, int hero)
     cc->hook_user = hook_user;
     cc->hero_hook = hero_hook; /* the hero screen's (the test rig) */
     cc->hero_hook_user = hero_hook_user;
+    cc->anim_vbl = (UBYTE)(settings_get(SET_ANIMATION) == ANIMD_LOW ? 0 : settings_get(SET_ANIMATION) == ANIMD_REDUCED ? 20 : 10);
     if (world.castles[c].race < 6)
         music_play(castle_mus[world.castles[c].race]); /* Castle::OpenDialog */
     if (!castlescreen_chip_ok())
@@ -3595,7 +3599,7 @@ static void ai_status(BOOL force)
 {
     ULONG grains = us_since(ai_t0) / 240000UL; /* ANIM_FRAMES ticks at 50 Hz */
     unsigned p = ai_shown_progress == 99 ? 0 : ai_shown_progress;
-    if (!force && grains == ai_shown_grains)
+    if (!force && (grains == ai_shown_grains || !anim_frames)) /* no animation: only a new progress */
         return;
     ai_shown_grains = grains;
     panelinfo_ai_turn(ai_colour, p, grains);
@@ -5262,7 +5266,8 @@ static void animate(LONG vx, LONG vy, int mode)
     ULONG t0 = now(), us;
     anim_tick++;
     comp_set_tick(anim_tick);
-    cycle_colours(anim_tick);
+    if (anim_frames == ANIM_FRAMES)
+        cycle_colours(++cycle_step); /* (otherwise frame() cycles them) */
     {
         int i;
         for (i = 0; i < world.nheroes; i++)
@@ -5406,7 +5411,7 @@ static ULONG ticks_before_step(void)
 {
     ULONG tf = hero_speed >= 1 && hero_speed <= 9 ? ai_tile_frames[hero_speed] : 1, c = hero_clock, f = frame_no, n = 0;
     int j;
-    if (still)
+    if (still || !anim_frames)
         return 0;
     for (j = 1; j < 64; j++) {
         c += 8;
@@ -5414,7 +5419,7 @@ static ULONG ticks_before_step(void)
             break; /* the step's frame */
         if (j == 1 && anim_pending)
             n++;
-        if (++f % ANIM_FRAMES == 0)
+        if (++f % anim_frames == 0)
             n++;
     }
     return n;
@@ -5541,7 +5546,7 @@ static void prefetch(LONG vx, LONG vy, int mode, ULONG t0, ULONG before)
     }
     /* the next tick's animated tiles first when it is a few frames off (a hero walking leaves
      * little spare time) */
-    if (ANIM_FRAMES - frame_no % ANIM_FRAMES <= 4 &&
+    if (anim_frames && anim_frames - frame_no % anim_frames <= 4 &&
         (!prefetch_monsters(t0, before) || !prefetch_flags(t0, before) || !prefetch_anims(vx, vy, mode, t0, before)))
         return;
     /* the rows a fill left for later (fill_step), after the walking heroes' and the fog's needs */
@@ -5570,10 +5575,8 @@ static void prefetch(LONG vx, LONG vy, int mode, ULONG t0, ULONG before)
                     return;
         }
     /* Then the standing heroes' flags and the animated tiles on screen for the next tick
-     * (animate() only copies them then). */
-    if (!prefetch_flags(t0, before) || !prefetch_monsters(t0, before))
-        return;
-    if (!prefetch_anims(vx, vy, mode, t0, before))
+     * (animate() only copies them then; no ticks: none). */
+    if (anim_frames && (!prefetch_flags(t0, before) || !prefetch_monsters(t0, before) || !prefetch_anims(vx, vy, mode, t0, before)))
         return;
     tx0 = floor_div(vx, TILE), tx1 = floor_div(vx + SCREEN_W - 1, TILE);
     ty0 = floor_div(vy, TILE), ty1 = floor_div(vy + band_px[mode] - 1, TILE);
@@ -5635,8 +5638,17 @@ static void frame(LONG vx, LONG vy, int mode)
          * animation tick and the panel go to the frame after (one without a step, at the speeds
          * that walk a tile in more than 8 frames). */
         BOOL stepping = hero_clock + 8 >= tf && !in_ai_turn && heroes_walking(), ticked = FALSE;
-        if (!still && ++frame_no % ANIM_FRAMES == 0) /* frames run, not frames passed: deterministic */
-            anim_pending = TRUE;
+        if (still)
+            ;
+        else if (anim_frames == ANIM_FRAMES) {
+            if (++frame_no % ANIM_FRAMES == 0) /* frames run, not frames passed: deterministic */
+                anim_pending = TRUE;
+        } else { /* less animation: the colours keep the original's pace on their own */
+            if (++frame_no % ANIM_FRAMES == 0)
+                cycle_colours(++cycle_step);
+            if (anim_frames && frame_no % anim_frames == 0)
+                anim_pending = TRUE;
+        }
         /* the tick in a frame without a step and with room for it; at most ANIM_WAIT_MAX frames late */
         if (anim_pending && ((!stepping && us_since(tv) < ANIM_ROOM_US) || anim_waited >= ANIM_WAIT_MAX)) {
             anim_pending = FALSE;
@@ -5953,7 +5965,7 @@ static void game_close(void)
     fog_q_head = fog_q_len = 0;
     want_vx = want_vy = -1;
     list_key = 0;
-    anim_tick = frame_no = 0;
+    anim_tick = frame_no = cycle_step = 0;
     nhero_list = ncastle_list = 0;
     memset(&stats, 0, sizeof stats);
     cycle_colours(0);
@@ -6741,6 +6753,9 @@ static void apply_settings(void)
     ai_move_speed = settings_get(SET_ENEMY_SPEED);
     scroll_step = scroll_px[settings_get(SET_SCROLL_SPEED)];
     fps_enable(settings_get(SET_FPS));
+    anim_frames = (UWORD)(settings_get(SET_ANIMATION) == ANIMD_LOW ? 0 : settings_get(SET_ANIMATION) == ANIMD_REDUCED ? 2 * ANIM_FRAMES : ANIM_FRAMES);
+    if (!anim_frames)
+        anim_pending = FALSE;
 }
 
 /* The battle options (battlescreen.h) of the settings, for a battle; after it, the changes the
@@ -6754,6 +6769,7 @@ static BattleOpts *battle_opts_get(void)
     battle_opts.grid = (UBYTE)settings_get(SET_BATTLE_GRID);
     battle_opts.shadow_move = (UBYTE)settings_get(SET_BATTLE_SHADOW_MOVE);
     battle_opts.shadow_cursor = (UBYTE)settings_get(SET_BATTLE_SHADOW_CURSOR);
+    battle_opts.detail = (UBYTE)settings_get(SET_ANIMATION); /* ANIMD_* are battlegfx.h's BGFX_DETAIL_* */
     return &battle_opts;
 }
 
@@ -8019,7 +8035,7 @@ static BOOL opt_any_pos(int what, WORD *x, WORD *y)
 /* OPTIONSTEST: every option clicked once, a right-click, then the Amiga settings (every entry
  * clicked: the FPS counter on, the mini panel, the music source's message, the screen mode (DblPAL;
  * without the DblPAL monitor its message), the effects' memory;
- * a right-click; Okay), Okay; the file is printed by the autorun script; the map with the FPS
+ * a right-click; the animation through its three values, with its tip; Okay), Okay; the file is printed by the autorun script; the map with the FPS
  * counter after two seconds. */
 static void options_test(void)
 {
@@ -8029,7 +8045,9 @@ static void options_test(void)
                                     { 'C', 6, NULL }, { 'S', 0, "amiga" }, { 'C', 0, NULL }, { 'C', 1, NULL }, { 'C', 2, NULL },
                                     { 'S', 0, "amiga-only" }, { 'Y', 0, NULL }, { 'C', 3, NULL }, { 'S', 0, "amiga-screen" }, { 'Y', 0, NULL },
                                     { 'C', 4, NULL }, { 'C', 4, NULL }, { 'S', 0, "amiga-changed" }, { 'R', 0, NULL },
-                                    { 'S', 0, "amiga-tip" }, { 'U', 0, NULL }, { 'C', OPT_AMIGA_OK, NULL },
+                                    { 'S', 0, "amiga-tip" }, { 'U', 0, NULL }, { 'C', 6, NULL }, { 'S', 0, "amiga-anim" },
+                                    { 'R', 6, NULL }, { 'S', 0, "amiga-anim-tip" }, { 'U', 0, NULL }, { 'C', 6, NULL },
+                                    { 'C', 6, NULL }, { 'C', OPT_AMIGA_OK, NULL },
                                     { 'S', 0, "options-back" }, { 'C', 9, NULL }, { 0, 0, NULL } };
     int k;
     test_view();

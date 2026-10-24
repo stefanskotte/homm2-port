@@ -13,6 +13,7 @@
 #include "../game/gameover.h"
 #include "../game/monster.h"
 #include "gamefiles.h"
+#include "settings.h"
 #include "text.h"
 
 #define ENTRIES 10
@@ -301,7 +302,8 @@ static void show(const HiscoreGame *won, int m)
         fs_frame();
         if (fs_frames() - anim_at >= ANIM_VBL) {
             anim_at = fs_frames();
-            draw_monsters(++tick);
+            if (settings_get(SET_ANIMATION) != ANIMD_LOW) /* low: the creatures stand still */
+                draw_monsters(++tick);
         }
         while (!done && fs_pop(&in)) {
             if (typing && in.kind == FS_IN_KEY) {

@@ -159,6 +159,7 @@ static struct {
 static BRect anim_rect[MAX_ANIM];
 static int nanim;
 static ULONG anim_f, anim_vbl;
+static UWORD anim_period; /* ctx->anim_vbl: vertical blanks per animation frame, 0 none */
 static BOOL frozen;
 
 static char status_text[96];
@@ -1217,9 +1218,9 @@ static void cs_frame(void)
         catch_up(front);
     comp_fill((WORD)(bot_fill_y + 48)); /* after an opening: the composite's bottom rows, a few a frame */
     vbl = display_frames();
-    if (frozen)
+    if (frozen || !anim_period)
         anim_vbl = vbl;
-    else if (vbl - anim_vbl >= ANIM_VBL) {
+    else if (vbl - anim_vbl >= anim_period) {
         anim_vbl = vbl;
         anim_f++;
         for (i = 0; i < nanim; i++)
@@ -1683,7 +1684,7 @@ static int run_dialog(const DlgSpec *spec, int ph, void (*picture)(Dialog *d, vo
         anim(&dlg, u, anim_frame++);
     while (result == DLG_NONE && !quit) {
         frame();
-        if (anim && display_frames() - anim_at >= ANIM_VBL) {
+        if (anim && anim_period && display_frames() - anim_at >= ANIM_VBL) {
             anim_at = display_frames();
             anim(&dlg, u, anim_frame++);
             ov_redraw(o);
@@ -3906,6 +3907,7 @@ int castlescreen_run(CastleScreenCtx *c)
     kg = &wd->kingdoms[cs->color < 6 ? cs->color : 0];
     race = cs->race < 6 ? cs->race : R_KNIGHT;
     guest = c->hero;
+    anim_period = c->anim_vbl;
     c->built = 0;
     c->recruited = 0;
     c->hired = -1;

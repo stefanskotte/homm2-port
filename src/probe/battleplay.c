@@ -20,7 +20,8 @@
  * Screenshots through the test rig (HOMM2:out/shot.<label>), frame times, chip RAM.
  *
  * usage: battleplay DIR/A [NOSHOTS/S] [MAPCHIP/N KB: leave only that much chip RAM free,
- *        as the adventure map does] [ONLY/N battle 1..3] */
+ *        as the adventure map does] [ONLY/N battle 1..3] [DETAIL/N the animation: 0 full, 1 reduced,
+ *        2 low (BattleOpts.detail, the Amiga settings')] */
 #include <dos/dos.h>
 #include <exec/memory.h>
 #include <proto/dos.h>
@@ -44,6 +45,7 @@
 unsigned long __stack = 65536;
 
 static BOOL shots = TRUE;
+static UBYTE detail; /* DETAIL: BattleOpts.detail */
 static const char *prefix = "";
 
 static BOOL exists(const char *path)
@@ -766,12 +768,19 @@ static int run(int mode, const char *dir)
     if (sc.mode == 8) {
         static BattleOpts o;
         o.speed = 4, o.auto_spells = o.grid = o.shadow_move = o.shadow_cursor = 1;
+        o.detail = detail;
         c.opts = &o;
         prefix = "options-";
     }
     else
         prefix = mode == 1 ? "ai-" : mode == 2 ? "human-" : mode == 3 ? "retreat-" : mode == 4 ? "spells-" : mode == 5 ? "siegek-"
                                                                               : mode == 6 ? "siegew-" : "spells2-";
+    if (detail && !c.opts) { /* the defaults (battlescreen.c) with less animation */
+        static BattleOpts d;
+        d.speed = 4, d.auto_spells = d.shadow_move = d.shadow_cursor = 1, d.grid = c.grid;
+        d.detail = detail;
+        c.opts = &d;
+    }
     c.castle_race = (BYTE)(mode == 5 || mode == 6 ? setup.castle_race : -1);
     if (mode == 7) {
         sc.plan = 9;
@@ -819,8 +828,8 @@ static int run(int mode, const char *dir)
 
 int main(void)
 {
-    static const char tmpl[] = "DIR/A,NOSHOTS/S,MAPCHIP/N,ONLY/N";
-    LONG args[4] = { 0 };
+    static const char tmpl[] = "DIR/A,NOSHOTS/S,MAPCHIP/N,ONLY/N,DETAIL/N";
+    LONG args[5] = { 0 };
     struct RDArgs *rda = ReadArgs(tmpl, args, NULL);
     const char *dir;
     int rc = RETURN_FAIL, m, only;
@@ -835,6 +844,9 @@ int main(void)
     dir = (const char *)args[0];
     shots = !args[1];
     only = args[3] ? (int)*(LONG *)args[3] : 0;
+    detail = (UBYTE)(args[4] ? *(LONG *)args[4] : 0);
+    if (detail)
+        Printf("animation detail %ld\n", (LONG)detail);
     if (!timer_open())
         goto out;
     if (!load_install(dir))

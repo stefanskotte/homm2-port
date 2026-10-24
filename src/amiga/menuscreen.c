@@ -11,6 +11,7 @@
 #include "../game/castle.h"
 #include "../game/gamedefs.h"
 #include "hiscore.h"
+#include "settings.h"
 #include "text.h"
 
 #define ANIM_VBL 12      /* MAIN_MENU_DELAY: 250 ms */
@@ -261,7 +262,8 @@ int menu_main(void)
         fs_frame();
         if (fs_frames() - anim_at >= ANIM_VBL) {
             anim_at = fs_frames();
-            put("SHNGANIM", (unsigned)(1 + ++lantern % 39), 0, 0, TRUE);
+            if (settings_get(SET_ANIMATION) != ANIMD_LOW) /* low: the lantern stands still */
+                put("SHNGANIM", (unsigned)(1 + ++lantern % 39), 0, 0, TRUE);
         }
         for (i = 0; i < 5; i++) {
             int s = shingle_hit(i, fs_mouse_x(), fs_mouse_y()) ? (fs_lmb() && down == i ? 2 : 1) : 0;
@@ -283,7 +285,7 @@ int menu_main(void)
                 down = -1;
             } else if (in.kind == FS_IN_RIGHT && hit == 5)
                 tip("Game Settings", "Change the Amiga settings of the game: the FPS counter, the panel, the music source, the "
-                                     "screen mode, the sound effects' memory.");
+                                     "screen mode, the sound effects' memory, the intro, the animation.");
             else if (in.kind == FS_IN_RIGHT && hit >= 0) {
                 static const char *const t[5][2] = {
                     { "New Game", "Start a single or multi-player game." },

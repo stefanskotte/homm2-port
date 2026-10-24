@@ -27,6 +27,8 @@
  *   screen = aga        # aga (PAL 640x480 interlaced) | dblpal (AGA DblPAL, no flicker: needs a
  *                       # 27 kHz monitor or a scandoubler; at the next start)
  *   fps = off           # frames per second over the adventure map: off | on
+ *   animation = full    # animated map, castle and battle details: full | reduced | low (faster
+ *                       # on slow Amigas)
  *   sfx_cache = 200k    # chip RAM for the sound effects: off | 100k .. 400k (at the next start)
  *   intro = on          # the videos at the start (the logos and the intro): on | off
  *
@@ -43,13 +45,14 @@
 enum { MUSIC_SRC_MOD, MUSIC_SRC_CDCOPY, MUSIC_SRC_CDDRIVE }; /* SET_MUSIC_SOURCE values (audio.h MUSIC_FROM_*) */
 enum { PANEL_FULL, PANEL_MINI }; /* SET_PANEL */
 enum { SCREEN_AGA, SCREEN_DBLPAL }; /* SET_SCREEN: PAL interlaced, DblPAL (display.h) */
+enum { ANIMD_FULL, ANIMD_REDUCED, ANIMD_LOW }; /* SET_ANIMATION: as the original, half as often, still */
 #define SFX_CACHE_STEP (100UL * 1024) /* SET_SFX_CACHE: 0 off, n x 100 KB */
 
 /* The entries, in the file's order. */
 enum {
     SET_MUSIC, SET_EFFECTS, SET_HERO_SPEED, SET_ENEMY_SPEED, SET_SCROLL_SPEED, SET_BATTLES, SET_BATTLE_GRID,
     SET_BATTLE_SPEED, SET_BATTLE_AUTO_SPELLS, SET_BATTLE_SHADOW_MOVE, SET_BATTLE_SHADOW_CURSOR,
-    SET_MUSIC_SOURCE, SET_PANEL, SET_SCREEN, SET_FPS, SET_SFX_CACHE, SET_INTRO,
+    SET_MUSIC_SOURCE, SET_PANEL, SET_SCREEN, SET_FPS, SET_ANIMATION, SET_SFX_CACHE, SET_INTRO,
     SET_COUNT
 };
 

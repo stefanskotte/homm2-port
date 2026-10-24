@@ -204,6 +204,7 @@ static UBYTE shade[BATTLE_CELLS];
 static int cursor_cell = -1, current_unit = -1;
 static UBYTE contour_idx, flag_frame, bright_land;
 static ULONG t_idle, t_heroes, t_flags, t_contour, t_cycle, cycle_step;
+static UBYTE detail; /* BGFX_DETAIL_* */
 static UBYTE grid_colour, bolt_colour[3];
 static char status_top[96], status_bottom[96];
 static int pressed_button = -1;   /* BGFX_BUTTON_* drawn pressed */
@@ -292,6 +293,8 @@ void bgfx_set_speed(int speed)
     clk_num = (UWORD)(speed >= 10 ? 18 : 6);
     clk_den = (UWORD)(speed >= 10 ? 1 : 10 - speed);
 }
+
+void bgfx_set_detail(int d) { detail = (UBYTE)(d >= BGFX_DETAIL_FULL && d <= BGFX_DETAIL_LOW ? d : BGFX_DETAIL_FULL); }
 
 void bgfx_freeze(BOOL on)
 {
@@ -1170,7 +1173,7 @@ static ULONG idle_wait(const BUnit *u)
 {
     /* RandomizedDelay: 0.75 .. 1.25 of the BIN file's idle delay */
     UWORD d = u->mon ? u->mon->idle_delay : 0, half = (UWORD)(d / 2);
-    return d ? rnd(half + 1) + half * 3UL / 2 : 0;
+    return d ? (rnd(half + 1) + half * 3UL / 2) << (detail == BGFX_DETAIL_REDUCED) : 0; /* reduced: twice as long */
 }
 
 static void stand(BUnit *u, ULONG t)
@@ -1691,7 +1694,7 @@ static void idle_tick(ULONG t)
                 stand(u, t);
             else
                 u->fi++;
-        } else if (m->nidle && t >= u->idle_at) {
+        } else if (m->nidle && t >= u->idle_at && detail != BGFX_DETAIL_LOW) {
             /* Rand::Queue: by the BIN file's priorities */
             ULONG sum = 0, r;
             int k;
@@ -1723,7 +1726,7 @@ static const UBYTE hero_anims[7][9][10] = {
     { { 1 }, { 2, 3, 4 }, { 3, 2 }, { 5, 6 }, { 5 }, { 5, 7 }, { 5 }, { 8, 9 }, { 10 } },
 };
 
-static ULONG hero_idle_wait(void) { return rnd(4001) + 6000; } /* RandomizedDelay(8000) */
+static ULONG hero_idle_wait(void) { return (rnd(4001) + 6000) << (detail == BGFX_DETAIL_REDUCED); } /* RandomizedDelay(8000) */
 
 void bgfx_hero_anim(int side, int anim)
 {
@@ -1758,7 +1761,7 @@ static void hero_tick(Hero *h, int side, ULONG t)
                 bgfx_hero_anim(side, BGFX_HERO_STATIC);
                 h->idle_at = t + hero_idle_wait();
             }
-        } else if (t >= h->idle_at) {
+        } else if (t >= h->idle_at && detail != BGFX_DETAIL_LOW) {
             bgfx_hero_anim(side, rnd(3) == 0 ? BGFX_HERO_IDLE2 : BGFX_HERO_IDLE);
             h->idle_at = t + hero_idle_wait();
         }
@@ -3128,9 +3131,9 @@ static void update(ULONG t)
         hero_tick(&heroes[0], 0, t_heroes);
         hero_tick(&heroes[1], 1, t_heroes);
     }
-    while (t >= t_flags + D_FLAGS) {
-        t_flags += D_FLAGS;
-        flag_frame++;
+    while (t >= t_flags + (D_FLAGS << (detail == BGFX_DETAIL_REDUCED))) { /* reduced: half speed; low: still */
+        t_flags += D_FLAGS << (detail == BGFX_DETAIL_REDUCED);
+        flag_frame += detail != BGFX_DETAIL_LOW;
     }
     while (t >= t_contour + D_CONTOUR) {
         t_contour += D_CONTOUR;
