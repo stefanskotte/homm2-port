@@ -291,6 +291,10 @@ static const struct {
       "Reduced: the map's objects, the castle's buildings, the battle flags and the units' idle moves half as often. "
       "Low: they all stand still, as do the main menu's lantern and the computer players' hourglass (water and lava "
       "still cycle their colours). The map takes effect at once, the castle and the battle the next time.", NULL },
+    { SET_LOG, "Log File", "Messages to log.txt (next start)",
+      "Amiga: the game writes what it does to log.txt in its drawer: the Amiga's processor and memory, load times, the "
+      "computer players' turns, slow frames, errors. The one of the game before is kept as log-old.txt. For reports of "
+      "problems; takes effect at the next start of the game.", NULL },
 };
 #define AM_N ((int)(sizeof am_entries / sizeof *am_entries))
 
@@ -312,7 +316,8 @@ static void am_value(int i, char *s, int n)
     int id = am_entries[i].id, v = settings_get(id);
     switch (id) {
     case SET_FPS:
-    case SET_INTRO: snprintf(s, (size_t)n, v ? "On" : "Off"); break;
+    case SET_INTRO:
+    case SET_LOG: snprintf(s, (size_t)n, v ? "On" : "Off"); break;
     case SET_PANEL: snprintf(s, (size_t)n, v == PANEL_MINI ? "Mini" : "Full"); break;
     case SET_ANIMATION: snprintf(s, (size_t)n, v == ANIMD_LOW ? "Low" : v == ANIMD_REDUCED ? "Reduced" : "Full"); break;
     case SET_MUSIC_SOURCE: music_source_name(s, n); break;

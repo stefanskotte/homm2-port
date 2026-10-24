@@ -41,6 +41,7 @@ static const Entry table[SET_COUNT] = {
     { "amiga", "animation", "animated map, castle and battle details: full | reduced | low (faster on slow Amigas)", 0, 2, 0, anim },
     { "amiga", "sfx_cache", "chip RAM for the sound effects: off | 100k .. 400k (at the next start)", 0, 4, 2, cache },
     { "amiga", "intro", "the videos at the start (the logos and the intro): on | off", 0, 1, 1, on_off },
+    { "amiga", "log", "the game's messages to log.txt in its drawer, for reports: off | on (at the next start)", 0, 1, 0, on_off },
 };
 
 static BYTE value[SET_COUNT];

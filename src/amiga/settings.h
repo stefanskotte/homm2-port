@@ -31,6 +31,8 @@
  *                       # on slow Amigas)
  *   sfx_cache = 200k    # chip RAM for the sound effects: off | 100k .. 400k (at the next start)
  *   intro = on          # the videos at the start (the logos and the intro): on | off
+ *   log = off           # the game's messages to log.txt in its drawer, for reports: off | on
+ *                       # (at the next start)
  *
  * New entries are one line in the table of settings.c (section, key, comment, range or names,
  * default, the field); System Options and the Amiga settings screen (optionscreen.h) show a
@@ -52,7 +54,7 @@ enum { ANIMD_FULL, ANIMD_REDUCED, ANIMD_LOW }; /* SET_ANIMATION: as the original
 enum {
     SET_MUSIC, SET_EFFECTS, SET_HERO_SPEED, SET_ENEMY_SPEED, SET_SCROLL_SPEED, SET_BATTLES, SET_BATTLE_GRID,
     SET_BATTLE_SPEED, SET_BATTLE_AUTO_SPELLS, SET_BATTLE_SHADOW_MOVE, SET_BATTLE_SHADOW_CURSOR,
-    SET_MUSIC_SOURCE, SET_PANEL, SET_SCREEN, SET_FPS, SET_ANIMATION, SET_SFX_CACHE, SET_INTRO,
+    SET_MUSIC_SOURCE, SET_PANEL, SET_SCREEN, SET_FPS, SET_ANIMATION, SET_SFX_CACHE, SET_INTRO, SET_LOG,
     SET_COUNT
 };
 

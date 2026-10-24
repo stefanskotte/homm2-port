@@ -11,7 +11,8 @@
  *
  * Timings: the E-clock at the start goes to the global variable HOMM2T0 (the game prints its
  * startup relative to it); the launcher prints its own. HOMM2LAUNCHSHOT=<label> asks the test
- * rig (emu/run.sh) for a screenshot of the launcher's screen. */
+ * rig (emu/run.sh) for a screenshot of the launcher's screen. settings.txt's "log = on" sends the
+ * launcher's and the game's output to PROGDIR:log.txt. */
 #include <devices/timer.h>
 #include <dos/dos.h>
 #include <dos/dostags.h>
@@ -101,28 +102,60 @@ static void draw_picture(struct Screen *s)
             CopyMem(pic + 12 + ((ULONG)p * h + row) * bpr, (UBYTE *)bm->Planes[p] + (ULONG)(y + row) * bm->BytesPerRow + x / 8, bpr);
 }
 
+/* A value of settings.txt's (the last "key = value" line of that key, any section), or NULL. */
+static const UBYTE *setting(const UBYTE *f, ULONG len, const char *key)
+{
+    ULONG i, n = (ULONG)strlen(key);
+    const UBYTE *v = NULL;
+    for (i = 0; f && i + n < len; i++)
+        if ((i == 0 || f[i - 1] == '\n') && !memcmp(f + i, key, n) && (f[i + n] == ' ' || f[i + n] == '\t' || f[i + n] == '=')) {
+            ULONG k = i + n;
+            while (k < len && (f[k] == ' ' || f[k] == '\t' || f[k] == '='))
+                k++;
+            if (k < len)
+                v = f + k;
+        }
+    return v;
+}
+
 /* The game's display mode: DblPAL when settings.txt's "screen = dblpal" (or HOMM2SCREEN=dblpal)
  * asks for it and the OS has the monitor, as the game decides (display.h display_select). */
-static void pick_mode(void)
+static void pick_mode(const UBYTE *set, ULONG set_len)
 {
     char v[8];
+    const UBYTE *s;
     BOOL dbl = FALSE;
-    ULONG len, i;
-    UBYTE *f;
     if (GetVar((STRPTR) "HOMM2SCREEN", (STRPTR)v, sizeof v, GVF_GLOBAL_ONLY) > 0)
         dbl = (v[0] | 0x20) == 'd';
-    else if ((f = read_file("PROGDIR:settings.txt", &len, MEMF_ANY))) {
-        for (i = 0; i + 6 < len; i++)
-            if ((i == 0 || f[i - 1] == '\n') && !memcmp(f + i, "screen", 6)) {
-                ULONG k = i + 6;
-                while (k < len && (f[k] == ' ' || f[k] == '\t' || f[k] == '='))
-                    k++;
-                dbl = k < len && (f[k] | 0x20) == 'd';
-            }
-        FreeVec(f);
-    }
+    else if ((s = setting(set, set_len, "screen")))
+        dbl = (*s | 0x20) == 'd';
     if (dbl && !ModeNotAvailable(DBLPALHIRESFF_KEY))
         mode_id = DBLPALHIRESFF_KEY;
+}
+
+/* settings.txt's "log = on": the launcher's and the game's output goes to PROGDIR:log.txt (the
+ * one before is kept as log-old.txt), with the machine at the top, for reports from real
+ * Amigas. Returns the file, or 0. */
+static BPTR open_log(const UBYTE *set, ULONG set_len)
+{
+    const UBYTE *s = setting(set, set_len, "log");
+    struct ExecBase *eb = SysBase;
+    BPTR f;
+    UWORD a = eb->AttnFlags;
+    if (!s || (s[0] | 0x20) != 'o' || (s[1] | 0x20) != 'n')
+        return 0;
+    DeleteFile((STRPTR) "PROGDIR:log-old.txt");
+    Rename((STRPTR) "PROGDIR:log.txt", (STRPTR) "PROGDIR:log-old.txt");
+    if (!(f = Open((STRPTR) "PROGDIR:log.txt", MODE_NEWFILE)))
+        return 0;
+    FPrintf(f, "%s\nKickstart %ld.%ld, exec %ld.%ld; CPU 680%s0%s%s; chip %ld KB, fast %ld KB free; %s\n",
+            (ULONG)(h2_verstag + 6), (ULONG)eb->LibNode.lib_Version, (ULONG)eb->SoftVer, (ULONG)eb->LibNode.lib_Version,
+            (ULONG)eb->LibNode.lib_Revision,
+            (ULONG)(a & 0x80 ? "6" : a & AFF_68040 ? "4" : a & AFF_68030 ? "3" : a & AFF_68020 ? "2" : a & AFF_68010 ? "1" : "0"),
+            (ULONG)(a & (AFF_68881 | AFF_68882 | AFF_FPU40) ? " with FPU" : ""), (ULONG)(a & AFF_68040 && !(a & AFF_FPU40) ? " (no FPU)" : ""),
+            AvailMem(MEMF_CHIP) / 1024, AvailMem(MEMF_FAST) / 1024,
+            (ULONG)(mode_id == DBLPALHIRESFF_KEY ? "DblPAL" : "PAL interlaced"));
+    return f;
 }
 
 /* The screen's process: open it, show the picture, wait for the game's signal (or Ctrl-C from
@@ -221,6 +254,9 @@ int main(void)
     UBYTE *p;
     char v[16];
     STRPTR args = GetArgStr();
+    UBYTE *set;
+    ULONG set_len = 0;
+    BPTR log, old_out = 0;
 
     timer_port = CreateMsgPort();
     if (timer_port && (timer_req = (struct TimeRequest *)CreateIORequest(timer_port, sizeof(struct TimeRequest))) &&
@@ -247,7 +283,11 @@ int main(void)
         FreeVec(p);
     }
     pic = read_file("PROGDIR:data/loading.bin", &pic_len, MEMF_ANY);
-    pick_mode();
+    set = read_file("PROGDIR:settings.txt", &set_len, MEMF_ANY);
+    pick_mode(set, set_len);
+    if ((log = open_log(set, set_len)))
+        old_out = SelectOutput(log);
+    FreeVec(set);
     blank_pointer = AllocVec(16, MEMF_CHIP | MEMF_CLEAR);
     Printf("launcher: files read %ld ms after the start\n", ms_since(t0));
     main_task = FindTask(NULL);
@@ -289,6 +329,12 @@ int main(void)
     FreeVec(blank_pointer);
     FreeVec(pic);
     DeleteVar((STRPTR) "HOMM2T0", GVF_GLOBAL_ONLY);
+    if (log) {
+        Printf("launcher: the game ended (%ld)\n", rc);
+        Flush(log);
+        SelectOutput(old_out);
+        Close(log);
+    }
     if (TimerBase)
         CloseDevice((struct IORequest *)timer_req);
     if (timer_req)

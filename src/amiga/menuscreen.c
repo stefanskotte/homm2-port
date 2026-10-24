@@ -285,7 +285,7 @@ int menu_main(void)
                 down = -1;
             } else if (in.kind == FS_IN_RIGHT && hit == 5)
                 tip("Game Settings", "Change the Amiga settings of the game: the FPS counter, the panel, the music source, the "
-                                     "screen mode, the sound effects' memory, the intro, the animation.");
+                                     "screen mode, the sound effects' memory, the intro, the animation, the log file.");
             else if (in.kind == FS_IN_RIGHT && hit >= 0) {
                 static const char *const t[5][2] = {
                     { "New Game", "Start a single or multi-player game." },
