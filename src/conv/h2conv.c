@@ -54,6 +54,9 @@
 #include "video.h"
 
 #include <sys/stat.h>
+#include "../common/version.h"
+
+H2_VERSTAG("h2conv");
 
 #define TILE 32
 

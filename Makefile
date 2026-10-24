@@ -71,11 +71,11 @@ PROF_DIR := build/obj/prof
 prof_objs = $(if $(filter 1,$(PROFILE)),$(patsubst %.c,$(PROF_DIR)/%.o,$(filter %.c,$(1))) $(filter %.o,$(1)),$(1))
 comma := ,
 prof_map = $(if $(filter 1,$(PROFILE)),-Wl$(comma)-Map=$(1).map)
-AMIGA_H  := $(wildcard src/amiga/*.h) $(wildcard src/game/*.h) src/common/layout.h src/common/h2ca.h src/conv/cdscsi.h
+AMIGA_H  := $(wildcard src/amiga/*.h) $(wildcard src/game/*.h) src/common/layout.h src/common/h2ca.h src/conv/cdscsi.h src/common/version.h
 
 all: build/host/h2conv build/hd/scroll build/hd/h2conv build/host/h2sound build/hd/h2sound build/hd/Heroes2 build/hd/battleplay
 
-build/host/h2conv: $(CONV_SRC) $(wildcard src/conv/*.h) src/common/layout.h
+build/host/h2conv: $(CONV_SRC) $(wildcard src/conv/*.h) src/common/layout.h src/common/version.h
 	@mkdir -p $(dir $@)
 	$(HOSTCC) $(HOSTCFLAGS) -o $@ $(CONV_SRC) -lm
 
@@ -96,7 +96,7 @@ build/hd/scroll: $(call prof_objs,$(SCROLL_SRC)) $(AMIGA_H) $(PROF_STAMP)
 	$(CC68) $(CFLAGS68) $(call prof_map,$@) -o $@ $(call prof_objs,$(SCROLL_SRC))
 
 # The launcher, the installed "Heroes2": the loading picture at once, then Heroes2.game (scroll).
-build/hd/Heroes2: src/amiga/launch.c
+build/hd/Heroes2: src/amiga/launch.c src/common/version.h
 	@mkdir -p $(dir $@)
 	$(CC68) $(CFLAGS68) -s -o $@ $<
 
@@ -169,13 +169,13 @@ build/hd/inclick: src/probe/inclick.c
 	$(CC68) $(CFLAGS68) -o $@ $<
 
 # The same converter for AmigaOS: this becomes the installer's conversion tool.
-build/hd/h2conv: $(CONV_SRC) $(wildcard src/conv/*.h) src/common/layout.h
+build/hd/h2conv: $(CONV_SRC) $(wildcard src/conv/*.h) src/common/layout.h src/common/version.h
 	@mkdir -p $(dir $@)
 	$(CC68) -noixemul -m68030 -msoft-float -O2 $(BBB) -std=gnu99 -Wall -o $@ $(CONV_SRC) -lm
 
 # Sound: the effects (sfx.bin) and the user's music pack (music/), host and AmigaOS (installer step).
 SOUND_SRC := src/conv/h2sound.c src/conv/agg.c src/conv/io.c
-SOUND_H   := src/conv/agg.h src/conv/io.h src/common/m82.h src/common/mus.h
+SOUND_H   := src/conv/agg.h src/conv/io.h src/common/m82.h src/common/mus.h src/common/version.h
 # The CD's music copied to the hard disk (h2sound -c): from an image or the drive.
 SOUND_SRC += src/conv/cdda.c src/conv/cdscsi.c
 SOUND_H   += src/conv/cdda.h src/conv/cdscsi.h src/common/h2ca.h
@@ -229,6 +229,26 @@ package: build/hd/scroll build/hd/Heroes2 build/host/mkicon build/hd/h2conv buil
 	build/host/mkicon build/hd/install/HoMM2-Install/files/Heroes2.info
 	cp build/hd/h2conv build/hd/install/HoMM2-Install/files/h2conv
 	cp build/hd/h2sound build/hd/install/HoMM2-Install/files/h2sound
+
+# The release archive (build/release/HoMM2-<version>.lha): the installer drawer with the ReadMe,
+# the licence and Workbench icons drawn by mkicon (the scripts start the Installer at the average
+# level), no game data. The version is src/common/version.h's.
+VERSION := $(shell sed -n 's/^\#define H2_VERSION "\(.*\)"/\1/p' src/common/version.h)
+release: package build/host/mkicon install/ReadMe LICENSE
+	rm -rf build/release
+	@mkdir -p build/release/HoMM2-Install
+	cp -R build/hd/install/HoMM2-Install/. build/release/HoMM2-Install/
+	cp install/ReadMe build/release/HoMM2-Install/ReadMe
+	cp LICENSE build/release/HoMM2-Install/COPYING
+	build/host/mkicon -project Installer -shape box -stack 65536 -tt "APPNAME=Heroes of Might and Magic II" \
+		-tt MINUSER=AVERAGE -tt DEFUSER=AVERAGE build/release/HoMM2-Install/Install-HoMM2.info
+	build/host/mkicon -project Installer -shape box -stack 65536 -tt "APPNAME=Heroes of Might and Magic II: videos" \
+		-tt MINUSER=AVERAGE -tt DEFUSER=AVERAGE build/release/HoMM2-Install/Install-Videos.info
+	build/host/mkicon -project SYS:Utilities/MultiView -shape doc -stack 16384 build/release/HoMM2-Install/ReadMe.info
+	build/host/mkicon -project SYS:Utilities/MultiView -shape doc -stack 16384 build/release/HoMM2-Install/COPYING.info
+	build/host/mkicon -drawer -shape drawer build/release/HoMM2-Install.info
+	cd build/release && lha -aq HoMM2-$(VERSION).lha HoMM2-Install HoMM2-Install.info
+	@ls -l build/release/HoMM2-$(VERSION).lha
 
 installtest: package build/hd/inclick
 	@mkdir -p build/hd/src-test/DATA build/hd/src-test/MAPS
@@ -445,4 +465,4 @@ build/host/campaigntest: src/game/tools/campaigntest.c $(wildcard src/game/*.c) 
 	$(HOSTCC) $(HOSTCFLAGS) -o $@ src/game/tools/campaigntest.c $(wildcard src/game/*.c) src/conv/mp2.c src/conv/io.c
 .PHONY: campaigntest
 
-.PHONY: dblpaltest creditstest loadbenchtest profile membenchtest $(PHONY_CDA) qinfotest advtest hotseattest optionstest fpstest battleopts heroscreentest battletest battleplay battlespells battlesiege soundtest all convert scrolltest herotest castletest menutest launchtest package installtest clean
+.PHONY: release dblpaltest creditstest loadbenchtest profile membenchtest $(PHONY_CDA) qinfotest advtest hotseattest optionstest fpstest battleopts heroscreentest battletest battleplay battlespells battlesiege soundtest all convert scrolltest herotest castletest menutest launchtest package installtest clean

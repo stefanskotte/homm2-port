@@ -27,6 +27,9 @@
 #include <proto/intuition.h>
 #include <proto/timer.h>
 #include <string.h>
+#include "../common/version.h"
+
+H2_VERSTAG("Heroes2");
 
 #define LAUNCH_PORT "HoMM2.loading"
 #define GAME "PROGDIR:Heroes2.game"

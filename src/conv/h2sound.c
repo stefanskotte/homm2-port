@@ -50,6 +50,9 @@
 #include "../common/h2ca.h"
 #include "../common/m82.h"
 #include "../common/mus.h"
+#include "../common/version.h"
+
+H2_VERSTAG("h2sound");
 
 #ifdef __amigaos__
 unsigned long __stack = 65536;

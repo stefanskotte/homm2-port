@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "../common/layout.h"
+#include "../common/version.h"
 #include "audio.h"
 #include "gamefiles.h"
 #include "text.h"
@@ -204,7 +205,8 @@ static void page_amiga(void)
     y += render(x, y, w, "Engine", "Planar AGA graphics for a 68030 and AmigaOS 3.2") + 14;
     y += render(x, y, w, "Game data", "The graphics, sounds, music, maps and videos of your own copy of the game, converted by the installer") + 14;
     y += render(x, y, w, "Music playback", "ptplayer by Frank Wille") + 14;
-    render(x, y, w, "Licence", "GNU General Public License, version 2 or later");
+    y += render(x, y, w, "Licence", "GNU General Public License, version 2 or later") + 14;
+    render(x, y, w, "Version", H2_VERSION " (" H2_DATE ")");
 }
 
 /* generateResurrectionCreditsFirstPage */

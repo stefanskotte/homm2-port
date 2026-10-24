@@ -1,0 +1,121 @@
+Heroes of Might and Magic II for the Amiga
+==========================================
+
+Version 0.1 (24.10.2026), a test release.
+
+A native Amiga version of Heroes of Might and Magic II: The Succession Wars.
+The game rules come from fheroes2, ported to C. The graphics engine is new and
+written for AGA: planar graphics, hardware scrolling, no chunky-to-planar. The
+game's graphics, sounds, maps, music and videos come from your own copy of the
+game: the installer converts them on your Amiga. None of them come with this
+archive.
+
+
+What you need
+-------------
+
+- An AGA Amiga (A1200, A4000) with a 68030 or better.
+  The game is made for a 68030 at 25 MHz; a 68020 is untested.
+- 2 MB chip RAM and 16 MB fast RAM. With 12 MB the battle screens may not
+  fit (the battle is then fought by quick combat); 8 MB is not enough.
+- AmigaOS 3.2 (3.1 and 3.9 may work, but are untested). The Installer in C:.
+- About 75 MB on the hard disk, plus about 55 MB for the videos, 230 MB for
+  the campaigns' videos and 28 to 110 MB for the CD's music, if you want them.
+- Your own copy of Heroes of Might and Magic II: the game CD in an Amiga CD
+  drive, or its files copied to the hard disk (from the CD or the GOG
+  version): the drawer that holds DATA/HEROES2.AGG and MAPS. The CD's music
+  can also be read from an image of the CD (.bin/.cue or .img). The Price of
+  Loyalty expansion is used when its files are there.
+
+
+Installing
+----------
+
+Double-click Install-HoMM2. It asks for:
+
+- the graphics (AGA; OCS/ECS and graphics cards are not done yet),
+- the screen mode: PAL interlaced, or DblPAL without flicker (see below),
+- where your copy of the game is, and where to install it (a drawer HoMM2
+  is made there),
+- the music: the Amiga music pack of Protracker modules (a separate download),
+  and/or the game CD's own music copied to the hard disk,
+- the videos (the intro, victory and defeat) and the campaigns' videos.
+
+Converting the graphics takes about an hour on a 68030 at 25 MHz. The videos
+take about an hour more, the campaigns' videos 3 to 4 hours. A 68040 or 68060
+is much faster. Install-Videos adds the videos to an installed game later, and
+goes on where it was if it is stopped.
+
+Start the game with the Heroes2 icon in the HoMM2 drawer.
+
+
+Screen modes
+------------
+
+PAL interlaced (the default): 640 x 480 on any Amiga monitor or TV. It
+flickers, mostly on thin lines and small text.
+
+DblPAL: the same picture without the flicker, at about 48 frames a second.
+It needs a monitor that takes 27 kHz (a multisync such as the 1940 or 1942,
+many TFTs), or a scandoubler or flicker fixer. A plain 31 kHz VGA monitor
+does not show it. It also needs the DblPAL monitor driver in DEVS:Monitors
+(from the Storage disk of AmigaOS 3.x: Monitors/DblPAL); the installer offers
+to copy it from SYS:Storage/Monitors. The game is a little slower in
+DblPAL, as the display takes more of the chip RAM's time.
+
+Change it in the game: Amiga Settings, Screen Mode (see below). It takes
+effect the next time the game starts.
+
+
+Amiga Settings
+--------------
+
+System Options (on the adventure map) has the game's own settings (music and
+effects volume, hero, enemy and scroll speed, the battle settings) and an
+Amiga Settings button; Game Settings in the main menu opens Amiga Settings:
+
+- FPS Counter: frames per second, with the late frames, on the adventure map.
+- Panel at Start: the full panel or the mini strip. In the game, the arrow
+  button on the panel switches between them, and F hides the panel.
+- Music Source: the Protracker modules, the CD's music copied to the hard
+  disk, or the CD in the drive (its audio output must be connected).
+- Screen Mode: PAL interlaced or DblPAL.
+- Effects Memory: the chip RAM kept for the sound effects.
+- Intro Videos: the videos at the start, on or off.
+- Animation: Full, Reduced or Low. Less animation on the map, in the castles
+  and in battles gives a slow Amiga more time for scrolling and battles.
+
+The settings are kept in HoMM2/settings.txt, a text file.
+
+
+This is a test release
+----------------------
+
+Please report what you find, with your Amiga's processor, memory, OS version
+and screen mode:
+
+- crashes or hangs, and what you did just before,
+- wrong pictures or colours, flicker other than the interlace,
+- where the game is slow: the FPS counter (Amiga Settings) shows the frames
+  per second and the late frames on the map,
+- how long the installation took,
+- anything that plays differently from the original game.
+
+Saved games are in HoMM2/saves. Saved games of this version may not load in
+later versions.
+
+
+Licence and source
+------------------
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, version 2 of the License or (at your option) any later version.
+See COPYING. The game rules are a port of fheroes2 (GPL-2.0-or-later). Music
+playback uses ptplayer by Frank Wille.
+
+The source: https://github.com/stefanskotte/homm2-port
+
+Heroes of Might and Magic is a trademark of its owners. This is not an
+official product. The game's graphics, sounds, maps, music and videos are not
+part of this program: you need your own copy of the game.

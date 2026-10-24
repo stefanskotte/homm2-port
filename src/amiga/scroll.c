@@ -155,6 +155,9 @@
 #include "ring.h"
 #include "settings.h"
 #include "sprpanel.h"
+#include "../common/version.h"
+
+H2_VERSTAG("Heroes2.game");
 
 unsigned monster_mons32_index(unsigned id); /* monster.h, whose RES_* clash with panelinfo.h's */
 
