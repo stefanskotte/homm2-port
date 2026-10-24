@@ -4,7 +4,7 @@
  * palette, data/pal.bin) on a 640x480x8 screen of the same mode as the game's display (PAL
  * interlaced, or DblPAL as settings.txt asks), then
  * loads the game (Heroes2.game, ~0.6 MB) and runs it in this process with its arguments and
- * a 64 KB stack (RunCommand). The game signals the public port HoMM2.loading once its own
+ * a 64 KB stack (RunCommand; from Workbench in a CLI process of its own). The game signals the public port HoMM2.loading once its own
  * display shows the same picture; the launcher's screen closes then, so the hand-over shows
  * no change. The screen belongs to a little process of its own, since RunCommand does not
  * return before the game ends.
@@ -37,6 +37,7 @@ H2_VERSTAG("Heroes2");
 #define GAME_STACK 65536
 
 unsigned long __stack = 16384;
+char *__stdiowin = "NIL:"; /* libnix's window for a Workbench start: none (the output goes to the log or nowhere) */
 
 struct Device *TimerBase;
 static struct MsgPort *timer_port;
@@ -44,6 +45,8 @@ static struct TimeRequest *timer_req;
 static ULONG eclock_hz, t0;
 
 static struct Task *main_task;
+static BYTE game_sig = -1;
+static volatile LONG game_rc;
 static BYTE done_sig = -1;
 static volatile BOOL up, closed, failed;
 static volatile ULONG t_up, t_closed, t_proc, t_open, t_drawn, t_rgb, t_win;
@@ -148,6 +151,7 @@ static BPTR open_log(const UBYTE *set, ULONG set_len)
     Rename((STRPTR) "PROGDIR:log.txt", (STRPTR) "PROGDIR:log-old.txt");
     if (!(f = Open((STRPTR) "PROGDIR:log.txt", MODE_NEWFILE)))
         return 0;
+    ChangeMode(CHANGE_FH, f, SHARED_LOCK); /* readable while the game runs */
     FPrintf(f, "%s\nKickstart %ld.%ld, exec %ld.%ld; CPU 680%s0%s%s; chip %ld KB, fast %ld KB free; %s\n",
             (ULONG)(h2_verstag + 6), (ULONG)eb->LibNode.lib_Version, (ULONG)eb->SoftVer, (ULONG)eb->LibNode.lib_Version,
             (ULONG)eb->LibNode.lib_Revision,
@@ -155,6 +159,7 @@ static BPTR open_log(const UBYTE *set, ULONG set_len)
             (ULONG)(a & (AFF_68881 | AFF_68882 | AFF_FPU40) ? " with FPU" : ""), (ULONG)(a & AFF_68040 && !(a & AFF_FPU40) ? " (no FPU)" : ""),
             AvailMem(MEMF_CHIP) / 1024, AvailMem(MEMF_FAST) / 1024,
             (ULONG)(mode_id == DBLPALHIRESFF_KEY ? "DblPAL" : "PAL interlaced"));
+    Flush(f);
     return f;
 }
 
@@ -245,6 +250,35 @@ static void rig_shot(void)
     }
 }
 
+/* The game's process when the launcher came from Workbench: its own, with a CLI (the game's
+ * startup code would otherwise wait for a Workbench message that RunCommand never sends), the
+ * launcher's output and no input. DOS calls this as it ends. */
+static void game_ended(register LONG rc __asm("d0"))
+{
+    game_rc = rc;
+    Signal(main_task, 1UL << game_sig);
+}
+
+static LONG run_game(BPTR seg, STRPTR args)
+{
+    BPTR in;
+    if (((struct Process *)FindTask(NULL))->pr_CLI)
+        return RunCommand(seg, GAME_STACK, args, (LONG)strlen((char *)args));
+    if ((game_sig = AllocSignal(-1)) < 0 || !(in = Open((STRPTR) "NIL:", MODE_OLDFILE)))
+        return RETURN_FAIL;
+    if (!CreateNewProcTags(NP_Seglist, (ULONG)seg, NP_FreeSeglist, FALSE, NP_Cli, TRUE, NP_StackSize, GAME_STACK,
+                           NP_Name, (ULONG) "Heroes2.game", NP_Arguments, (ULONG) "\n", NP_Input, (ULONG)in,
+                           NP_CloseInput, TRUE, NP_Output, (ULONG)Output(), NP_CloseOutput, FALSE,
+                           NP_HomeDir, (ULONG)DupLock(GetProgramDir()), NP_CurrentDir, (ULONG)DupLock(GetProgramDir()),
+                           NP_ExitCode, (ULONG)game_ended, TAG_END)) {
+        Close(in);
+        return RETURN_FAIL;
+    }
+    Wait(1UL << game_sig);
+    FreeSignal(game_sig);
+    return game_rc;
+}
+
 int main(void)
 {
     struct Process *proc = NULL;
@@ -309,7 +343,7 @@ int main(void)
     if (seg) {
         Printf("launcher: %s loaded in %ld ms, %ld ms after the start\n", (ULONG)GAME, ms_seg, ms_since(t0));
         Flush(Output());
-        rc = RunCommand(seg, GAME_STACK, args, (LONG)strlen((char *)args));
+        rc = run_game(seg, args);
         UnLoadSeg(seg);
     } else
         Printf("launcher: cannot load %s\n", (ULONG)GAME);
