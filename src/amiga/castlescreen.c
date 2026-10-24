@@ -100,13 +100,13 @@ typedef FsSurf Surf;
 
 typedef struct {
     char name[10];
+    ULONG key[3];     /* the name, zero padded (bk's lookup) */
     UBYTE *file;
     ULONG len;
     UWORD n;
     SpriteRec *img;
     BOOL tried;
     UWORD visit;      /* the visit that used it last: banks are kept for the next visit */
-    UBYTE **pad;      /* per image: its rows padded for put_img (sprite_pad), made on first use */
 } Bank;
 
 /* ---------------------------------------------------------------- state */
@@ -383,12 +383,6 @@ static void surf_canvas(const Surf *s, Canvas *cv)
 
 static void bank_free(Bank *b)
 {
-    if (b->pad) {
-        UWORD i;
-        for (i = 0; i < b->n; i++)
-            FreeVec(b->pad[i]);
-        FreeVec(b->pad);
-    }
     FreeVec(b->img);
     FreeVec(b->file);
     memset(b, 0, sizeof *b);
@@ -397,23 +391,51 @@ static void bank_free(Bank *b)
 /* The H2OB bank <name>.obj, loaded on first use; NULL if it is missing. */
 static UWORD visit_no; /* castlescreen_run's */
 
+/* name's first 12 bytes, zero padded, as 3 longwords: FALSE if it is longer */
+__attribute__((optimize("no-tree-loop-distribute-patterns")))
+static BOOL name_key(const char *name, ULONG k[3])
+{
+    union {
+        char c[12];
+        ULONG l[3];
+    } u;
+    int i;
+    for (i = 0; i < 12 && name[i]; i++)
+        u.c[i] = name[i];
+    if (i == 12)
+        return FALSE;
+    for (; i < 12; i++)
+        u.c[i] = 0;
+    k[0] = u.l[0], k[1] = u.l[1], k[2] = u.l[2];
+    return TRUE;
+}
+
 static Bank *bk(const char *name)
 {
     int i;
     Bank *b;
     char fn[20];
     UBYTE *blob;
-    for (i = 0; i < nbanks; i++)
-        if (!strcmp(banks[i].name, name)) {
-            banks[i].visit = visit_no;
-            return banks[i].file ? &banks[i] : NULL;
-        }
+    ULONG k[3];
+    if (name_key(name, k)) { /* the stored names are at most 9 characters: a longer one never matches */
+        for (i = 0; i < nbanks; i++)
+            if (banks[i].key[0] == k[0] && banks[i].key[1] == k[1] && banks[i].key[2] == k[2]) {
+                banks[i].visit = visit_no;
+                return banks[i].file ? &banks[i] : NULL;
+            }
+    } else
+        for (i = 0; i < nbanks; i++)
+            if (!strcmp(banks[i].name, name)) {
+                banks[i].visit = visit_no;
+                return banks[i].file ? &banks[i] : NULL;
+            }
     if (nbanks == MAX_BANKS)
         return NULL;
     b = &banks[nbanks++];
     memset(b, 0, sizeof *b);
     b->visit = visit_no;
     strncpy(b->name, name, sizeof b->name - 1);
+    name_key(b->name, b->key);
     b->tried = TRUE;
     strcpy(fn, name);
     strcat(fn, ".obj");
@@ -470,9 +492,17 @@ static void bank_drop(const char *name)
         }
 }
 
+/* The bottom bar's STRIP as it is drawn on a fresh (zero) bar, kept with the banks: an
+ * opening copies it instead of drawing it (the bar is not cleared then, the copy covers it all). */
+static UBYTE *strip_pix;
+static BOOL bot_fresh; /* bot is all zero: just allocated */
+#define BOT_BYTES ((ULONG)bot.prow * 8 * BOT_H)
+
 static void banks_free(void)
 {
     int i;
+    FreeVec(strip_pix);
+    strip_pix = NULL;
     for (i = 0; i < nbanks; i++)
         bank_free(&banks[i]);
     nbanks = 0;
@@ -523,55 +553,15 @@ static inline ULONG win32(const UBYTE *row, LONG n, LONG off)
     return (hi << sh) | (lo >> (8 - sh));
 }
 
-/* sr's rows with 4 zero bytes on either side (PAD_ROW bytes each): image rows (h x 8), mask
- * rows, shadow rows (h each, zero where it has none), made on first use and kept with its
- * bank; NULL if sr is not a bank's or there is no memory. merge_run can then take every
- * column, the edges included, without bounds checks. */
-#define PAD_ROW(srow) ((ULONG)(srow) + 8)
-static const UBYTE *sprite_pad(const SpriteRec *sr)
+
+/* Is sr one of the banks' sprites (its data in a bank's file)? */
+static BOOL bank_sprite(const SpriteRec *sr)
 {
     int i;
-    for (i = 0; i < nbanks; i++) {
-        Bank *b = &banks[i];
-        ULONG k, n, pr;
-        UBYTE *f;
-        UWORD idx;
-        if (!b->img || sr < b->img || sr >= b->img + b->n)
-            continue;
-        idx = (UWORD)(sr - b->img);
-        if (!b->pad && !(b->pad = AllocVec(b->n * (ULONG)sizeof(UBYTE *), MEMF_ANY | MEMF_CLEAR)))
-            return NULL;
-        if (b->pad[idx])
-            return b->pad[idx];
-        pr = PAD_ROW(sr->srow);
-        n = (ULONG)sr->h * 10;
-        if (!(f = AllocVec(n * pr, MEMF_ANY)))
-            return NULL;
-        for (k = 0; k < n; k++) { /* short rows: copied inline (no CopyMem call each), zeros around */
-            const UBYTE *src;
-            UBYTE *d = f + k * pr;
-            UWORD j;
-            if (k < (ULONG)sr->h * 8)
-                src = sr->img != NO_DATA ? sr->fast + sr->img + k * sr->srow : NULL;
-            else if (k < (ULONG)sr->h * 9)
-                src = sr->img != NO_DATA ? sr->fast + sr->mask + (k - sr->h * 8UL) * sr->srow : NULL;
-            else
-                src = sr->shadow != NO_DATA ? sr->fast + sr->shadow + (k - sr->h * 9UL) * sr->srow : NULL;
-            *(ULONG *)d = 0; /* pr is a multiple of 2: word-aligned longwords */
-            d += 4;
-            if (src) {
-                for (j = sr->srow; j >= 4; j -= 4, d += 4, src += 4)
-                    *(ULONG *)d = *(const ULONG *)src;
-                for (; j; j--)
-                    *d++ = *src++;
-            } else
-                for (j = sr->srow; j; j--)
-                    *d++ = 0;
-            *(ULONG *)d = 0;
-        }
-        return b->pad[idx] = f;
-    }
-    return NULL;
+    for (i = 0; i < nbanks; i++)
+        if (banks[i].img && sr >= banks[i].img && sr < banks[i].img + banks[i].n)
+            return TRUE;
+    return FALSE;
 }
 
 /* Draw sr's image through its mask, then its shadow (plane 7 set), at (x, y) clipped to c:
@@ -607,35 +597,29 @@ static void put_img(const Surf *s, const SpriteRec *sr, WORD x, WORD y, const BR
     if (j0 == j1)
         em0 &= em1;
     off0 = (LONG)j0 * 32 - x;
-    {
-        const UBYTE *pd = sprite_pad(sr);
-        if (pd) { /* all of it by merge_run: the left edge, the middle, the right edge */
-            ULONG pr = PAD_ROW(srow);
-            MergeRun mr;
-            WORD part;
-            for (part = 0; part < 3; part++) {
-                WORD ca = part == 0 ? j0 : part == 1 ? (WORD)(j0 + 1) : j1, cb = part == 0 ? j0 : part == 1 ? (WORD)(j1 - 1) : j1;
-                LONG off = off0 + 32L * (ca - j0), b = off >= 0 ? off >> 3 : -((7 - off) >> 3);
-                const UBYTE *col = pd + 4 + b; /* this column's byte in pad row 0 */
-                if (ca > cb || (part == 2 && j1 == j0))
-                    continue;
-                mr.dest = (ULONG *)(s->base + (LONG)(y + r0) * (LONG)line) + ca;
-                mr.dstep = (LONG)pl * 4;
-                mr.img = col + (ULONG)r0 * 8 * pr;                                     /* rows r * 8 + p */
-                mr.mask = img ? col + ((ULONG)sr->h * 8 + r0) * pr : NULL;             /* rows h * 8 + r */
-                mr.shadow = shadow ? col + ((ULONG)sr->h * 9 + r0) * pr : NULL;        /* rows h * 9 + r */
-                mr.sstep = (LONG)pr;
-                mr.n = (UWORD)(cb - ca + 1);
-                mr.sh = (UWORD)(off - b * 8);
-                mr.emask = part == 0 ? em0 : part == 2 ? em1 : 0xFFFFFFFFUL;
-                mr.rows = (UWORD)(r1 - r0);
-                mr.dnext = (LONG)line;
-                mr.mnext = (LONG)pr;
-                mr.inext = (LONG)pr * 8;
-                merge_run(&mr);
-            }
-            return;
-        }
+    if (bank_sprite(sr)) {
+        /* A bank's sprite: all of it by merge_run3, straight from the bank (the left edge, the
+         * middle, the right edge in one pass). It reads up to 4 bytes before and after a row: inside
+         * the bank's file (its header before the data, load_data's 4 spare bytes after); the
+         * bits from outside the row are masked off by the edge masks. */
+        LONG b = off0 >= 0 ? off0 >> 3 : -((7 - off0) >> 3);
+        MergeRun3 m3;
+        m3.r.dest = (ULONG *)(s->base + (LONG)(y + r0) * (LONG)line) + j0;
+        m3.r.dstep = (LONG)pl * 4;
+        m3.r.img = img ? img + (LONG)r0 * srow * 8 + b : NULL;
+        m3.r.mask = img ? mask + (LONG)r0 * srow + b : NULL;
+        m3.r.shadow = shadow ? shadow + (LONG)r0 * srow + b : NULL;
+        m3.r.sstep = srow;
+        m3.r.n = (UWORD)(j1 - j0 + 1);
+        m3.r.sh = (UWORD)(off0 - b * 8);
+        m3.r.emask = em0;
+        m3.elast = em1;
+        m3.r.rows = (UWORD)(r1 - r0);
+        m3.r.dnext = (LONG)line;
+        m3.r.mnext = srow;
+        m3.r.inext = (LONG)srow * 8;
+        merge_run3(&m3);
+        return;
     }
     /* The columns between the edges whose 5 source bytes lie inside the row go to merge_run. */
     {
@@ -695,6 +679,7 @@ static void put_img(const Surf *s, const SpriteRec *sr, WORD x, WORD y, const BR
     }
 }
 
+
 static BRect surf_rect(const Surf *s)
 {
     BRect r;
@@ -725,11 +710,47 @@ static void text_centre(const Surf *s, WORD cx, WORD y, const char *t, int font,
     text(s, (WORD)(cx - (WORD)text_width(t, font) / 2), y, t, font, colour);
 }
 
+/* rect_fill's fill (the same clipping), the middle of each plane row by longwords */
+/* no memset calls for the short rows (gcc turns the loop into one per row) */
+__attribute__((optimize("no-tree-loop-distribute-patterns")))
 static void fill(const Surf *s, WORD x, WORD y, WORD w, WORD h, UBYTE colour)
 {
-    UBYTE *pl[8];
-    surf_planes(s, pl);
-    rect_fill(pl, surf_bpr(s), x, y, w, h, colour);
+    WORD lim = (WORD)(surf_bpr(s) * 8), yy;
+    UWORD b0, b1, n;
+    UBYTE *row;
+    UBYTE lm, rm;
+    int p;
+    if (x < 0)
+        w += x, x = 0;
+    if (x + w > lim)
+        w = (WORD)(lim - x);
+    if (y < 0)
+        h += y, y = 0;
+    if (w <= 0 || h <= 0)
+        return;
+    b0 = (UWORD)(x >> 3);
+    b1 = (UWORD)((x + w - 1) >> 3);
+    lm = (UBYTE)(0xFF >> (x & 7));
+    rm = (UBYTE)(0xFF << (7 - ((x + w - 1) & 7)));
+    if (b0 == b1)
+        lm &= rm;
+    n = (UWORD)(b1 > b0 ? b1 - b0 - 1 : 0);
+    row = s->base + (ULONG)y * s->prow * 8 + b0;
+    for (yy = 0; yy < h; yy++)
+        for (p = 0; p < 8; p++, row += s->prow) {
+            UBYTE *d = row, on = (colour >> p) & 1 ? 0xFF : 0x00;
+            ULONG on4 = on ? 0xFFFFFFFFUL : 0;
+            UWORD k = n;
+            *d = (UBYTE)((*d & ~lm) | (on & lm));
+            if (b1 > b0) {
+                d++;
+                for (; k >= 4; k -= 4, d += 4)
+                    *(ULONG *)d = on4; /* misaligned is fine on a 68020+ */
+                for (; k; k--)
+                    *d++ = on;
+                *d = (UBYTE)((*d & ~rm) | (on & rm));
+            }
+        }
 }
 
 static void num(char *s, LONG v) { fmt(s, 12, "%ld", v); }
@@ -1029,6 +1050,24 @@ static void compose(const BRect *r)
         }
 }
 
+/* The composite's rows from bot_fill_y down are still to come from the bottom bar (show_first
+ * put them into the chip buffer straight from it); comp_fill brings them, a few each frame or
+ * all before anything reads them. Overlays come only after (ov_push fills it all). */
+static WORD bot_fill_y = SCR_H;
+static int cdefer; /* frames in a row whose flip waited for the blitter (cs_frame) */
+static ULONG cdefer_px; /* the pixels they changed (only small changes wait: they add up) */
+#define CDEFER_PX 40000UL
+static void comp_fill(WORD upto)
+{
+    if (upto > SCR_H)
+        upto = SCR_H;
+    if (upto <= bot_fill_y)
+        return;
+    copy_rows(comp.base + (ULONG)bot_fill_y * LINE, LINE, PROW, bot.base + (ULONG)(bot_fill_y - BOT_Y) * bot.prow * 8,
+              (ULONG)bot.prow * 8, bot.prow, 0, SCR_W, (WORD)(upto - bot_fill_y));
+    bot_fill_y = upto;
+}
+
 /* Copy rectangle r (x 32-aligned) between two interleaved full-screen buffers. */
 static void copy_rect(UBYTE *dst, const UBYTE *src, const BRect *r)
 {
@@ -1163,7 +1202,7 @@ static ULONG copper_sig(void)
 
 static void cs_frame(void)
 {
-    ULONG t0, us, f0, vbl, sig;
+    ULONG t0, us, f0, vbl, sig, frame_px;
     int i, front = back ^ 1;
     BOOL flip;
     /* one frame on from the last (the other buffer and list pair are free then) */
@@ -1176,6 +1215,7 @@ static void cs_frame(void)
      * is composed (the one on screen is the composite then: nothing pending for it). */
     if (showing && npend[back] && !npend[front] && !bq_busy())
         catch_up(front);
+    comp_fill((WORD)(bot_fill_y + 48)); /* after an opening: the composite's bottom rows, a few a frame */
     vbl = display_frames();
     if (frozen)
         anim_vbl = vbl;
@@ -1189,7 +1229,11 @@ static void cs_frame(void)
         cycle_vbl = vbl;
         cycle_step++;
     }
-    flip = ndirty > 0 || nfresh > 0 || !showing;
+    flip = ndirty > 0 || nfresh > 0 || !showing || cdefer > 0; /* cdefer: an earlier frame's change waits */
+    for (i = 0, frame_px = 0; i < ndirty; i++)
+        frame_px += (ULONG)(dirty[i].x1 - dirty[i].x0) * (dirty[i].y1 - dirty[i].y0);
+    for (i = 0; i < nfresh; i++)
+        frame_px += (ULONG)(fresh[i].x1 - fresh[i].x0) * (fresh[i].y1 - fresh[i].y0);
     for (i = 0; i < ndirty; i++) {
         compose(&dirty[i]);
         add_rect(pend[0], &npend[0], dirty[i]);
@@ -1201,7 +1245,17 @@ static void cs_frame(void)
         add_rect(pend[1], &npend[1], fresh[i]);
     }
     nfresh = 0;
+    if (flip && showing && bq_busy() && bq.n - bq.next > 2 && cdefer < 3 && cdefer_px + frame_px < CDEFER_PX) {
+        /* The blitter is still well into making the hidden buffer (after an opening): this
+         * frame's small change is shown with the next one (at most 3 frames later) rather than
+         * the CPU copying the rest now. */
+        flip = FALSE;
+        cdefer++;
+        cdefer_px += frame_px;
+    } else if (flip)
+        cdefer = 0, cdefer_px = 0;
     if (flip) {
+        comp_fill(SCR_H); /* the copies below read the composite */
         steal_catch_up(); /* the copies the blitter has not started: the CPU's */
         bq_wait();        /* the blitter is done with this buffer */
         for (i = 0; i < npend[back]; i++)
@@ -1324,6 +1378,7 @@ static BOOL in_box(WORD x, WORD y, WORD bx, WORD by, WORD bw, WORD bh)
 static int ov_push(UBYTE *const plane[8], UWORD bpr, WORD x, WORD y, UWORD w, UWORD h)
 {
     int i;
+    comp_fill(SCR_H);
     for (i = 0; i < MAX_OVERLAYS && ov[i].on; i++)
         ;
     if (i == MAX_OVERLAYS)
@@ -1402,6 +1457,7 @@ static void grab(UBYTE *const plane[8], UWORD bpr, WORD x, WORD y, UWORD w, UWOR
 {
     UWORD row;
     int p;
+    comp_fill(SCR_H);
     for (row = 0; row < h; row++) {
         WORD sy = (WORD)(y + row);
         if (sy < 0 || sy >= SCR_H)
@@ -1558,9 +1614,27 @@ static void set_status(const char *s)
     draw_status();
 }
 
+static void draw_strip(void)
+{
+    if (bot_fresh && strip_pix) {
+        CopyMemQuick(strip_pix, bot.base, BOT_BYTES);
+        bot_fresh = FALSE;
+        return;
+    }
+    if (!bot_fresh) {
+        draw(&bot, "STRIP", 0, 0, 0);
+        return;
+    }
+    memset(bot.base, 0, BOT_BYTES); /* not cleared at allocation */
+    draw(&bot, "STRIP", 0, 0, 0);
+    bot_fresh = FALSE;
+    if ((strip_pix = AllocVec(BOT_BYTES, MEMF_ANY)))
+        CopyMemQuick(bot.base, strip_pix, BOT_BYTES);
+}
+
 static void draw_bottom(void)
 {
-    draw(&bot, "STRIP", 0, 0, 0);
+    draw_strip();
     draw_signs();
     draw_armies();
     draw_resources();
@@ -3768,20 +3842,39 @@ static BOOL open_screen(void)
     if (!chip_take() || !(null_sprite = AllocMem(64, MEMF_CHIP | MEMF_CLEAR)))
         return FALSE;
     /* the composite has the display's rows: 88 bytes per plane */
-    return surf_alloc_prow(&comp, SCR_W, SCR_H, PROW) && surf_alloc(&bot, SCR_W, BOT_H);
+    /* the bottom bar: not cleared (draw_strip fills it all first), its guard bytes zeroed */
+    if (!surf_alloc_prow(&comp, SCR_W, SCR_H, PROW) || !surf_alloc_prow(&bot, SCR_W, BOT_H, SCR_W / 8))
+        return FALSE;
+    bot_fresh = TRUE;
+    return TRUE;
 }
 
 /* The whole screen composed into both buffers and shown. */
 static void show_first(void)
 {
     int i;
+    BOOL overlays = FALSE;
+    BRect top = screen_rect, nr = name_rect();
+    for (i = 0; i < MAX_OVERLAYS; i++)
+        overlays |= ov[i].on;
     ndirty = npend[0] = npend[1] = 0;
-    add_rect(dirty, &ndirty, screen_rect);
+    /* Without overlays the rows under the name come from the bottom bar alone: those go into
+     * the chip buffer straight from it, the composite gets them later (comp_fill). */
+    if (!overlays)
+        top.y1 = nr.y1 > BOT_Y ? nr.y1 : BOT_Y;
+    bot_fill_y = SCR_H;
+    cdefer = 0, cdefer_px = 0;
+    add_rect(dirty, &ndirty, top);
     for (i = 0; i < ndirty; i++)
         compose(&dirty[i]);
     ndirty = 0;
     copy_blit_done();
-    to_chip(1, &screen_rect); /* the one shown first, by the CPU */
+    to_chip(1, &top); /* the one shown first, by the CPU */
+    if (top.y1 < SCR_H) {
+        copy_rows(chip_mem[1] + (ULONG)top.y1 * LINE, LINE, PROW, bot.base + (ULONG)(top.y1 - BOT_Y) * bot.prow * 8,
+                  (ULONG)bot.prow * 8, bot.prow, 0, SCR_W, (WORD)(SCR_H - top.y1));
+        bot_fill_y = top.y1;
+    }
     nfresh = 0;
     back = 0;
     /* and the blitter makes the other one from it, while the CPU goes on */
@@ -3841,15 +3934,20 @@ int castlescreen_run(CastleScreenCtx *c)
         color0_hi = (UWORD)(((palette[0] & 0xF0) << 4) | (palette[1] & 0xF0) | (palette[2] >> 4));
         color0_lo = (UWORD)(((palette[0] & 0x0F) << 8) | ((palette[1] & 0x0F) << 4) | (palette[2] & 0x0F));
         cycle_colours(0);
+#define OT(n) ((void)0)
         if (!spr(town_bkg(), 0))
             PutStr("castle: the town banks are missing (run the converter's town step)\n");
-
+        OT(1);
         anim_f = 0;
         anim_setup();
+        OT(2);
         draw_bottom();
+        OT(3);
         status_text[0] = 0;
         town_status();
+        OT(4);
         show_first(); /* the first picture straight into both buffers, then show it */
+        OT(5);
         {
             struct Window *w = display_window();
             if (w)

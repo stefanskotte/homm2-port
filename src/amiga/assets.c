@@ -73,8 +73,12 @@ UBYTE *load_data(const char *dir, const char *name, ULONG *len, ULONG memflags)
     return buf;
 }
 
-static inline UWORD be16(const UBYTE *p) { return (UWORD)((p[0] << 8) | p[1]); }
-static inline ULONG be32(const UBYTE *p) { return ((ULONG)be16(p) << 16) | be16(p + 2); }
+/* Big-endian fields: the 68020+ reads them as they are, at any address (sprite_for reads a few
+ * thousand records per map). */
+typedef UWORD __attribute__((may_alias)) UWORD_A;
+typedef ULONG __attribute__((may_alias)) ULONG_A;
+static inline UWORD be16(const UBYTE *p) { return *(const UWORD_A *)p; }
+static inline ULONG be32(const UBYTE *p) { return *(const ULONG_A *)p; }
 
 static BOOL fail(const char *why)
 {

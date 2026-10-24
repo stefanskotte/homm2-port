@@ -278,17 +278,22 @@ void rect_copy(UBYTE *const dst[8], UWORD dbpr, WORD dx, WORD dy, UBYTE *const s
                 UBYTE *d = dst[p] + (ULONG)(dy + yy) * dbpr + db0;
                 const UBYTE *s = src[p] + (ULONG)(sy + yy) * sbpr + sb0;
                 UWORD nb = (UWORD)(db1 - db0);
-                d[0] = (UBYTE)((d[0] & ~lm) | (s[0] & lm));
+                d[0] = lm == 0xFF ? s[0] : (UBYTE)((d[0] & ~lm) | (s[0] & lm)); /* (whole: no read of chip RAM) */
                 if (nb) {
-                    /* the middle bytes as longwords where it can (the destination is often chip
-                     * RAM: a quarter of the accesses) */
-                    for (b = 1; b < nb && ((ULONG)(d + b) & 3); b++)
-                        d[b] = s[b];
+                    /* the middle bytes as words and longwords where it can (the destination is
+                     * often chip RAM: a quarter of the accesses) */
+                    b = 1;
+                    if (((ULONG)(d + b) & 1) && b < nb)
+                        d[b] = s[b], b++;
+                    if (((ULONG)(d + b) & 2) && b + 2 <= nb)
+                        *(UWORD *)(d + b) = *(const UWORD *)(s + b), b += 2;
                     for (; b + 4 <= nb; b += 4)
                         *(ULONG *)(d + b) = *(const ULONG *)(s + b);
-                    for (; b < nb; b++)
+                    if (b + 2 <= nb)
+                        *(UWORD *)(d + b) = *(const UWORD *)(s + b), b += 2;
+                    if (b < nb)
                         d[b] = s[b];
-                    d[nb] = (UBYTE)((d[nb] & ~rm) | (s[nb] & rm));
+                    d[nb] = rm == 0xFF ? s[nb] : (UBYTE)((d[nb] & ~rm) | (s[nb] & rm));
                 }
             }
         return;

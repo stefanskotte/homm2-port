@@ -28,6 +28,9 @@ BOOL panelinfo_init(UBYTE *const panel[8], UWORD panel_bpr, UBYTE *const mini[8]
 void panelinfo_free(void);
 /* Redraw the fields whose text differs from what they show. */
 void panelinfo_draw(const PanelInfo *pi);
+/* The same, drawing at most max_fields fields that changed; FALSE: more are left for the next
+ * call (with the same or a newer pi). */
+BOOL panelinfo_draw_some(const PanelInfo *pi, int max_fields);
 /* Make the next panelinfo_draw redraw every field. */
 void panelinfo_invalidate(void);
 /* fheroes2 StatusPanel::_drawAITurns in the panel's status box (where the date is): the stone,

@@ -29,6 +29,12 @@ static UWORD save_bpr, save_h;
 static Canvas fcv;
 static UBYTE *shown;
 static BOOL shown_ok; /* FALSE: the panel may have been drawn over, write all */
+/* Per hero slot its picture without the movement and spell point bars (the background, the bars'
+ * frame, the portrait): a walking hero's bar shrinks at every tile, and only the bars are drawn
+ * again on it. The bars lie beside the portrait (x 0..6 and 40..46, the portrait 8..37). */
+#define BASE_BYTES (8 * SLOT_H * (COL_W / 8))
+static UBYTE *base;
+static WORD base_port[LIST_SLOTS]; /* the portrait base holds, -1: none */
 
 void panellist_invalidate(void)
 {
@@ -46,8 +52,11 @@ BOOL panellist_init(UBYTE *const planes[8], UWORD bpr, UWORD height)
     cv.h = height;
     save_bpr = (CASTLE_DX + COL_W) / 8 + 1;
     save_h = LIST_SLOTS * SLOT_H;
-    if (!(save = AllocVec((ULONG)save_bpr * save_h * 8 * 3, MEMF_ANY)))
+    if (!(save = AllocVec((ULONG)save_bpr * save_h * 8 * 3 + (ULONG)BASE_BYTES * LIST_SLOTS, MEMF_ANY)))
         return FALSE;
+    base = save + (ULONG)save_bpr * save_h * 8 * 3;
+    for (p = 0; p < LIST_SLOTS; p++)
+        base_port[p] = -1;
     for (p = 0; p < 8; p++)
         for (y = 0; y < save_h; y++)
             CopyMem(planes[p] + (ULONG)(LIST_Y + y) * bpr + LX / 8, save + ((ULONG)p * save_h + y) * save_bpr, save_bpr);
@@ -113,30 +122,47 @@ static void restore(UWORD b0, UWORD nb, UWORD y0, UWORD h)
             const UBYTE *f = save + ((ULONG)p * save_h + y) * save_bpr + b0;
             UBYTE *t = fcv.plane[p] + (ULONG)y * save_bpr + b0;
             UWORD b;
-            for (b = 0; b < nb; b++) /* (8 bytes: no CopyMem call per row) */
+            for (b = 0; b + 4 <= nb; b += 4) /* (8 bytes: no CopyMem call per row; misaligned is fine in fast RAM) */
+                *(ULONG *)(t + b) = *(const ULONG *)(f + b);
+            for (; b < nb; b++)
                 t[b] = f[b];
         }
 }
 
 static void flush(UWORD b0, UWORD nb, UWORD y0, UWORD h)
 {
-    int p;
-    UWORD y, b;
+    int p, b, be = b0 + nb;
+    UWORD y;
     for (p = 0; p < 8; p++)
         for (y = y0; y < y0 + h; y++) {
             const UBYTE *f = fcv.plane[p] + (ULONG)y * save_bpr;
             UBYTE *sh = shown + ((ULONG)p * save_h + y) * save_bpr;
             UBYTE *d = cv.plane[p] + (ULONG)(LIST_Y + y) * cv.bpr + LX / 8;
-            if (!shown_ok) { /* all of it: longwords where the panel's address allows */
-                for (b = b0; b < b0 + nb && ((ULONG)(d + b) & 3); b++)
-                    d[b] = sh[b] = f[b];
-                for (; b + 4 <= b0 + nb; b += 4)
-                    *(ULONG *)(d + b) = *(ULONG *)(sh + b) = *(const ULONG *)(f + b);
-                for (; b < b0 + nb; b++)
-                    d[b] = sh[b] = f[b];
+            if (!shown_ok) { /* all of it: words and longwords where the panel's address allows */
+                UBYTE *dd = d + b0, *ss = sh + b0;
+                const UBYTE *ff = f + b0;
+                int n = nb;
+                if (((ULONG)dd & 1) && n > 0)
+                    *dd++ = *ss++ = *ff++, n--;
+                if (((ULONG)dd & 2) && n >= 2)
+                    *(UWORD *)dd = *(UWORD *)ss = *(const UWORD *)ff, dd += 2, ss += 2, ff += 2, n -= 2;
+                for (; n >= 4; n -= 4, dd += 4, ss += 4, ff += 4)
+                    *(ULONG *)dd = *(ULONG *)ss = *(const ULONG *)ff;
+                if (n >= 2)
+                    *(UWORD *)dd = *(UWORD *)ss = *(const UWORD *)ff, dd += 2, ss += 2, ff += 2, n -= 2;
+                if (n > 0)
+                    *dd = *ss = *ff;
                 continue;
             }
-            for (b = b0; b < b0 + nb; b++)
+            for (b = b0; be - b >= 4; b += 4) { /* a longword at a time where nothing changed */
+                int e;
+                if (*(const ULONG *)(f + b) == *(const ULONG *)(sh + b))
+                    continue;
+                for (e = b; e < b + 4; e++)
+                    if (f[e] != sh[e])
+                        d[e] = sh[e] = f[e];
+            }
+            for (; b < be; b++)
                 if (f[b] != sh[b])
                     d[b] = sh[b] = f[b];
         }
@@ -144,7 +170,23 @@ static void flush(UWORD b0, UWORD nb, UWORD y0, UWORD h)
 
 /* fheroes2 Heroes::PortraitRedraw(PORT_SMALL): bars background, the movement bar (one pixel
  * per 100 points, at most 25), the portrait, the spell points bar (one per 5 points). */
-static void draw_hero(const ListHero *h, WORD x, WORD y)
+/* The hero column of slot i in fcv saved to its base (save) or put back from it. */
+static void keep_base(int i, BOOL save_it)
+{
+    UBYTE *b = base + (ULONG)i * BASE_BYTES;
+    int p;
+    UWORD y;
+    for (p = 0; p < 8; p++)
+        for (y = (UWORD)(i * SLOT_H); y < (UWORD)(i * SLOT_H + SLOT_H); y++, b += COL_W / 8) {
+            ULONG *t = (ULONG *)(fcv.plane[p] + (ULONG)y * save_bpr);
+            if (save_it)
+                ((ULONG *)b)[0] = t[0], ((ULONG *)b)[1] = t[1];
+            else
+                t[0] = ((ULONG *)b)[0], t[1] = ((ULONG *)b)[1];
+        }
+}
+
+static void draw_hero(const ListHero *h, WORD x, WORD y, int slot)
 {
     UWORD mob = (UWORD)((h->move_points + 50) / 100), mana = h->spell_points ? (UWORD)(h->spell_points / 5 + 1) : 0;
     LONG port = sprite_id(BANK_MINIPORT, (UWORD)PORTRAIT_INDEX(h->portrait));
@@ -154,10 +196,18 @@ static void draw_hero(const ListHero *h, WORD x, WORD y)
     if (mana > 25)
         mana = 25;
     x -= LX, y -= LIST_Y;
-    canvas_sprite(&fcv, BANK_PORTXTRA, 0, x, y, FALSE);
+    if (slot < 0 || base_port[slot] != h->portrait) {
+        canvas_sprite(&fcv, BANK_PORTXTRA, 0, x, y, FALSE);
+        canvas_sprite(&fcv, BANK_MINIPORT, (UWORD)PORTRAIT_INDEX(h->portrait), (WORD)(x + 8), y, FALSE);
+        if (slot >= 0) { /* (the slot's column, as restore() left it, then these two) */
+            keep_base(slot, TRUE);
+            base_port[slot] = h->portrait;
+        }
+    } else
+        keep_base(slot, FALSE);
+    /* (the bars do not reach the portrait: the same picture as drawing them before it) */
     if (mob)
         canvas_sprite(&fcv, BANK_MOBILITY, mob, x, (WORD)(y + sprites[sprite_id(BANK_MOBILITY, mob)].oy), FALSE);
-    canvas_sprite(&fcv, BANK_MINIPORT, (UWORD)PORTRAIT_INDEX(h->portrait), (WORD)(x + 8), y, FALSE);
     if (mana)
         canvas_sprite(&fcv, BANK_MANA, mana, (WORD)(x + 8 + pw + 2), (WORD)(y + sprites[sprite_id(BANK_MANA, mana)].oy), FALSE);
 }
@@ -188,9 +238,10 @@ void panellist_draw(const ListHero heroes[LIST_SLOTS], const ListCastle castles[
         BOOL castle_same = shown_ok && castles[i].race == last_c[i].race && (castles[i].race < 0 || castles[i].is_castle == last_c[i].is_castle) &&
                            (sel_castle == i) == (last_sc == i);
         if (!hero_same) {
-            restore(0, COL_W / 8, (UWORD)(i * SLOT_H), SLOT_H);
+            if (heroes[i].portrait < 0 || base_port[i] != heroes[i].portrait)
+                restore(0, COL_W / 8, (UWORD)(i * SLOT_H), SLOT_H); /* (else the base has it, see draw_hero) */
             if (heroes[i].portrait >= 0)
-                draw_hero(&heroes[i], (WORD)(px + ITEM_DX), (WORD)(y + ITEM_DX));
+                draw_hero(&heroes[i], (WORD)(px + ITEM_DX), (WORD)(y + ITEM_DX), i);
             if (sel_hero == i)
                 marker(px, y);
             flush(0, COL_W / 8, (UWORD)(i * SLOT_H), SLOT_H);

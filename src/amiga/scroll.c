@@ -191,6 +191,12 @@ static const UBYTE cycle_sets[4][3] = { { 1, 4, 0 }, { 5, 4, 0 }, { 9, 5, 1 }, {
 static UBYTE cycle_rgb[18][3];
 static UWORD cycle_hi[18], cycle_lo[18];
 static ULONG anim_tick, frame_no;
+static BOOL anim_pending; /* the animation tick is due (it waits for a frame with room) */
+static UWORD anim_waited;  /* frames it waited */
+#define ANIM_WAIT_MAX 3
+#define ANIM_ROOM_US 5000   /* of the frame used before it: it takes about 12 ms when nothing was made ahead */
+#define PANEL_FIELDS_PER_FRAME 1
+#define PANEL_ROOM_US 8000
 
 static void cycle_colours(ULONG step)
 {
@@ -215,8 +221,14 @@ typedef struct {
     ULONG prefetched, prefetch_us; /* composed ahead in the frames' spare time */
     ULONG prepared;                /* animated tiles composed ahead for the next tick */
     ULONG steps_ahead;             /* walking heroes' frames whose tiles were composed ahead */
+    ULONG modal_late;              /* late frames that showed a dialog (waiting for the player): not in late */
 } Stats;
 static Stats stats;
+/* The time dialogs waited for the player (run_dialog), and how many: frame() leaves it out of
+ * its work time. */
+static ULONG modal_us, modal_n;
+static BOOL panel_pending; /* update_panel is due (put off by a frame with a hero's step) */
+static void update_panel(void);
 
 /* ---------------------------------------------------------------- map drawing */
 
@@ -310,13 +322,28 @@ static void strip(LONG x0, LONG y0, LONG x1, LONG y1)
  * pixels more than the view leave 1..32 of them on the right, 32..63 on the left. */
 #define COL_STEP 32
 #define PREFETCH_UNTIL_US 12000 /* of the frame's 20 ms: a compose (prefetch, fill_step) that starts then still fits */
+/* A walking hero's next frame: one tile at a time (a few ms at most), the most useful spare time
+ * work (without it the step's frame composes them itself, and is late). */
+#define PREFETCH_STEP_UNTIL_US 14000
 static LONG want_c0(LONG vx) { return floor_div(vx, COL_STEP) * COL_STEP - 32; }
-static LONG want_r0(LONG vy) { return floor_div(vy, 16) * 16 - 16; }
-
-/* Bring the ring window to the view, one strip at a time. */
-static void follow(LONG vx, LONG vy)
+/* The rows: half the slack above the view, half below (a band shorter than the ring leaves
+ * many: the strips there have time to be drawn in pieces, see follow), at least 16. Without
+ * spare time work (STILL) or with blitted strips 16, as the strips are drawn at once anyway. */
+static LONG want_r0(LONG vy, int mode)
 {
-    LONG wc = want_c0(vx), wr = want_r0(vy);
+    LONG m = still || blit_strips ? 16 : ((RING_ROWS - (LONG)band_px[mode]) / 2) & ~15L;
+    return floor_div(vy, 16) * 16 - (m > 16 ? m : 16);
+}
+
+static LONG pend_y0, pend_y1, pend_x, pend_xe;
+static LONG tpend_y0, tpend_y1, tpend_x, tpend_xe;
+
+/* Bring the ring window to the view, one strip at a time. A row strip the view does not show
+ * yet (the window has rows to spare above and below the view) joins the pending rows (fill)
+ * instead: drawn in spare time (fill_step), or as soon as the view comes to it (fill_ensure). */
+static void follow(LONG vx, LONG vy, int mode)
+{
+    LONG wc = want_c0(vx), wr = want_r0(vy, mode);
     while (c0 < wc) {
         strip(c0 + RING_PX, r0, c0 + RING_PX + COL_STEP, r0 + RING_ROWS);
         c0 += COL_STEP;
@@ -326,47 +353,64 @@ static void follow(LONG vx, LONG vy)
         strip(c0, r0, c0 + COL_STEP, r0 + RING_ROWS);
     }
     while (r0 < wr) {
-        strip(c0, r0 + RING_ROWS, c0 + RING_PX, r0 + RING_ROWS + 16);
+        LONG y = r0 + RING_ROWS;
+        if (blit_strips || still || (pend_y0 < pend_y1 && pend_y1 != y)) /* (still: no spare time work) */
+            strip(c0, y, c0 + RING_PX, y + 16);
+        else if (pend_y0 < pend_y1)
+            pend_y1 = y + 16; /* (below the pending rows) */
+        else
+            pend_y0 = y, pend_y1 = y + 16, pend_x = c0, pend_xe = c0 + RING_PX;
         r0 += 16;
     }
     while (r0 > wr) {
         r0 -= 16;
-        strip(c0, r0, c0 + RING_PX, r0 + 16);
+        if (blit_strips || still || (tpend_y0 < tpend_y1 && tpend_y0 != r0 + 16))
+            strip(c0, r0, c0 + RING_PX, r0 + 16);
+        else if (tpend_y0 < tpend_y1)
+            tpend_y0 = r0; /* (above the pending rows) */
+        else
+            tpend_y0 = r0, tpend_y1 = r0 + 16, tpend_x = c0, tpend_xe = c0 + RING_PX;
     }
 }
 
-/* Filling the ring: what the view shows (and two 16-row strips more) at once, the rows below
+/* Filling the ring: what the view shows (and a 16-row strip more) at once, the rows below
  * it in spare time (fill_step), or as soon as the view needs them (fill_ensure). pend_y0..
- * pend_y1: the rows not drawn yet, over the window's columns; pend_x: how far the band at
- * pend_y0 (to the next tile row) is drawn, pend_xe its end. */
-static LONG pend_y0, pend_y1, pend_x, pend_xe;
+ * pend_y1: the rows not drawn yet below the view, over the window's columns; pend_x: how far
+ * the 16-row band at pend_y0 is drawn, pend_xe its end. tpend_*: the same above the view (and
+ * follow's strips when it moves up), drawn from their bottom band up. */
 
 static void fill(LONG vx, LONG vy, int mode)
 {
     LONG split;
     c0 = want_c0(vx);
-    r0 = want_r0(vy);
-    split = blit_strips ? r0 + RING_ROWS : (floor_div(vy + band_px[mode] - 1, 16) + 3) * 16;
+    r0 = want_r0(vy, mode);
+    LONG top = blit_strips ? r0 : floor_div(vy, 16) * 16; /* (the rows above the view: later too) */
+    split = blit_strips ? r0 + RING_ROWS : (floor_div(vy + band_px[mode] - 1, 16) + 1) * 16;
     if (split > r0 + RING_ROWS)
         split = r0 + RING_ROWS;
     comp_use_layers(FALSE); /* (prefetch makes them later, where movers are) */
-    strip(c0, r0, c0 + RING_PX, split);
+    ring_put_all(!blit_strips);
+    strip(c0, top, c0 + RING_PX, split);
+    ring_put_all(FALSE);
     comp_use_layers(TRUE);
     pend_y0 = split, pend_y1 = r0 + RING_ROWS;
     pend_x = c0, pend_xe = c0 + RING_PX;
+    tpend_y0 = r0, tpend_y1 = top;
+    tpend_x = c0, tpend_xe = c0 + RING_PX;
 }
 
-/* The next piece of the pending rows (a tile's width of the band); FALSE: none left. */
+/* The next piece of the pending rows (a tile's width of the band, 16 rows: the bands stay as
+ * they are when follow adds rows); FALSE: none left. */
 static BOOL fill_piece(void)
 {
     LONG y1, x;
-    if (pend_y0 < r0)
-        pend_y0 = r0; /* the window moved down: follow drew the rows */
+    if (pend_y0 < r0) /* the window moved down: those rows went, the band is another */
+        pend_y0 = r0, pend_x = c0, pend_xe = c0 + RING_PX;
     if (pend_y1 > r0 + RING_ROWS)
         pend_y1 = r0 + RING_ROWS; /* moved up: those rows went */
     if (pend_y0 >= pend_y1)
         return FALSE;
-    y1 = (floor_div(pend_y0, TILE) + 1) * TILE;
+    y1 = pend_y0 + 16;
     if (y1 > pend_y1)
         y1 = pend_y1;
     x = pend_x > c0 ? pend_x : c0; /* columns left of the window went; follow drew new ones */
@@ -380,16 +424,50 @@ static BOOL fill_piece(void)
     return TRUE;
 }
 
+/* The next piece of the pending rows above the view (the 16-row band at their bottom); FALSE:
+ * none. */
+static BOOL fill_piece_top(void)
+{
+    LONG y0, x;
+    if (tpend_y0 < r0)
+        tpend_y0 = r0; /* the window moved down: those rows went */
+    if (tpend_y1 > r0 + RING_ROWS) /* moved up: those went, the band is another */
+        tpend_y1 = r0 + RING_ROWS, tpend_x = c0, tpend_xe = c0 + RING_PX;
+    if (tpend_y0 >= tpend_y1)
+        return FALSE;
+    y0 = tpend_y1 - 16;
+    if (y0 < tpend_y0)
+        y0 = tpend_y0;
+    x = tpend_x > c0 ? tpend_x : c0;
+    if (x >= tpend_xe || x >= c0 + RING_PX) { /* this band is done: the one above */
+        tpend_y1 = y0;
+        tpend_x = c0, tpend_xe = c0 + RING_PX;
+        return tpend_y0 < tpend_y1;
+    }
+    strip(x, y0, x + COL_STEP, tpend_y1);
+    tpend_x = x + COL_STEP;
+    return TRUE;
+}
+
+static BOOL fill_pending(void)
+{
+    return pend_y0 < pend_y1 || tpend_y0 < tpend_y1;
+}
+
 /* The rows the view shows at (vy, mode) drawn, if any are pending. */
 static void fill_ensure(LONG vy, int mode)
 {
     while (pend_y0 < pend_y1 && pend_y0 < vy + band_px[mode] && fill_piece())
+        ;
+    while (tpend_y0 < tpend_y1 && tpend_y1 > vy && fill_piece_top())
         ;
 }
 
 static void fill_step(ULONG t0, ULONG before)
 {
     while (pend_y0 < pend_y1 && us_since(t0) < PREFETCH_UNTIL_US && display_frames() == before && fill_piece())
+        ;
+    while (tpend_y0 < tpend_y1 && us_since(t0) < PREFETCH_UNTIL_US && display_frames() == before && fill_piece_top())
         ;
 }
 
@@ -620,9 +698,14 @@ static void draw_radar_area(Panel *pn, LONG tx0, LONG ty0, LONG tx1, LONG ty1)
             }
             last_row = row;
         }
-        for (p = 0; p < 8; p++) {
+        for (p = 0; p < 8; p++) { /* (chip RAM: longwords where aligned, half the writes) */
             o = (UWORD *)(pn->plane[p] + o0);
-            for (g = 0; g < ng; g++)
+            g = 0;
+            if (((ULONG)o & 2) && g < ng)
+                o[g] = pw[g][p], g++;
+            for (; g + 1 < ng; g += 2)
+                *(ULONG *)(o + g) = (ULONG)pw[g][p] << 16 | pw[g + 1][p];
+            if (g < ng)
                 o[g] = pw[g][p];
         }
     }
@@ -745,8 +828,10 @@ static void redraw_step_tiles(UWORD i, LONG tx0, LONG ty0, LONG tx1, LONG ty1, c
             BOOL ready;
             if (tx < 0 || ty < 0 || tx >= map_w || ty >= map_h)
                 continue;
-            if ((tx + 1) * TILE <= win.x0 || tx * TILE >= win.x1 || (ty + 1) * TILE <= win.y0 || ty * TILE >= win.y1)
+            if ((tx + 1) * TILE <= win.x0 || tx * TILE >= win.x1 || (ty + 1) * TILE <= win.y0 || ty * TILE >= win.y1) {
+                comp_dirty(tx, ty); /* outside the ring: its composite (if kept) is out of date */
                 continue;
+            }
             ready = box && comp_ready(tx, ty);
             comp_take_step_box(tx, ty, i, box); /* (not made ahead: box's rows composed now) */
             put_tile(tx, ty, comp_get(tx, ty), &win, ready ? box : NULL);
@@ -764,8 +849,10 @@ static void redraw_tiles_box(LONG tx0, LONG ty0, LONG tx1, LONG ty1, const RClip
             BOOL ready;
             if (tx < 0 || ty < 0 || tx >= map_w || ty >= map_h)
                 continue;
-            if ((tx + 1) * TILE <= win.x0 || tx * TILE >= win.x1 || (ty + 1) * TILE <= win.y0 || ty * TILE >= win.y1)
+            if ((tx + 1) * TILE <= win.x0 || tx * TILE >= win.x1 || (ty + 1) * TILE <= win.y0 || ty * TILE >= win.y1) {
+                comp_dirty(tx, ty); /* outside the ring: its composite (if kept) is out of date */
                 continue;
+            }
             ready = box && comp_ready(tx, ty);
             comp_redo_box(tx, ty, ready ? box : NULL); /* (box's rows now, or all of it when it is asked for) */
             if (!comp_fogged(tx, ty)) /* under the fog all over it looks the same */
@@ -817,11 +904,14 @@ static void queue_tile(LONG tx, LONG ty, UWORD old_dir)
         redraw_tiles(tx, ty, tx, ty);
 }
 
-static void drain_fog_queue(void)
+/* (at most FOG_PER_FRAME tiles, and while the frame is younger than FOG_UNTIL_US since t0: at
+ * least one) */
+#define FOG_UNTIL_US 8000
+static void drain_fog_queue(ULONG t0)
 {
     RClip win = { (WORD)c0, (WORD)r0, (WORD)(c0 + RING_PX), (WORD)(r0 + RING_ROWS) };
     int n;
-    for (n = 0; n < FOG_PER_FRAME && fog_q_len; n++) {
+    for (n = 0; n < FOG_PER_FRAME && fog_q_len && (!n || us_since(t0) < FOG_UNTIL_US); n++) {
         ULONG t = fog_queue[fog_q_head];
         LONG tx = (LONG)(t % map_w), ty = (LONG)(t / map_w);
         fog_q_head = (UWORD)((fog_q_head + 1) % FOG_QUEUE);
@@ -1259,7 +1349,7 @@ static void battle_message(int i, const BattleResult *br, int won)
 }
 
 static void update_panel(void);
-static void update_lists(BOOL force);
+static BOOL update_lists(BOOL force);
 static CastleScreenCtx castle_ctx;
 
 /* fheroes2 MUS::FromGround, MUS::FromRace (R_* order). */
@@ -1826,6 +1916,11 @@ static int run_dialog(const DlgSpec *spec)
     struct Window *w = display_window();
     LONG mx, my;
     int result = DLG_NONE;
+    ULONG t_modal = now();
+    if (panel_pending) { /* the panel as it is now, under the dialog */
+        panel_pending = FALSE;
+        update_panel();
+    }
     if (!dialog_layout(&d, spec, (WORD)band_px[view_mode]))
         return DLG_NONE;
     mx = floor_div(view_x, 8) * 8 + d.x; /* byte aligned in the map */
@@ -1895,6 +1990,8 @@ static int run_dialog(const DlgSpec *spec)
     }
     dialog_free(&d);
     fps_reset(); /* the counter measures the map, not the time the dialog waited */
+    modal_us += us_since(t_modal);
+    modal_n++;
     return result;
 }
 
@@ -1960,7 +2057,7 @@ static void center_on(LONG tx, LONG ty)
     want_vy = ty * TILE + TILE / 2 - band_px[view_mode] / 2;
 }
 
-static void update_lists(BOOL force)
+static BOOL update_lists(BOOL force) /* TRUE: drawn (something changed) */
 {
     ListHero lh[LIST_SLOTS];
     ListCastle lc[LIST_SLOTS];
@@ -1996,11 +2093,12 @@ static void update_lists(BOOL force)
     }
     key = key * 31 + (ULONG)(sh + 2) * 17 + (ULONG)(sc + 2);
     if (!force && key == list_key)
-        return;
+        return FALSE;
     if (force)
         panellist_invalidate();
     list_key = key;
     panellist_draw(lh, lc, sh, sc);
+    return TRUE;
 }
 
 static void select_hero(int i)
@@ -2115,7 +2213,16 @@ static void panel_click(int mode, WORD x, WORD y)
 
 static const char *race_names[6] = { "Knight", "Barbarian", "Sorceress", "Warlock", "Wizard", "Necromancer" };
 
+static BOOL update_panel_some(int max_fields);
+
+#define PANEL_ALL 0x7FFF
 static void update_panel(void)
+{
+    update_panel_some(PANEL_ALL);
+}
+
+/* update_panel drawing at most max_fields of the info fields; FALSE: some are left. */
+static BOOL update_panel_some(int max_fields)
 {
     PanelInfo pi;
     char info[32];
@@ -2143,18 +2250,20 @@ static void update_panel(void)
     pi.month = (UWORD)date_month(world.day);
     pi.week = (UWORD)date_week_of_month(world.day);
     pi.day = (UWORD)date_day_of_week(world.day);
-    if (hide_map)
-        update_lists(FALSE); /* empty */
-    else if (world.human < 6) {
+    if (hide_map) {
+        if (update_lists(FALSE) && max_fields < PANEL_ALL) /* empty */
+            return FALSE; /* the fields in the next call */
+    } else if (world.human < 6) {
         int nc, nt;
         for (r = 0; r < RES_COUNT; r++)
             pi.res[r] = world.kingdoms[world.human].res[r]; /* both in fheroes2 resource order */
-        update_lists(FALSE);
+        if (update_lists(FALSE) && max_fields < PANEL_ALL)
+            return FALSE; /* the fields in the next call */
         world_count_castles(&world, world.human, &nc, &nt);
         pi.castles = (UWORD)nc;
         pi.towns = (UWORD)nt;
     }
-    panelinfo_draw(&pi);
+    return panelinfo_draw_some(&pi, max_fields);
 }
 
 /* ---------------------------------------------------------------- boats, the spells, the world view, the puzzle */
@@ -3538,7 +3647,7 @@ static void ai_view(LONG cx, LONG cy, int n)
 {
     LONG vx = cx - SCREEN_W / 2, vy = cy - band_px[view_mode] / 2;
     clamp(&vx, &vy, view_mode);
-    if (labs(want_c0(vx) - c0) >= RING_PX || labs(want_r0(vy) - r0) >= RING_ROWS) {
+    if (labs(want_c0(vx) - c0) >= RING_PX || labs(want_r0(vy, view_mode) - r0) >= RING_ROWS) {
         /* far away: the ring is filled again rather than scrolled there strip by strip */
         blit_begin(FALSE);
         fill(vx, vy, view_mode);
@@ -4218,8 +4327,8 @@ found:
     prof_focus_end();
     {
         ULONG n = stats.frames - walk0.frames, us = stats.us - walk0.us;
-        Printf("walk: %ld frames, %ld late; drawing avg %ld.%ld ms, worst %ld.%ld ms (whole run so far)\nwalk: ms per frame:", n,
-               stats.late - walk0.late, n ? us / n / 1000 : 0, n ? (us / n / 100) % 10 : 0, stats.worst_us / 1000,
+        Printf("walk: %ld frames, %ld late (and %ld with a dialog); drawing avg %ld.%ld ms, worst %ld.%ld ms (whole run so far, dialogs' waits left out)\nwalk: ms per frame:", n,
+               stats.late - walk0.late, stats.modal_late - walk0.modal_late, n ? us / n / 1000 : 0, n ? (us / n / 100) % 10 : 0, stats.worst_us / 1000,
                (stats.worst_us / 100) % 10);
         for (k = 0; k < walked && k < (LONG)(sizeof walk_ms / sizeof walk_ms[0]); k++)
             Printf(" %ld.%ld%s", (LONG)(walk_ms[k] & 0x7FFF) / 10, (LONG)(walk_ms[k] & 0x7FFF) % 10,
@@ -5296,6 +5405,27 @@ static BOOL prefetch_monsters(ULONG t0, ULONG before)
     return TRUE;
 }
 
+/* The animation ticks frame() makes before the heroes' next step (the frames without a step
+ * between: a tick due in the step's own frame waits for the one after; one put off for want of
+ * room may come later than this guesses: then only the time is lost). */
+static ULONG ticks_before_step(void)
+{
+    ULONG tf = hero_speed >= 1 && hero_speed <= 9 ? ai_tile_frames[hero_speed] : 1, c = hero_clock, f = frame_no, n = 0;
+    int j;
+    if (still)
+        return 0;
+    for (j = 1; j < 64; j++) {
+        c += 8;
+        if (c >= tf)
+            break; /* the step's frame */
+        if (j == 1 && anim_pending)
+            n++;
+        if (++f % ANIM_FRAMES == 0)
+            n++;
+    }
+    return n;
+}
+
 /* The walking heroes' next frames (walk(): within a step sprite + 1; the last frame moves the
  * hero onto the next tile, back to the step's first frame, its second if it walks on), their
  * tiles composed ahead; FALSE: out of time. A wrong guess costs only the time: update_mover
@@ -5303,6 +5433,7 @@ static BOOL prefetch_monsters(ULONG t0, ULONG before)
 static BOOL prefetch_steps(ULONG t0, ULONG before)
 {
     int i;
+    ULONG at = anim_tick + ticks_before_step(); /* the animation tick the next step is drawn at */
     for (i = 0; i < world.nheroes && i < MAX_HEROES; i++) {
         Hero *h = &world.heroes[i];
         const Step *st;
@@ -5321,17 +5452,17 @@ static BOOL prefetch_steps(ULONG t0, ULONG before)
         }
         if (h->dir == st->dir && (h->sprite >= 45 || dir_frame0(h->dir) != h->sprite / 9 * 9))
             continue; /* (walk() puts the sprite right first) */
-        if (step_on[i] && step_tick[i] == anim_tick)
+        if (step_on[i] && step_tick[i] == at)
             next = step_pred[i];
         else if (h->dir != st->dir) { /* turning: turn_step changes the direction and the sprite only */
             UBYTE od = h->dir;
             sp = h->sprite;
             turn_step(h, st->dir);
             memset(&next, 0, sizeof next);
-            hero_mover(&world, h, anim_tick, &next);
+            hero_mover(&world, h, at, &next);
             h->sprite = sp, h->dir = od;
             step_pred[i] = next;
-            step_tick[i] = anim_tick;
+            step_tick[i] = at;
             step_on[i] = TRUE;
         } else {
             int16_t ox = h->x, oy = h->y;
@@ -5347,10 +5478,10 @@ static BOOL prefetch_steps(ULONG t0, ULONG before)
             } else
                 h->sprite++;
             memset(&next, 0, sizeof next);
-            hero_mover(&world, h, anim_tick, &next);
+            hero_mover(&world, h, at, &next);
             h->sprite = sp, h->x = ox, h->y = oy;
             step_pred[i] = next;
-            step_tick[i] = anim_tick;
+            step_tick[i] = at;
             step_on[i] = TRUE;
         }
         if (!comp_mover_changed_tiles(&movers[i], &next, &a0, &b0, &a1, &b1))
@@ -5367,10 +5498,10 @@ static BOOL prefetch_steps(ULONG t0, ULONG before)
                 for (t = a0; t <= a1 && ok; t++) {
                     if ((t + 1) * TILE <= c0 || t * TILE >= c0 + RING_PX || (u + 1) * TILE <= r0 || u * TILE >= r0 + RING_ROWS)
                         continue;
-                    if (us_since(t0) >= PREFETCH_UNTIL_US || display_frames() != before)
+                    if (us_since(t0) >= PREFETCH_STEP_UNTIL_US || display_frames() != before)
                         ok = FALSE;
                     else
-                        comp_prepare_step_box(t, u, (UWORD)i, 0, in_box ? &box : NULL);
+                        comp_prepare_step_box(t, u, (UWORD)i, (UWORD)(at - anim_tick), in_box ? &box : NULL);
                 }
             movers[i] = now_m;
             if (moved)
@@ -5421,7 +5552,7 @@ static void prefetch(LONG vx, LONG vy, int mode, ULONG t0, ULONG before)
         return;
     /* the rows a fill left for later (fill_step), after the walking heroes' and the fog's needs */
     fill_step(t0, before);
-    if (pend_y0 < pend_y1)
+    if (fill_pending())
         return;
     if (vx != pf_vx)
         pf_dx = vx > pf_vx ? 1 : -1;
@@ -5476,12 +5607,22 @@ done:
 
 static ULONG t_waited, frames_waited; /* when frame() last saw a display frame begin, and its number */
 
+/* Is a hero of the player walking (walk() moves it on)? */
+static BOOL heroes_walking(void)
+{
+    int i;
+    for (i = 0; i < world.nheroes; i++)
+        if (world.heroes[i].moving)
+            return TRUE;
+    return FALSE;
+}
+
 static void frame(LONG vx, LONG vy, int mode)
 {
     view_x = vx;
     view_y = vy;
     view_mode = mode;
-    ULONG t0 = now(), us, before = display_frames();
+    ULONG t0 = now(), us, before = display_frames(), modal0 = modal_us, modal_n0 = modal_n;
     /* the spare time is counted from the display frame's start: other work may have come
      * between (the computer players' status box); a frame begun since then: none */
     BOOL spare = before == frames_waited;
@@ -5492,16 +5633,31 @@ static void frame(LONG vx, LONG vy, int mode)
     if (mode == M_SPRITE)
         vx = floor_div(vx, 64) * 64; /* no fine horizontal scroll under the sprite panel */
     blit_begin(FALSE);
-    follow(vx, vy);
+    follow(vx, vy, mode);
     blit_end();
-    /* The tiles the fog left, before the walk: what a step reveals waits for the next frame,
-     * which has no step to draw (and its spare time has composed some of them ahead). */
-    drain_fog_queue();
-    /* The heroes' walk: 8 animation frames per tile in ai_tile_frames[hero_speed] display
-     * frames (speed 5: one every HERO_FRAMES frames; 10: a tile per frame). */
-    hero_clock += 8;
     {
         ULONG tf = hero_speed >= 1 && hero_speed <= 9 ? ai_tile_frames[hero_speed] : 1;
+        /* A frame with a hero's step has little room for anything else: the fog's tiles, the
+         * animation tick and the panel go to the frame after (one without a step, at the speeds
+         * that walk a tile in more than 8 frames). */
+        BOOL stepping = hero_clock + 8 >= tf && !in_ai_turn && heroes_walking(), ticked = FALSE;
+        if (!still && ++frame_no % ANIM_FRAMES == 0) /* frames run, not frames passed: deterministic */
+            anim_pending = TRUE;
+        /* the tick in a frame without a step and with room for it; at most ANIM_WAIT_MAX frames late */
+        if (anim_pending && ((!stepping && us_since(tv) < ANIM_ROOM_US) || anim_waited >= ANIM_WAIT_MAX)) {
+            anim_pending = FALSE;
+            anim_waited = 0;
+            animate(vx, vy, mode);
+            ticked = TRUE;
+        } else if (anim_pending)
+            anim_waited++;
+        /* The tiles the fog left, before the walk: what a step reveals waits for the next frame,
+         * which has no step to draw (and its spare time has composed some of them ahead). */
+        if ((!stepping && !ticked) || fog_q_len > FOG_QUEUE / 2)
+            drain_fog_queue(tv);
+        /* The heroes' walk: 8 animation frames per tile in ai_tile_frames[hero_speed] display
+         * frames (speed 5: one every HERO_FRAMES frames; 10: a tile per frame). */
+        hero_clock += 8;
         if (hero_clock >= tf) {
             int i, n = 0;
             for (; hero_clock >= tf && n < 8; n++) {
@@ -5509,12 +5665,16 @@ static void frame(LONG vx, LONG vy, int mode)
                 for (i = 0; i < world.nheroes && !in_ai_turn; i++)
                     walk(i);
             }
-            update_panel();
+            if (stepping)
+                panel_pending = TRUE; /* (a dialog on the way draws it first: run_dialog) */
+            else
+                update_panel();
         }
+        if (!stepping && !ticked && panel_pending && us_since(tv) < PANEL_ROOM_US) /* a field per frame (a text costs a few ms) */
+            panel_pending = !update_panel_some(PANEL_FIELDS_PER_FRAME);
     }
-    if (!still && ++frame_no % ANIM_FRAMES == 0) /* frames run, not frames passed: deterministic */
-        animate(vx, vy, mode);
     us = us_since(t0);
+    us = us > modal_us - modal0 ? us - (modal_us - modal0) : 0; /* not the time a dialog waited for the player */
     prof_end();
     stats.us += us;
     stats.blits += ring.blits - b0;
@@ -5532,14 +5692,17 @@ static void frame(LONG vx, LONG vy, int mode)
     }
     if (spare)
         audio_load_step(tv, MUSIC_LOAD_UNTIL_US); /* a terrain theme being read (music_play_async) */
-    if (display_frames() != before)
+    if (display_frames() != before && modal_n != modal_n0)
+        stats.modal_late++; /* a dialog waited for the player in it */
+    else if (display_frames() != before)
         stats.late++; /* the work did not fit in the frame it started in */
     fps_tick(display_frames() != before);
     stats.frames++;
 #ifdef RING_VERIFY
-    { /* every tile in view whose composite is current and settled against the ring */
+    { /* every tile in view whose composite is current and settled against the ring (the rows
+       * the view shows: those around it may still be pending, see follow) */
         static UBYTE told[256];
-        RClip win = { (WORD)c0, (WORD)r0, (WORD)(c0 + RING_PX), (WORD)(r0 + RING_ROWS) };
+        RClip win = { (WORD)c0, (WORD)vy, (WORD)(c0 + RING_PX), (WORD)(vy + band_px[mode]) };
         LONG tx, ty, n = 0;
         for (ty = floor_div(vy, TILE); ty <= floor_div(vy + band_px[mode] - 1, TILE); ty++)
             for (tx = floor_div(vx, TILE); tx <= floor_div(vx + SCREEN_W - 1, TILE); tx++) {
@@ -5769,7 +5932,7 @@ static void game_close(void)
 {
     if (!game_is_open)
         return;
-    pend_y0 = pend_y1 = 0; /* no rows of this map left to draw */
+    pend_y0 = pend_y1 = tpend_y0 = tpend_y1 = 0; /* no rows of this map left to draw */
     comp_free();
     comp_set_fog(NULL);
     comp_set_marks(NULL);

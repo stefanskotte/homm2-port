@@ -544,20 +544,25 @@ static void remove_main_object(W *w, int start)
     free(done);
 }
 
-/* Build the working tiles from the loaded map (World::LoadMapMP2's tile loop, Tile::Init). */
+/* Build the working tiles from the loaded map (World::LoadMapMP2's tile loop, Tile::Init). One
+ * walk over the tiles: the pool is allocated for the most the capacities can add up to (each
+ * tile's parts and two more), each tile's capacities as the parts need them. */
 static void build(W *w, const Map *m)
 {
     int i, k;
     size_t cap = 0;
+    const MapTile *mt = m->tiles;
+    WTile *t;
 
     w->m = m;
     w->w = m->w, w->h = m->h, w->n = m->w * m->h;
     w->t = xcalloc((size_t)w->n, sizeof(WTile));
     w->next_uid = 0x7F000000u; /* fresh UIDs for parts created here; they only need to be unique */
-    for (i = 0; i < w->n; i++) {
-        const MapTile *mt = &m->tiles[i];
-        WTile *t = &w->t[i];
-        unsigned type = mt->object_type, ng = 0, nt, crck;
+    w->pool = xmalloc(((size_t)m->num_parts + 2 * (size_t)w->n + 1) * sizeof(Part));
+    for (i = 0, t = w->t; i < w->n; i++, mt++, t++) {
+        const MapPart *mp = m->parts + mt->first_part;
+        unsigned type = mt->object_type, ng = 0, nt, crck, np = mt->num_parts;
+        Part *g;
         t->flags = (uint8_t)(mt->terrain < 30 ? WF_WATER : 0);
         /* Thatched Hut is converted to Peasant Hut. */
         if (type == 65)
@@ -566,37 +571,25 @@ static void build(W *w, const Map *m)
             type = OBJ_PEASANT_HUT;
         t->type = (uint16_t)type;
         t->g = (uint32_t)cap;
-        if (mt->num_parts) {
-            const MapPart *mp = m->parts + mt->first_part;
-            while (ng < mt->num_parts && mp[ng].layer != L_TOP)
-                ng++;
-        }
-        nt = mt->num_parts - ng;
-        crck = nt && m->parts[mt->first_part + ng].icn_type == ICN_OBJNCRCK && m->parts[mt->first_part + ng].index == 226;
+        while (ng < np && mp[ng].layer != L_TOP)
+            ng++;
+        nt = np - ng;
+        crck = nt && mp[ng].icn_type == ICN_OBJNCRCK && mp[ng].index == 226;
         t->gcap = (uint8_t)(ng + crck + (water(w, i) || (type >= OBJ_RANDOM_MONSTER && type <= OBJ_RANDOM_MONSTER_VERY_STRONG) ||
                                       type == OBJ_MONSTER || type == OBJ_RANDOM_MONSTER || type == OBJ_HERO));
         t->tcap = (uint8_t)(nt + (type == OBJ_NON_ACTION_OASIS));
         cap += t->gcap + t->tcap;
-    }
-    w->pool = xcalloc(cap ? cap : 1, sizeof(Part));
-    for (i = 0; i < w->n; i++) {
-        const MapTile *mt = &m->tiles[i];
-        WTile *t = &w->t[i];
-        Part *g = GND(w, i);
-        int first_top = 0;
-        if (!mt->num_parts)
+        if (!np)
             continue; /* nothing to copy, no main part */
-        while (first_top < mt->num_parts && m->parts[mt->first_part + first_top].layer != L_TOP)
-            first_top++;
-        for (k = 0; k < mt->num_parts; k++) {
-            const MapPart *mp = &m->parts[mt->first_part + k];
+        g = w->pool + t->g;
+        for (k = 0; k < (int)np; k++, mp++) {
             Part p;
             p.uid = mp->uid, p.icn = mp->icn_type, p.idx = mp->index, p.layer = mp->layer, p.pad = 0;
-            if (mp->layer != L_TOP && obj_part_is_road(mp->icn_type, mp->index))
-                t->flags |= WF_ROAD; /* tile_has_road: the parts as loaded */
-            if (mp->layer != L_TOP) {
+            if (k < (int)ng) {
+                if (obj_part_is_road(mp->icn_type, mp->index))
+                    t->flags |= WF_ROAD; /* tile_has_road: the parts as loaded */
                 g[t->ng++] = p;
-            } else if (k == first_top && mp->icn_type == ICN_OBJNCRCK && mp->index == 226) {
+            } else if (k == (int)ng && crck) {
                 /* Tile::Init: the tile's own top part OBJNCRCK 226 goes to the ground, terrain
                  * layer. mp2.c keeps the tile's own top part first, but cannot tell it from an
                  * addon's when the tile has none; no original map has that case. In the sorted
@@ -620,7 +613,7 @@ static void build(W *w, const Map *m)
 
 /* ---- Passability: Tile::getTileIndependentPassability and friends ---- */
 
-static unsigned part_pass_calc(unsigned icn, unsigned idx, unsigned layer, int *action)
+static __attribute__((noinline)) unsigned part_pass_calc(unsigned icn, unsigned idx, unsigned layer, int *action)
 {
     unsigned type;
     if (icn == ICN_ROAD || icn == ICN_STREAM || icn == ICN_FLAG32)
@@ -666,25 +659,6 @@ static inline unsigned part_pass(const Part *p, int *action)
     if (v & PP_ACTION)
         *action = 1;
     return (v & PP_LAYER) && obj_layer_is_transparent(p->layer) ? DIRECTION_ALL : v & DIRECTION_ALL;
-}
-
-static __attribute__((noinline)) unsigned indep_pass(const W *w, int i)
-{
-    const WTile *t = &w->t[i];
-    const Part *g = GND(w, i) + t->ng;
-    unsigned pass = DIRECTION_ALL;
-    int action = 0, k;
-    if (t->main.icn) {
-        pass &= part_pass(&t->main, &action);
-        if (action)
-            return pass;
-    }
-    for (k = t->ng; k > 0; k--) {
-        pass &= part_pass(--g, &action);
-        if (action)
-            return pass;
-    }
-    return pass;
 }
 
 /* Tile::isAnyTallObjectOnTile: an object here has a top-layer part on the tile above. */
@@ -810,7 +784,7 @@ static int is_detached(const W *w, int i)
 /* is_tall(w, j) is 0 when the tile above j has no top parts (the cheap test first). */
 #define MAYBE_TALL(w, j) ((j) >= (w)->w && (w)->t[(j) - (w)->w].nt && is_tall(w, j))
 
-static __attribute__((noinline)) unsigned update_pass(const W *w, int i, int x, unsigned pass)
+static __attribute__((noinline)) unsigned update_pass(const W *w, const uint16_t *ind, int i, int x, unsigned pass)
 {
     const WTile *t = &w->t[i];
     const Part *g = GND(w, i);
@@ -821,9 +795,9 @@ static __attribute__((noinline)) unsigned update_pass(const W *w, int i, int x, 
     if (pass == 0)
         return 0;
     /* A tall object on the left / right blocks the diagonal moves to the top. */
-    if ((pass & D_TOP_LEFT) && x > 0 && MAYBE_TALL(w, i - 1) && !(indep_pass(w, i - 1) & D_TOP))
+    if ((pass & D_TOP_LEFT) && x > 0 && MAYBE_TALL(w, i - 1) && !(ind[i - 1] & D_TOP))
         pass &= ~(unsigned)D_TOP_LEFT;
-    if ((pass & D_TOP_RIGHT) && x < w->w - 1 && MAYBE_TALL(w, i + 1) && !(indep_pass(w, i + 1) & D_TOP))
+    if ((pass & D_TOP_RIGHT) && x < w->w - 1 && MAYBE_TALL(w, i + 1) && !(ind[i + 1] & D_TOP))
         pass &= ~(unsigned)D_TOP_RIGHT;
 
     ot = t->type;
@@ -851,7 +825,7 @@ static __attribute__((noinline)) unsigned update_pass(const W *w, int i, int x, 
         if (!obj_layer_is_transparent(g[k].layer) && object_exists(w, b, g[k].uid))
             return 0;
     bt = bot->type;
-    if (obj_is_action(bt) && (indep_pass(w, b) & D_TOP))
+    if (obj_is_action(bt) && (ind[b] & D_TOP))
         return pass;
     for (k = valid = 0; k < t->ng; k++)
         if (!is_shadow_part(&g[k]) && g[k].icn != ICN_ROAD && g[k].icn != ICN_STREAM && g[k].icn != ICN_FLAG32)
@@ -867,26 +841,37 @@ static __attribute__((noinline)) unsigned update_pass(const W *w, int i, int x, 
     return pass;
 }
 
-/* Static PF_* flags. A part is "easy" on a transparent layer or as a shadow; the parts are
- * clear when each is easy or a road, stream or flag, summon-clear when each is easy or a flag. */
-static __attribute__((noinline)) unsigned tile_flags(const W *w, int i)
+/* indep_pass and tile_flags in one walk over the parts (a tile with parts): the passability as
+ * indep_pass (the parts from the main one down the ground list, up to an action object's), and
+ * the PF_* flags as tile_flags (all of the parts, in any order). */
+static __attribute__((noinline)) unsigned indep_flags(const W *w, int i, uint16_t *flags)
 {
     const WTile *t = &w->t[i];
-    const Part *p = GND(w, i), *e = p + t->ng;
-    unsigned f = ((t->flags & WF_WATER) ? PF_WATER : 0) | ((t->flags & WF_ROAD) ? PF_ROAD : 0), ty = t->type;
-    int clear = 1, summon = 1;
-    if (t->main.icn)
-        p = &t->main, e = GND(w, i) + t->ng; /* the main part first, then the ground */
-    while (p != e) {
-        unsigned icn = p->icn;
-        if (icn != ICN_FLAG32 && !obj_layer_is_transparent(p->layer) && !obj_part_is_shadow(icn, p->idx)) {
+    const Part *g0 = GND(w, i), *p = g0 + t->ng;
+    unsigned pass = DIRECTION_ALL, ty = t->type, f = ((t->flags & WF_WATER) ? PF_WATER : 0) | ((t->flags & WF_ROAD) ? PF_ROAD : 0);
+    int action = 0, clear = 1, summon = 1;
+    if (t->main.icn) {
+        unsigned icn = t->main.icn;
+        pass &= part_pass(&t->main, &action);
+        if (icn != ICN_FLAG32 && !obj_layer_is_transparent(t->main.layer) && !obj_part_is_shadow(icn, t->main.idx)) {
             summon = 0;
-            if (icn != ICN_ROAD && icn != ICN_STREAM) {
+            if (icn != ICN_ROAD && icn != ICN_STREAM)
                 clear = 0;
-                break;
-            }
         }
-        p = p == &t->main ? GND(w, i) : p + 1;
+    }
+    while (p != g0) {
+        unsigned icn;
+        --p;
+        if (!action)
+            pass &= part_pass(p, &action);
+        else if (!clear)
+            break; /* nothing more to learn */
+        icn = p->icn;
+        if (clear && icn != ICN_FLAG32 && !obj_layer_is_transparent(p->layer) && !obj_part_is_shadow(icn, p->idx)) {
+            summon = 0;
+            if (icn != ICN_ROAD && icn != ICN_STREAM)
+                clear = 0;
+        }
     }
     if (clear)
         f |= PF_PARTS_CLEAR;
@@ -898,7 +883,8 @@ static __attribute__((noinline)) unsigned tile_flags(const W *w, int i)
         f |= PF_BOAT;
     if (ty == OBJ_SHIPWRECK)
         f |= PF_SHIPWRECK;
-    return f;
+    *flags = (uint16_t)f;
+    return pass;
 }
 
 /* The types fix_mp2_type and update_tile_metadata act on (World::ProcessNewMP2Map's loop, with
@@ -1007,59 +993,52 @@ static __attribute__((noinline)) void types_loop(W *w)
     }
 }
 
-static __attribute__((noinline)) void indep_loop(const W *w, uint16_t *pass)
-{
-    const WTile *t = w->t;
-    int i, n = w->n;
-    for (i = 0; i < n; i++, t++)
-        pass[i] = (uint16_t)(empty_tile(t) ? DIRECTION_ALL : indep_pass(w, i));
-}
-
-/* update_pass; for an empty tile only its first part (the tall objects beside it) applies: it
- * has no main part. */
-static __attribute__((noinline)) void update_loop(const W *w, uint16_t *pass)
-{
-    const WTile *t = w->t;
-    int i, x = 0, n = w->n, ww = w->w;
-    for (i = 0; i < n; i++, t++) {
-        unsigned p = pass[i];
-        if (p && empty_tile(t)) {
-            if ((p & D_TOP_LEFT) && x > 0 && MAYBE_TALL(w, i - 1) && !(indep_pass(w, i - 1) & D_TOP))
-                p &= ~(unsigned)D_TOP_LEFT;
-            if ((p & D_TOP_RIGHT) && x < ww - 1 && MAYBE_TALL(w, i + 1) && !(indep_pass(w, i + 1) & D_TOP))
-                p &= ~(unsigned)D_TOP_RIGHT;
-        } else if (p) {
-            /* update_pass returns p as it is for an action object, a tile without a main part or
-             * with one on a transparent layer, unless a tall object beside it acts first */
-            p = update_pass(w, i, x, p);
-        }
-        pass[i] = (uint16_t)p;
-        if (++x == ww)
-            x = 0;
-    }
-}
-
-/* pass |= tile_flags; types = the object types. An empty tile has no parts: they are all clear. */
-static __attribute__((noinline)) void flags_loop(const W *w, uint16_t *pass, uint16_t *types)
+/* indep_flags per tile: ind the passabilities, fl the PF_* flags (types: the object types).
+ * An empty tile has no parts: passable all round, its parts all clear. */
+static __attribute__((noinline)) void indep_loop(const W *w, uint16_t *ind, uint16_t *fl, uint16_t *types)
 {
     const WTile *t = w->t;
     int i, n = w->n;
     for (i = 0; i < n; i++, t++) {
-        unsigned f, ty = t->type;
+        unsigned ty = t->type;
+        if (types)
+            types[i] = (uint16_t)ty;
         if (empty_tile(t)) {
-            f = PF_PARTS_CLEAR | PF_SUMMON_PARTS | ((t->flags & WF_WATER) ? PF_WATER : 0) | ((t->flags & WF_ROAD) ? PF_ROAD : 0);
+            unsigned f = PF_PARTS_CLEAR | PF_SUMMON_PARTS | ((t->flags & WF_WATER) ? PF_WATER : 0) | ((t->flags & WF_ROAD) ? PF_ROAD : 0);
             if (ty == OBJ_COAST || (ty != OBJ_HERO && ty != OBJ_EVENT && !(t->flags & WF_WATER)))
                 f |= PF_DISEMBARK;
             if (ty == OBJ_BOAT)
                 f |= PF_BOAT;
             if (ty == OBJ_SHIPWRECK)
                 f |= PF_SHIPWRECK;
-        } else {
-            f = tile_flags(w, i);
+            ind[i] = DIRECTION_ALL;
+            fl[i] = (uint16_t)f;
+        } else
+            ind[i] = (uint16_t)indep_flags(w, i, &fl[i]);
+    }
+}
+
+/* pass = update_pass of the independent passabilities | the flags; for an empty tile only its
+ * first part (the tall objects beside it) applies: it has no main part. */
+static __attribute__((noinline)) void update_loop(const W *w, const uint16_t *ind, const uint16_t *fl, uint16_t *pass)
+{
+    const WTile *t = w->t;
+    int i, x = 0, n = w->n, ww = w->w;
+    for (i = 0; i < n; i++, t++) {
+        unsigned p = ind[i];
+        if (p && empty_tile(t)) {
+            if ((p & D_TOP_LEFT) && x > 0 && MAYBE_TALL(w, i - 1) && !(ind[i - 1] & D_TOP))
+                p &= ~(unsigned)D_TOP_LEFT;
+            if ((p & D_TOP_RIGHT) && x < ww - 1 && MAYBE_TALL(w, i + 1) && !(ind[i + 1] & D_TOP))
+                p &= ~(unsigned)D_TOP_RIGHT;
+        } else if (p) {
+            /* update_pass returns p as it is for an action object, a tile without a main part or
+             * with one on a transparent layer, unless a tall object beside it acts first */
+            p = update_pass(w, ind, i, x, p);
         }
-        pass[i] = (uint16_t)(pass[i] | f);
-        if (types)
-            types[i] = (uint16_t)ty;
+        pass[i] = (uint16_t)(p | fl[i]);
+        if (++x == ww)
+            x = 0;
     }
 }
 
@@ -1090,9 +1069,12 @@ void pass_compute_ex(const Map *m, uint16_t *pass, uint16_t *types)
      * instruction cache holds 256 bytes: one big loop body was fetched again for every tile),
      * an empty tile done inline, the others by the functions. */
     types_loop(&w);
-    indep_loop(&w, pass);
-    update_loop(&w, pass);
-    flags_loop(&w, pass, types);
+    {
+        uint16_t *ind = xmalloc((size_t)w.n * 2 * sizeof(uint16_t)), *fl = ind + w.n;
+        indep_loop(&w, ind, fl, types);
+        update_loop(&w, ind, fl, pass);
+        free(ind);
+    }
     free(w.t);
     free(w.pool);
 }

@@ -28,9 +28,17 @@ typedef struct {
  * at each column's byte offset. Moves r's row pointers (and rows) on as it goes. */
 void merge_run(MergeRun *r);
 
+/* merge_run over all of a picture's columns in one pass: the first column through r.emask, the
+ * last (when r.n > 1) through elast, the ones between whole. */
+typedef struct {
+    MergeRun r;
+    ULONG elast;
+} MergeRun3;
+void merge_run3(MergeRun3 *r);
+
 /* cpumerge.asm's MR_* offsets */
 typedef char merge_run_offsets_ok[offsetof(MergeRun, n) == 24 && offsetof(MergeRun, emask) == 28 &&
                                   offsetof(MergeRun, rows) == 32 && offsetof(MergeRun, dnext) == 36 &&
-                                  offsetof(MergeRun, inext) == 44 ? 1 : -1];
+                                  offsetof(MergeRun, inext) == 44 && offsetof(MergeRun3, elast) == 48 ? 1 : -1];
 
 #endif

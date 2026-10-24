@@ -20,6 +20,7 @@ typedef struct {
 
 typedef struct {
     UBYTE *bg[8]; /* the background: 8 planes of bpr bytes x h */
+    UBYTE *last;  /* what was copied to the panel last (as bg, the planes back to back) */
     UWORD bpr;
     WORD sx;      /* the box's left edge within them */
     BOOL valid;   /* shown matches the screen */
@@ -179,7 +180,7 @@ BOOL panelinfo_init(UBYTE *const panel[8], UWORD panel_bpr, UBYTE *const mini[8]
             if (d->mini && !mini)
                 continue;
             if (!pass) {
-                total += 8UL * nb * d->h;
+                total += 2 * 8UL * nb * d->h;
                 if (8UL * nb * d->h > biggest)
                     biggest = 8UL * nb * d->h;
                 continue;
@@ -190,6 +191,8 @@ BOOL panelinfo_init(UBYTE *const panel[8], UWORD panel_bpr, UBYTE *const mini[8]
             f->shown[0] = 0;
             for (p = 0; p < 8; p++, m += (ULONG)nb * d->h)
                 f->bg[p] = m;
+            f->last = m;
+            m += 8UL * nb * d->h;
             rect_copy(f->bg, nb, 0, 0, planes[d->mini], plane_bpr[d->mini], (WORD)(b0 * 8), d->y, (WORD)(nb * 8), d->h);
         }
         if (!pass) {
@@ -227,6 +230,8 @@ void panelinfo_invalidate(void)
         fields[i].valid = FALSE;
 }
 
+static int field_budget; /* fields set_field may still draw in this panelinfo_draw_some call */
+
 static void set_field(int i, const char *s)
 {
     const FieldDef *d = &defs[i];
@@ -236,12 +241,38 @@ static void set_field(int i, const char *s)
     int p;
     if (!mem || !f->bg[0] || (f->valid && !strcmp(f->shown, s)))
         return;
+    if (field_budget <= 0) {
+        last_ok = FALSE; /* the rest at the next call */
+        return;
+    }
+    field_budget--;
     for (p = 0; p < 8; p++)
         sp[p] = scratch + (ULONG)p * f->bpr * d->h;
     CopyMem(f->bg[0], scratch, 8UL * f->bpr * d->h); /* the planes lie back to back in both */
     if (*s)
         text_draw_box(sp, f->bpr, f->sx, 0, d->w, d->h, s, d->font, d->colour, d->align);
-    rect_copy(pl, plane_bpr[d->mini], d->x, d->y, sp, f->bpr, f->sx, 0, d->w, d->h);
+    if (!f->valid) /* the panel may hold anything there: all of it */
+        rect_copy(pl, plane_bpr[d->mini], d->x, d->y, sp, f->bpr, f->sx, 0, d->w, d->h);
+    else {
+        /* only the byte columns that changed since the last copy (chip RAM is slow to write:
+         * "Move 1200" to "Move 1100" changes one digit) */
+        const UBYTE *a = scratch, *l = f->last;
+        UWORD r, c, c0 = f->bpr, c1 = 0, rows = (UWORD)(8 * d->h);
+        for (r = 0; r < rows; r++, a += f->bpr, l += f->bpr)
+            for (c = 0; c < f->bpr; c++)
+                if (a[c] != l[c]) {
+                    if (c < c0) c0 = c;
+                    if (c > c1) c1 = c;
+                }
+        if (c0 <= c1) {
+            WORD px0 = (WORD)(c0 * 8), px1 = (WORD)(c1 * 8 + 8);
+            if (px0 < f->sx) px0 = f->sx;
+            if (px1 > f->sx + d->w) px1 = (WORD)(f->sx + d->w);
+            if (px0 < px1)
+                rect_copy(pl, plane_bpr[d->mini], (WORD)(d->x + px0 - f->sx), d->y, sp, f->bpr, px0, 0, (WORD)(px1 - px0), d->h);
+        }
+    }
+    CopyMem(scratch, f->last, 8UL * f->bpr * d->h);
     strncpy(f->shown, s, TEXT_MAX - 1);
     f->shown[TEXT_MAX - 1] = 0;
     f->valid = TRUE;
@@ -298,6 +329,11 @@ static Str *s_abbrev(Str *s, LONG v)
 
 void panelinfo_draw(const PanelInfo *pi)
 {
+    panelinfo_draw_some(pi, 0x7FFF);
+}
+
+BOOL panelinfo_draw_some(const PanelInfo *pi, int max_fields)
+{
     static const UBYTE res_field[6] = { PF_WOOD, PF_MERCURY, PF_ORE, PF_SULFUR, PF_CRYSTAL, PF_GEMS };
     Str s;
     int i;
@@ -306,7 +342,8 @@ void panelinfo_draw(const PanelInfo *pi)
     if (last_ok && last_ai == ai_turn && !memcmp(&pi->move, &last_pi.move, sizeof *pi - offsetof(PanelInfo, move)) &&
         (pi->hero_name != NULL) == (last_pi.hero_name != NULL) && (pi->hero_info != NULL) == (last_pi.hero_info != NULL) &&
         (!pi->hero_name || !strcmp(pi->hero_name, last_name)) && (!pi->hero_info || !strcmp(pi->hero_info, last_info)))
-        return;
+        return TRUE;
+    field_budget = max_fields;
     last_pi = *pi;
     last_ai = ai_turn;
     last_name[0] = last_info[0] = 0;
@@ -341,7 +378,7 @@ void panelinfo_draw(const PanelInfo *pi)
     set_field(PF_HERO_ARMY, s.buf);
 
     if (!planes[1][0])
-        return;
+        return last_ok;
     set_field(UI_NUM_PANEL_FIELDS + MF_HERO_NAME, hero ? pi->hero_name : "");
     s_clear(&s);
     if (hero)
@@ -353,6 +390,7 @@ void panelinfo_draw(const PanelInfo *pi)
     s_num(s_cat(s_clear(&s), "Month "), pi->month);
     set_field(UI_NUM_PANEL_FIELDS + MF_DATE, s_num(s_cat(&s, ", Week "), pi->week)->buf);
     set_field(UI_NUM_PANEL_FIELDS + MF_DAY, s_num(s_cat(s_clear(&s), "Day "), pi->day)->buf);
+    return last_ok;
 }
 
 /* The planes of the status box's save (save) or of the panel. */

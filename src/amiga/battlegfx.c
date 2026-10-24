@@ -230,6 +230,20 @@ static BRect dirty[MAX_RECTS];
 static int ndirty;
 static BRect pend[2][MAX_PEND];
 static int npend[2];
+static int defer; /* frames in a row whose flip waited for the blitter (bgfx_frame) */
+static ULONG defer_px; /* the pixels they changed (only small changes wait: they add up) */
+#define DEFER_PX 40000UL
+/* shade-only changes (shade_fast) and the shading as a bit plane (s_update) */
+static BRect sdirty[MAX_RECTS];
+static int nsdirty;
+static BRect pend7[2][MAX_PEND];
+static int npend7[2];
+static UBYTE *bits_mem, *bit_c, *bit_h, *bit_s; /* covered, shadows, shading: PROW bytes a row */
+#define BITS_PLANE ((ULONG)PROW * BGFX_H + 2 * PAD)
+static BOOL s_all;          /* bit_s to be made afresh everywhere */
+static BRect shade_box;     /* the K_SHADE items' bounding box (bit_s is 0 outside) */
+static BRect s_used;        /* where bit_s may have bits (since it was last cleared whole) */
+static UBYTE tb_opaque[16]; /* TEXTBAR images: 0 not known yet, 1 holes, 2 opaque */
 static BgfxStats stats;
 
 static UBYTE shade_mask[52 * 6], outline_mask[52 * 6]; /* 44 x 52, 6 bytes per row */
@@ -472,25 +486,30 @@ static BOOL bank_load(Bank *b, const char *icn)
     return TRUE;
 }
 
-/* Each row's bits reversed and moved left by the row's padding (srow * 8 - w < 16 bits). The
- * reversed row goes to tmp, zeros after it, so the shift needs no bounds checks. */
+/* Each row's bits reversed and moved left by the row's padding (srow * 8 - w < 16 bits). */
+__attribute__((optimize("no-tree-loop-distribute-patterns"))) /* no memset call a row */
 static void mirror_rows(const UBYTE *s, UBYTE *d, UWORD srow, UWORD w, ULONG rows)
 {
-    UBYTE tmp[256 + 4];
+    /* each output byte from two reversed source bytes, the second one carried to the next
+     * (one table look-up a byte, no copy of the row) */
     UWORD sh = (UWORD)(srow * 8 - w), by = sh >> 3, bi = sh & 7, nb = (UWORD)(8 - bi), i;
-    tmp[srow] = tmp[srow + 1] = tmp[srow + 2] = 0;
     while (rows--) {
-        const UBYTE *e = s + srow;
-        UBYTE *t = tmp, *o = d;
-        for (i = srow; i; i--)
-            *t++ = rev8[*--e];
-        t = tmp + by;
-        if (bi)
-            for (i = srow; i; i--, t++)
-                *o++ = (UBYTE)((t[0] << bi) | (t[1] >> nb));
-        else
-            for (i = srow; i; i--)
-                *o++ = *t++;
+        const UBYTE *e = s + srow - by;
+        UBYTE *o = d;
+        if (!bi)
+            for (i = (UWORD)(srow - by); i; i--)
+                *o++ = rev8[*--e];
+        else {
+            UWORD c = rev8[*--e];
+            for (i = (UWORD)(srow - by - 1); i; i--) {
+                UWORD n = rev8[*--e];
+                *o++ = (UBYTE)((c << bi) | (n >> nb));
+                c = n;
+            }
+            *o++ = (UBYTE)(c << bi);
+        }
+        for (i = by; i; i--)
+            *o++ = 0;
         s += srow;
         d += srow;
     }
@@ -834,11 +853,10 @@ static void put_img_c(UBYTE *buf, const UBYTE *img, const UBYTE *mask, const UBY
 static void put_img(UBYTE *buf, const UBYTE *img, const UBYTE *mask, const UBYTE *shadow, UWORD w, UWORD h,
                     UWORD srow, WORD x, WORD y, WORD colour, const BRect *c)
 {
-    WORD r0 = 0, r1 = (WORD)h, px0, px1, j0, j1, part;
+    WORD r0 = 0, r1 = (WORD)h, px0, px1, j0, j1;
     WORD cx0 = (WORD)(c->x0 & ~15), cx1 = (WORD)(c->x1 & ~15);
     ULONG em0, em1;
     LONG off0;
-    MergeRun mr;
     if (img == NULL && colour >= 0) {
         put_img_c(buf, img, mask, shadow, w, h, srow, x, y, colour, c);
         return;
@@ -861,25 +879,24 @@ static void put_img(UBYTE *buf, const UBYTE *img, const UBYTE *mask, const UBYTE
     if (j0 == j1)
         em0 &= em1;
     off0 = (LONG)j0 * 32 - x;
-    for (part = 0; part < 3; part++) {
-        WORD ca = part == 0 ? j0 : part == 1 ? (WORD)(j0 + 1) : j1, cb = part == 0 ? j0 : part == 1 ? (WORD)(j1 - 1) : j1;
-        LONG off = off0 + 32L * (ca - j0), b = off >= 0 ? off >> 3 : -((7 - off) >> 3);
-        if (ca > cb || (part == 2 && j1 == j0))
-            continue;
-        mr.dest = (ULONG *)(buf + (LONG)(y + r0) * LINE) + ca;
-        mr.dstep = PROW;
-        mr.mask = mask ? mask + (LONG)r0 * srow + b : NULL;
-        mr.img = mask ? img + (LONG)r0 * srow * 8 + b : NULL;
-        mr.shadow = shadow ? shadow + (LONG)r0 * srow + b : NULL;
-        mr.sstep = srow;
-        mr.n = (UWORD)(cb - ca + 1);
-        mr.sh = (UWORD)(off - b * 8);
-        mr.emask = part == 0 ? em0 : part == 2 ? em1 : 0xFFFFFFFFUL;
-        mr.rows = (UWORD)(r1 - r0);
-        mr.dnext = LINE;
-        mr.mnext = srow;
-        mr.inext = (LONG)srow * 8;
-        merge_run(&mr);
+    {
+        LONG b = off0 >= 0 ? off0 >> 3 : -((7 - off0) >> 3);
+        MergeRun3 m3;
+        m3.r.dest = (ULONG *)(buf + (LONG)(y + r0) * LINE) + j0;
+        m3.r.dstep = PROW;
+        m3.r.mask = mask ? mask + (LONG)r0 * srow + b : NULL;
+        m3.r.img = mask ? img + (LONG)r0 * srow * 8 + b : NULL;
+        m3.r.shadow = shadow ? shadow + (LONG)r0 * srow + b : NULL;
+        m3.r.sstep = srow;
+        m3.r.n = (UWORD)(j1 - j0 + 1);
+        m3.r.sh = (UWORD)(off0 - b * 8);
+        m3.r.emask = em0;
+        m3.elast = em1;
+        m3.r.rows = (UWORD)(r1 - r0);
+        m3.r.dnext = LINE;
+        m3.r.mnext = srow;
+        m3.r.inext = (LONG)srow * 8;
+        merge_run3(&m3); /* the left edge, the middle, the right edge in one pass */
     }
 }
 
@@ -1079,6 +1096,48 @@ static void make_hex_shadow(UBYTE *m, int hs)
         rh += 2;
         rx += i == 0 ? 1 : 2;
         rw -= i == 0 ? 2 : 4;
+    }
+}
+
+/* The shading's hexagon (shade_mask) at each of the 32 bit offsets in a longword: 3 longwords a
+ * row. hex_or puts one into a bit plane with a few ORs a row, as or_bits (put_img) would. */
+static ULONG hexpre[32][52][3];
+
+static void hex_prepare(void)
+{
+    int sh, r;
+    for (r = 0; r < 52; r++) {
+        const UBYTE *m = shade_mask + r * 6;
+        ULONG hi = ((ULONG)m[0] << 24) | ((ULONG)m[1] << 16) | ((ULONG)m[2] << 8) | m[3];
+        ULONG lo = ((ULONG)m[4] << 24) | ((ULONG)m[5] << 16);
+        for (sh = 0; sh < 32; sh++) {
+            hexpre[sh][r][0] = hi >> sh;
+            hexpre[sh][r][1] = sh ? (hi << (32 - sh)) | (lo >> sh) : lo;
+            hexpre[sh][r][2] = sh ? lo << (32 - sh) : 0;
+        }
+    }
+}
+
+/* The hexagon at (x, y) ORed into bit plane pl (PROW bytes a row), clipped to c (x 32-aligned). */
+static void hex_or(UBYTE *pl, WORD x, WORD y, const BRect *c)
+{
+    WORD r0 = 0, r1 = 52, r, col0 = (WORD)(x >> 5), k0 = 0, k1 = 3;
+    const ULONG (*pre)[3] = hexpre[x & 31];
+    if (y < c->y0)
+        r0 = (WORD)(c->y0 - y);
+    if (y + r1 > c->y1)
+        r1 = (WORD)(c->y1 - y);
+    if (col0 < (c->x0 >> 5))
+        k0 = (WORD)((c->x0 >> 5) - col0);
+    if (col0 + 3 > (c->x1 >> 5))
+        k1 = (WORD)((c->x1 >> 5) - col0);
+    if (r0 >= r1 || k0 >= k1)
+        return;
+    for (r = r0; r < r1; r++) {
+        ULONG *d = (ULONG *)(pl + (LONG)(y + r) * PROW) + col0;
+        WORD k;
+        for (k = k0; k < k1; k++)
+            d[k] |= pre[r][k];
     }
 }
 
@@ -1994,6 +2053,7 @@ static void build_items(void)
         }
     }
     /* RedrawCover: reachable cells, the bridge, the cursor */
+    shade_box.x0 = shade_box.x1 = 0;
     for (i = 0; i < BATTLE_CELLS; i++)
         if (shade[i] && i != cursor_cell) {
             Item *it = add_item(under, &nunder, K_SHADE, i);
@@ -2002,6 +2062,10 @@ static void build_items(void)
                 break;
             bgfx_cell_pos(i, &x, &y);
             item_img(it, &shade_img, x, y, FALSE, -1);
+            if (shade_box.x0 >= shade_box.x1)
+                shade_box = it->r;
+            else
+                rect_union(&shade_box, &it->r);
         }
     if (bscene.siege && b_castle.n > 24 && (bridge_frame >= 0 || siege_st.bridge != 0)) {
         int k = bridge_frame >= 0 ? bridge_frame : siege_st.bridge == 2 ? 24 : 21;
@@ -2013,8 +2077,17 @@ static void build_items(void)
         Item *it = add_item(under, &nunder, K_CURSOR, cursor_cell);
         WORD x, y;
         bgfx_cell_pos(cursor_cell, &x, &y);
-        if (it)
+        if (it) {
             item_img(it, &outline_img, x, y, FALSE, -1);
+            /* the hexagon's outline (CMBTMISC 0, a row lower) is in the rectangle too, or its
+             * bottom row stays behind when the cursor moves on */
+            if (b_misc.n && b_misc.img[0].w) {
+                BRect o;
+                o.x0 = x, o.y0 = (WORD)(y + 1);
+                o.x1 = (WORD)(x + b_misc.img[0].w), o.y1 = (WORD)(y + 1 + b_misc.img[0].h);
+                rect_union(&it->r, &o);
+            }
+        }
     }
     /* RedrawKilled */
     for (i = 0; i < nunits; i++)
@@ -2115,6 +2188,98 @@ static void build_items(void)
     add_effects();
 }
 
+/* K_CONTOUR's outline: the transparent pixels next to opaque ones, computed per row from the
+ * mask (the image's mask size), NULL if none. The last one is kept (the current unit's contour
+ * is drawn again and again in the cycling colours): not to be freed. */
+static struct {
+    const UBYTE *mask; /* what it was made from */
+    UBYTE *tmp;
+} ccont;
+
+static void contour_free(void)
+{
+    FreeVec(ccont.tmp);
+    ccont.tmp = NULL;
+    ccont.mask = NULL;
+}
+
+static const UBYTE *contour_mask(const Item *it)
+{
+    const UBYTE *img, *mask, *shadow;
+    Img *im = (Img *)it->im;
+    UBYTE *tmp;
+    ULONG ps;
+    UWORD r, k, nw;
+    img_view(im, it->flip, &img, &mask, &shadow);
+    if (!mask)
+        return NULL;
+    if (ccont.tmp && ccont.mask == mask)
+        return ccont.tmp;
+    contour_free();
+    nw = (UWORD)(im->srow >> 1);
+    ps = (ULONG)im->srow * im->h;
+    if (!(tmp = AllocVec(ps + 4, MEMF_ANY)))
+        return NULL;
+    ccont.tmp = tmp, ccont.mask = mask;
+    for (r = 0; r < im->h; r++) {
+        const UWORD *m = (const UWORD *)(mask + (ULONG)r * im->srow);
+        const UWORD *up = r ? (const UWORD *)(mask + (ULONG)(r - 1) * im->srow) : NULL;
+        const UWORD *dn = r + 1 < im->h ? (const UWORD *)(mask + (ULONG)(r + 1) * im->srow) : NULL;
+        UWORD *o = (UWORD *)(tmp + (ULONG)r * im->srow);
+        for (k = 0; k < nw; k++) {
+            UWORD v = m[k], n = (UWORD)((v << 1) | (v >> 1));
+            if (k)
+                n |= (UWORD)(m[k - 1] << 15);
+            if (k + 1 < nw)
+                n |= (UWORD)(m[k + 1] >> 15);
+            if (up)
+                n |= up[k];
+            if (dn)
+                n |= dn[k];
+            o[k] = (UWORD)(n & ~v);
+        }
+        /* only inside the sprite's box */
+        if (im->w & 15)
+            o[nw - 1] &= (UWORD)(0xFFFF << (16 - (im->w & 15)));
+    }
+    return tmp;
+}
+
+/* The troop counts: the bar with its number on it, kept per unit as a picture (text_draw_clip
+ * converts its rows to chunky pixels and back, every time). Only on a bar without holes: the
+ * number's pixels (its shadow takes the colour under it) are then all on the bar's. */
+#define COUNT_BYTES 512
+static BOOL tb_is_opaque(const Img *im);
+static struct {
+    const Img *bar;
+    char text[8];
+    UBYTE pix[COUNT_BYTES];
+} ccache[BGFX_MAX_UNITS];
+
+static BOOL count_cached(const Item *it, const BRect *c)
+{
+    const Img *bar = it->im;
+    int u = it->key & 127;
+    ULONG n = (ULONG)bar->srow * 8 * bar->h;
+    if (u >= BGFX_MAX_UNITS || n > COUNT_BYTES || !bar->img || bar->native_flip || !tb_is_opaque(bar))
+        return FALSE;
+    if (ccache[u].bar != bar || strcmp(ccache[u].text, it->text)) {
+        UBYTE *pl[8];
+        TextClip tc;
+        int p;
+        CopyMem(bar->img, ccache[u].pix, n);
+        for (p = 0; p < 8; p++)
+            pl[p] = ccache[u].pix + p * bar->srow;
+        tc.x0 = 0, tc.y0 = 0, tc.x1 = (WORD)bar->w, tc.y1 = (WORD)bar->h;
+        text_draw_clip(pl, (UWORD)(bar->srow * 8), &tc, (WORD)((bar->w - (WORD)text_width(it->text, UI_FONT_SMALL)) / 2), 2,
+                       it->text, UI_FONT_SMALL, UI_TEXT_WHITE);
+        ccache[u].bar = bar;
+        strcpy(ccache[u].text, it->text);
+    }
+    put_img(comp, ccache[u].pix, bar->mask, NULL, bar->w, bar->h, bar->srow, it->x, it->y, -1, c);
+    return TRUE;
+}
+
 static void draw_item(const Item *it, const BRect *c)
 {
     if (it->kind == K_FX || it->kind == K_BOLT) {
@@ -2135,42 +2300,11 @@ static void draw_item(const Item *it, const BRect *c)
         return;
     }
     if (it->kind == K_CONTOUR) {
-        /* outline: transparent pixels next to opaque ones, computed per row from the mask */
-        const UBYTE *img, *mask, *shadow;
-        Img *im = (Img *)it->im;
-        UBYTE *tmp;
-        ULONG ps;
-        UWORD r, k, nw;
-        img_view(im, it->flip, &img, &mask, &shadow);
-        if (!mask)
+        const Img *im = it->im;
+        const UBYTE *tmp = contour_mask(it);
+        if (!tmp)
             return;
-        nw = (UWORD)(im->srow >> 1);
-        ps = (ULONG)im->srow * im->h;
-        if (!(tmp = AllocVec(ps + 4, MEMF_ANY)))
-            return;
-        for (r = 0; r < im->h; r++) {
-            const UWORD *m = (const UWORD *)(mask + (ULONG)r * im->srow);
-            const UWORD *up = r ? (const UWORD *)(mask + (ULONG)(r - 1) * im->srow) : NULL;
-            const UWORD *dn = r + 1 < im->h ? (const UWORD *)(mask + (ULONG)(r + 1) * im->srow) : NULL;
-            UWORD *o = (UWORD *)(tmp + (ULONG)r * im->srow);
-            for (k = 0; k < nw; k++) {
-                UWORD v = m[k], n = (UWORD)((v << 1) | (v >> 1));
-                if (k)
-                    n |= (UWORD)(m[k - 1] << 15);
-                if (k + 1 < nw)
-                    n |= (UWORD)(m[k + 1] >> 15);
-                if (up)
-                    n |= up[k];
-                if (dn)
-                    n |= dn[k];
-                o[k] = (UWORD)(n & ~v);
-            }
-            /* only inside the sprite's box */
-            if (im->w & 15)
-                o[nw - 1] &= (UWORD)(0xFFFF << (16 - (im->w & 15)));
-        }
         put_img(comp, NULL, tmp, NULL, im->w, im->h, im->srow, it->x, it->y, it->colour, c);
-        FreeVec(tmp);
         return;
     }
     if (it->kind == K_SHADE || it->kind == K_CURSOR) {
@@ -2179,6 +2313,8 @@ static void draw_item(const Item *it, const BRect *c)
             draw_img(comp, &b_misc.img[0], it->x, (WORD)(it->y + 1), FALSE, cursor_colour, c);
         return;
     }
+    if (it->kind == K_COUNT && it->text[0] && count_cached(it, c))
+        return;
     draw_img(comp, (Img *)it->im, it->x, it->y, it->flip, it->colour, c);
     if (it->kind == K_COUNT && it->text[0]) {
         UBYTE *pl[8];
@@ -2196,16 +2332,265 @@ static void draw_item(const Item *it, const BRect *c)
 }
 
 /* The background and the items in r (x 32-aligned). */
+/* The shading: bit_s (all the K_SHADE hexagons) ORed into plane 7, instead of the hexagons
+ * one by one (the reference composition of the verification build draws them). */
+static BOOL use_s(void)
+{
+    return bits_mem != NULL;
+}
+
+static void or_s(const BRect *rr)
+{
+    BRect t = *rr, *r = &t;
+    WORD y, j, n;
+    if (!use_s() || !rect_and(&t, &shade_box))
+        return;
+    t.x0 = (WORD)(t.x0 & ~31); /* rr is 32-aligned: so is t */
+    t.x1 = (WORD)((t.x1 + 31) & ~31);
+    n = (WORD)((r->x1 - r->x0) >> 5);
+    for (y = r->y0; y < r->y1; y++) {
+        const ULONG *sp = (const ULONG *)(bit_s + (ULONG)y * PROW + (r->x0 >> 3));
+        ULONG *d = (ULONG *)(comp + (ULONG)y * LINE + 7 * PROW + (r->x0 >> 3));
+        for (j = n; j > 0; j--)
+            *d++ |= *sp++;
+    }
+}
+
+/* bit_s in r (x 32-aligned) made afresh from the K_SHADE items */
+/* no memset calls for the short rows (gcc turns the loop into one per row) */
+__attribute__((optimize("no-tree-loop-distribute-patterns")))
+static void s_update(const BRect *r)
+{
+    WORD y, j, n = (WORD)((r->x1 - r->x0) >> 5);
+    int i;
+    if (!bits_mem)
+        return;
+    for (y = r->y0; y < r->y1; y++) {
+        ULONG *sp = (ULONG *)(bit_s + (ULONG)y * PROW + (r->x0 >> 3));
+        for (j = n; j > 0; j--)
+            *sp++ = 0;
+    }
+    for (i = 0; i < nunder; i++)
+        if (under[i].kind == K_SHADE && rect_hit(&under[i].r, r)) {
+            hex_or(bit_s, under[i].x, under[i].y, r);
+            if (s_used.x0 >= s_used.x1)
+                s_used = under[i].r;
+            else
+                rect_union(&s_used, &under[i].r);
+        }
+}
+
 static void compose_part(const BRect *r)
 {
     int i;
     copy_rect(comp, bg, r);
+    or_s(r);
     for (i = 0; i < nunder; i++)
-        if (rect_hit(&under[i].r, r))
+        if (rect_hit(&under[i].r, r) && !(under[i].kind == K_SHADE && use_s()))
             draw_item(&under[i], r);
     for (i = 0; i < nitems; i++)
         if (rect_hit(&items[i].r, r))
             draw_item(&items[i], r);
+}
+
+
+/* ---------------------------------------------------------------- shade-only changes
+ *
+ * The reachable cells' shading (K_SHADE) only sets plane 7 (a shadow), under everything but the
+ * background. Every later drawing either replaces a pixel (an image through its mask, a fill
+ * through a mask) or sets plane 7 (a shadow), so in a composed rectangle
+ *   plane 7 = covered ? (as now) : background | shade | shadows,
+ * covered being any mask after the shading, shadows all their shadows; planes 0..6 do not
+ * depend on the shading. When only shading changed in a rectangle (sdirty), plane 7 is
+ * recomputed from these three bit planes instead of composing it again, and only plane 7 goes
+ * to the chip buffers (pend7). Rectangles with drawing that is not of that kind (a unit effect,
+ * the bolts, a troop count on a bar with holes, the overlay, the death wave) are composed. */
+
+static void smark(const BRect *r) { add_rect(sdirty, &nsdirty, MAX_RECTS, *r); }
+
+/* OR a bit image (srow bytes a row, h rows) at (x, y) into a bit plane (PROW bytes a row),
+ * clipped as put_img: put_img's merge_run3 call with the bits as a "shadow" and no plane step
+ * (the shadow goes to plane 7 of the destination: 7 plane steps of 0 on). */
+static void or_bits(UBYTE *pl, const UBYTE *src, UWORD h, UWORD srow, WORD x, WORD y, const BRect *c)
+{
+    WORD r0 = 0, r1 = (WORD)h, px0, px1, j0, j1;
+    WORD cx0 = (WORD)(c->x0 & ~15), cx1 = (WORD)(c->x1 & ~15);
+    ULONG em0, em1;
+    LONG off0;
+    if (y < c->y0)
+        r0 = (WORD)(c->y0 - y);
+    if (y + r1 > c->y1)
+        r1 = (WORD)(c->y1 - y);
+    px0 = x > cx0 ? x : cx0;
+    px1 = x + (WORD)(srow * 8) < cx1 ? (WORD)(x + srow * 8) : cx1;
+    if (r0 >= r1 || px0 >= px1)
+        return;
+    j0 = (WORD)(px0 >> 5), j1 = (WORD)((px1 - 1) >> 5);
+    em0 = 0xFFFFFFFFUL >> (px0 & 31);
+    em1 = 0xFFFFFFFFUL << (31 - ((px1 - 1) & 31));
+    if (j0 == j1)
+        em0 &= em1;
+    off0 = (LONG)j0 * 32 - x;
+    {
+        LONG b = off0 >= 0 ? off0 >> 3 : -((7 - off0) >> 3);
+        MergeRun3 m3;
+        m3.r.dest = (ULONG *)(pl + (LONG)(y + r0) * PROW) + j0;
+        m3.r.dstep = 0;
+        m3.r.mask = NULL;
+        m3.r.img = NULL;
+        m3.r.shadow = src + (LONG)r0 * srow + b;
+        m3.r.sstep = srow;
+        m3.r.n = (UWORD)(j1 - j0 + 1);
+        m3.r.sh = (UWORD)(off0 - b * 8);
+        m3.r.emask = em0;
+        m3.elast = em1;
+        m3.r.rows = (UWORD)(r1 - r0);
+        m3.r.dnext = PROW;
+        m3.r.mnext = srow;
+        m3.r.inext = 0;
+        merge_run3(&m3);
+    }
+}
+
+/* An image's mask into covered, its shadow into shadows (draw_img's drawing). */
+static void img_bits(const Img *im, WORD x, WORD y, BOOL flip, WORD colour, const BRect *c)
+{
+    const UBYTE *img, *mask, *shadow;
+    if (!im || !im->w)
+        return;
+    img_view((Img *)im, flip, &img, &mask, &shadow);
+    if (mask)
+        or_bits(bit_c, mask, im->h, im->srow, x, y, c);
+    if (colour < 0 && shadow)
+        or_bits(bit_h, shadow, im->h, im->srow, x, y, c);
+}
+
+static BOOL tb_is_opaque(const Img *im)
+{
+    int i = (int)(im - b_textbar.img), r, k;
+    if (i < 0 || i >= b_textbar.n || i >= 16 || !im->mask)
+        return FALSE;
+    if (!tb_opaque[i]) {
+        tb_opaque[i] = 2;
+        for (r = 0; r < im->h && tb_opaque[i] == 2; r++)
+            for (k = 0; k < im->w; k++)
+                if (!(im->mask[(ULONG)r * im->srow + (k >> 3)] & (0x80 >> (k & 7)))) {
+                    tb_opaque[i] = 1;
+                    break;
+                }
+    }
+    return tb_opaque[i] == 2;
+}
+
+/* Can the items in r be put into the bit planes? */
+static BOOL shade_simple(const Item *it, const BRect *r)
+{
+    if (!rect_hit(&it->r, r))
+        return TRUE;
+    switch (it->kind) {
+    case K_UNIT:
+    case K_DEAD:
+        return units[it->ui].ufx == UFX_NONE;
+    case K_MISSILE:
+        return !missile.bolt;
+    case K_BOLT:
+        return FALSE;
+    case K_COUNT:
+        return !it->text[0] || tb_is_opaque(it->im);
+    default:
+        return TRUE;
+    }
+}
+
+static void item_bits(const Item *it, const BRect *r)
+{
+    BRect cc = *r;
+    if (!rect_hit(&it->r, r))
+        return;
+    switch (it->kind) {
+    case K_SHADE: /* in bit_s already */
+        return;
+    case K_CURSOR:
+        or_bits(bit_h, it->im->shadow, 52, 6, it->x, it->y, r);
+        if (b_misc.n)
+            img_bits(&b_misc.img[0], it->x, (WORD)(it->y + 1), FALSE, cursor_colour, r);
+        return;
+    case K_CONTOUR: {
+        const UBYTE *tmp = contour_mask(it);
+        if (tmp)
+            or_bits(bit_c, tmp, it->im->h, it->im->srow, it->x, it->y, r);
+        return;
+    }
+    case K_FX:
+        if (it->clip_on && !rect_and(&cc, &it->clip))
+            return;
+        /* fall through */
+    default:
+        img_bits(it->im, it->x, it->y, it->flip, it->colour, &cc);
+        return;
+    }
+}
+
+/* Can a change of the shading only in r be done by shade_fast? */
+static BOOL shade_ok(const BRect *r)
+{
+    int i;
+    if (!bits_mem || wave_strength || (overlay.on && rect_hit(&overlay.r, r)))
+        return FALSE;
+    for (i = 0; i < nunder; i++)
+        if (!shade_simple(&under[i], r))
+            return FALSE;
+    for (i = 0; i < nitems; i++)
+        if (!shade_simple(&items[i], r))
+            return FALSE;
+    return TRUE;
+}
+
+/* Plane 7 of the composite in r (x 32-aligned) afresh for a change of the shading only. */
+static void shade_fast(const BRect *r)
+{
+    WORD y, j, n = (WORD)((r->x1 - r->x0) >> 5);
+    int i;
+    for (y = r->y0; y < r->y1; y++) {
+        ULONG o = (ULONG)y * PROW + (r->x0 >> 3);
+        ULONG *c = (ULONG *)(bit_c + o), *h = (ULONG *)(bit_h + o);
+        for (j = n; j > 0; j--)
+            *c++ = 0, *h++ = 0;
+    }
+    for (i = 0; i < nunder; i++)
+        item_bits(&under[i], r);
+    for (i = 0; i < nitems; i++)
+        item_bits(&items[i], r);
+    for (y = r->y0; y < r->y1; y++) {
+        ULONG o = (ULONG)y * PROW + (r->x0 >> 3), q = (ULONG)y * LINE + 7 * PROW + (r->x0 >> 3);
+        const ULONG *c = (const ULONG *)(bit_c + o), *h = (const ULONG *)(bit_h + o), *sp = (const ULONG *)(bit_s + o);
+        const ULONG *b = (const ULONG *)(bg + q);
+        ULONG *d = (ULONG *)(comp + q);
+        for (j = n; j > 0; j--) {
+            ULONG cv = *c++;
+            *d = (*d & cv) | (~cv & (*b++ | *sp++ | *h++));
+            d++;
+        }
+    }
+    stats.rects++;
+    stats.pixels += (ULONG)(r->x1 - r->x0) * (r->y1 - r->y0);
+}
+
+/* Plane 7 of rectangle r (x 32-aligned) of the composite into chip buffer b. */
+static void to_chip7(int b, const BRect *r)
+{
+    WORD y, i, n = (WORD)((r->x1 - r->x0) >> 5);
+    ULONG off = (ULONG)r->y0 * LINE + 7 * PROW + (r->x0 >> 3);
+    for (y = r->y0; y < r->y1; y++, off += LINE) {
+        const ULONG *s = (const ULONG *)(comp + off);
+        ULONG *d = (ULONG *)(chip[b] + off);
+        for (i = n; i >= 4; i -= 4) {
+            d[0] = s[0], d[1] = s[1], d[2] = s[2], d[3] = s[3];
+            d += 4, s += 4;
+        }
+        while (i-- > 0)
+            *d++ = *s++;
+    }
 }
 
 static void compose(const BRect *r)
@@ -2274,9 +2659,10 @@ static void diff_items(void)
             }
             if (!p->valid || p->sig != it->sig || p->r.x0 != it->r.x0 || p->r.y0 != it->r.y0 || p->r.x1 != it->r.x1 ||
                 p->r.y1 != it->r.y1) {
+                void (*mk)(const BRect *) = it->kind == K_SHADE ? smark : mark;
                 if (p->valid)
-                    mark(&p->r);
-                mark(&it->r);
+                    mk(&p->r);
+                mk(&it->r);
                 p->valid = 1;
                 p->sig = it->sig;
                 p->r = it->r;
@@ -2296,7 +2682,10 @@ static void diff_items(void)
             ngone++;
         }
     for (i = 0; i < ngone; i++) {
-        mark(&prev[gone[i]].r);
+        if (gone[i] >> 7 == K_SHADE)
+            smark(&prev[gone[i]].r);
+        else
+            mark(&prev[gone[i]].r);
         prev[gone[i]].valid = 0;
     }
     /* the valid keys are the ones seen; seen is cleared for the next frame */
@@ -2322,6 +2711,10 @@ static UWORD scroll_bits(UWORD d)
 
 /* The copper list for buf's field, written straight (no cop_move calls: two lists a frame).
  * It always fits: about 620 moves with the whole palette, COP_WORDS 1300. */
+/* bgfx_show's lists, while both buffers are still all colour 0: no bitplanes (the same
+ * picture, COLOR00), so that the first frame's copy into chip RAM is not slowed by the display's
+ * fetch. */
+static BOOL planes_off;
 #define CM(reg, val) (c[0] = (UWORD)(reg), c[1] = (UWORD)(val), c += 2)
 #define CP(reg, ptr) (c[0] = (UWORD)(reg), c[1] = (UWORD)((ULONG)(ptr) >> 16), c[2] = (UWORD)((reg) + 2), c[3] = (UWORD)(ULONG)(ptr), c += 4)
 static void build_list(UWORD *list, UBYTE *buf, int field)
@@ -2342,7 +2735,7 @@ static void build_list(UWORD *list, UBYTE *buf, int field)
     else if (shake_y < 0)
         up = (-shake_y) & ~1;
     CM(R_FMODE, 0x000F);
-    CM(R_BPLCON0, DISP_BPLCON0);
+    CM(R_BPLCON0, planes_off ? DISP_BPLCON0_OFF : DISP_BPLCON0);
     CM(R_BPLCON1, scroll_bits(d));
     CM(R_BPLCON2, 0x0224);
     CM(R_BPLCON3, 0x0C80);
@@ -2451,8 +2844,10 @@ BOOL bgfx_open(const char *dir, const UBYTE *pal_rgb, BOOL pointer)
     if (!text_load(dir))
         return FALSE;
     for (b = 0; b < 2; b++) {
-        /* AllocMem: the 64-bit fetch needs 8-byte aligned bitplanes */
-        if (!(chip_mem[b] = AllocMem(BUF_BYTES + 16, MEMF_CHIP | MEMF_CLEAR)))
+        /* AllocMem: the 64-bit fetch needs 8-byte aligned bitplanes. Not cleared (about 160 ms
+         * of CPU writes to chip RAM): bgfx_show's lists show no bitplanes, and the first frame
+         * fills both buffers whole before either is shown. */
+        if (!(chip_mem[b] = AllocMem(BUF_BYTES + 16, MEMF_CHIP)))
             return FALSE;
         chip[b] = chip_mem[b];
         if (!(fast_mem[b] = AllocVec(BUF_BYTES + 2 * PAD, MEMF_ANY | MEMF_CLEAR)))
@@ -2466,6 +2861,15 @@ BOOL bgfx_open(const char *dir, const UBYTE *pal_rgb, BOOL pointer)
     }
     bg = fast_mem[0] + PAD;
     comp = fast_mem[1] + PAD;
+    /* shade_fast's bit planes (without them every change is composed) */
+    s_used.x0 = s_used.x1 = 0;
+    if ((bits_mem = AllocVec(3 * BITS_PLANE, MEMF_ANY | MEMF_CLEAR))) {
+        bit_c = bits_mem + PAD;
+        bit_h = bit_c + BITS_PLANE;
+        bit_s = bit_h + BITS_PLANE;
+    }
+    memset(tb_opaque, 0, sizeof tb_opaque);
+    memset(ccache, 0, sizeof ccache);
     if (!(null_sprite_mem = AllocMem(64, MEMF_CHIP | MEMF_CLEAR)))
         return FALSE;
     null_sprite = (UWORD *)null_sprite_mem;
@@ -2490,6 +2894,7 @@ BOOL bgfx_open(const char *dir, const UBYTE *pal_rgb, BOOL pointer)
 static void free_scene(void)
 {
     int i;
+    contour_free(); /* made from the banks' masks */
     for (i = 0; i < BATTLE_MONSTERS; i++)
         if (mons[i].loaded)
             mon_free(&mons[i]);
@@ -2535,6 +2940,8 @@ void bgfx_close(void)
     if (null_sprite_mem)
         FreeMem(null_sprite_mem, 64);
     null_sprite_mem = NULL;
+    FreeVec(bits_mem);
+    bits_mem = NULL;
 }
 
 BOOL bgfx_set_scene(const BgfxScene *s, const BgfxUnitDesc *ud, int n)
@@ -2633,6 +3040,8 @@ BOOL bgfx_set_scene(const BgfxScene *s, const BgfxUnitDesc *ud, int n)
     cursor_cell = current_unit = -1;
     missile.on = FALSE;
     make_hex_shadow(shade_mask, bscene.grid ? 1 : 2); /* DrawHexagonShadow(4, grid ? 1 : 2) */
+    hex_prepare();
+    s_all = TRUE;
     memset(&shade_img, 0, sizeof shade_img);
     shade_img.w = 44, shade_img.h = 52, shade_img.srow = 6, shade_img.shadow = shade_mask;
     /* the cursor: shaded like fheroes2's DrawHexagonShadow(2, 1), and outlined so it shows on shaded cells */
@@ -2645,6 +3054,8 @@ BOOL bgfx_set_scene(const BgfxScene *s, const BgfxUnitDesc *ud, int n)
     memset(prev, 0, sizeof prev);
     nvkeys = 0;
     ndirty = npend[0] = npend[1] = 0;
+    nsdirty = npend7[0] = npend7[1] = 0;
+    defer = 0, defer_px = 0;
     mark(&screen_rect);
     return ok;
 }
@@ -2655,6 +3066,8 @@ void bgfx_set_grid(BOOL on)
         return;
     bscene.grid = (UBYTE)(on != 0);
     make_hex_shadow(shade_mask, bscene.grid ? 1 : 2);
+    hex_prepare();
+    s_all = TRUE;
     build_background();
     mark(&screen_rect);
 }
@@ -2663,8 +3076,10 @@ void bgfx_show(void)
 {
     display_palette(palette);
     lp = back ^ 1;
+    planes_off = TRUE;
     build_list(lists[lp][0], chip[back ^ 1], 0);
     build_list(lists[lp][1], chip[back ^ 1], 1);
+    planes_off = FALSE;
     cop_sig[lp] = copper_sig();
     display_show(lists[lp][0], lists[lp][1]);
     frame_at = shown_at = display_frames();
@@ -2738,28 +3153,38 @@ static void update(ULONG t)
  * (steal_catch_up). What does not fit the list stays pending. */
 #define BQ_BAND 32
 static BRect bq_rect[BQ_MAX];
+static UBYTE bq_p7[BQ_MAX]; /* the job copies plane 7 only (pend7) */
 static void catch_up(int front)
 {
-    int i, k = 0;
+    int i, k, l;
     bq_reset();
-    for (i = 0; i < npend[back]; i++) {
-        BRect r = pend[back][i];
-        WORD y;
-        for (y = r.y0; y < r.y1; y += BQ_BAND) {
-            BRect b = r;
-            b.y0 = y;
-            if (b.y1 > y + BQ_BAND)
-                b.y1 = (WORD)(y + BQ_BAND);
-            if (bq.n >= BQ_MAX)
-                break;
-            bq_rect[bq.n] = b;
-            bq_add(chip[front], chip[back], PROW, b.x0, b.y0, b.x1, b.y1);
-            r.y0 = b.y1;
+    for (l = 0; l < 2; l++) {
+        BRect *pl = l ? pend7[back] : pend[back];
+        int *np = l ? &npend7[back] : &npend[back];
+        WORD band = l ? 8 * BQ_BAND : BQ_BAND; /* about as many bytes a job */
+        for (i = k = 0; i < *np; i++) {
+            BRect r = pl[i];
+            WORD y;
+            for (y = r.y0; y < r.y1; y += band) {
+                BRect b = r;
+                b.y0 = y;
+                if (b.y1 > y + band)
+                    b.y1 = (WORD)(y + band);
+                if (bq.n >= BQ_MAX)
+                    break;
+                bq_rect[bq.n] = b;
+                bq_p7[bq.n] = (UBYTE)l;
+                if (l)
+                    bq_add_plane(chip[front], chip[back], PROW, 7, b.x0, b.y0, b.x1, b.y1);
+                else
+                    bq_add(chip[front], chip[back], PROW, b.x0, b.y0, b.x1, b.y1);
+                r.y0 = b.y1;
+            }
+            if (r.y0 < r.y1) /* the rest stays the CPU's */
+                pl[k++] = r;
         }
-        if (r.y0 < r.y1) /* the rest stays the CPU's */
-            pend[back][k++] = r;
+        *np = k;
     }
-    npend[back] = k;
     bq_start();
 }
 
@@ -2772,8 +3197,11 @@ static void steal_catch_up(void)
     if (!bq_busy())
         return;
     for (i = bq_steal(&n); i < n; i++) {
-        to_chip(back, &bq_rect[i]);
-        stats.chip_bytes += (ULONG)((bq_rect[i].x1 - bq_rect[i].x0) >> 3) * 8 * (bq_rect[i].y1 - bq_rect[i].y0);
+        if (bq_p7[i])
+            to_chip7(back, &bq_rect[i]);
+        else
+            to_chip(back, &bq_rect[i]);
+        stats.chip_bytes += (ULONG)((bq_rect[i].x1 - bq_rect[i].x0) >> 3) * (bq_p7[i] ? 1 : 8) * (bq_rect[i].y1 - bq_rect[i].y0);
     }
 }
 
@@ -2786,7 +3214,7 @@ static ULONG copper_sig(void)
 
 void bgfx_frame(UWORD budget_ms)
 {
-    ULONG t0, us, f0, sig;
+    ULONG t0, us, f0, sig, frame_px;
     int i, front = back ^ 1;
     BOOL flip;
     /* one frame on from the last (the buffer drawn last time is on screen, so the other one
@@ -2798,30 +3226,76 @@ void bgfx_frame(UWORD budget_ms)
     prof_begin();
     /* The hidden buffer catches up with the one on screen by the blitter, while this frame
      * is composed: the one on screen is the composite then (nothing pending for it). */
-    if (showing && npend[back] && !npend[front] && !bq_busy())
+    if (showing && (npend[back] || npend7[back]) && !npend[front] && !npend7[front] && !bq_busy())
         catch_up(front);
     update(now_ms());
     build_items();
     diff_items();
-    flip = ndirty > 0 || !showing;
+    flip = ndirty > 0 || nsdirty > 0 || !showing || defer > 0; /* defer: an earlier frame's change waits */
+    for (i = 0, frame_px = 0; i < ndirty; i++)
+        frame_px += (ULONG)(dirty[i].x1 - dirty[i].x0) * (dirty[i].y1 - dirty[i].y0);
+    for (i = 0; i < nsdirty; i++)
+        frame_px += (ULONG)(sdirty[i].x1 - sdirty[i].x0) * (sdirty[i].y1 - sdirty[i].y0) / 8; /* plane 7 only */
+    /* the shading's bit plane where it changed (compose and shade_fast use it) */
+    if (s_all) { /* where it had bits and where the shading is now */
+        BRect u = s_used, b = shade_box;
+        s_used.x0 = s_used.x1 = 0;
+        if (rect_fix(&u))
+            s_update(&u);
+        if (rect_fix(&b))
+            s_update(&b);
+        s_all = FALSE;
+    }
+    for (i = 0; i < nsdirty; i++)
+        s_update(&sdirty[i]);
+    /* the shading changes shade_fast cannot do are composed with the rest */
+    for (i = 0; i < nsdirty;)
+        if (!shade_ok(&sdirty[i])) {
+            mark(&sdirty[i]);
+            sdirty[i] = sdirty[--nsdirty];
+        } else
+            i++;
     for (i = 0; i < ndirty; i++) {
         compose(&dirty[i]);
         add_rect(pend[0], &npend[0], MAX_PEND, dirty[i]);
         add_rect(pend[1], &npend[1], MAX_PEND, dirty[i]);
     }
     ndirty = 0;
+    /* after the whole ones: shade_fast takes what they composed as it is */
+    for (i = 0; i < nsdirty; i++) {
+        shade_fast(&sdirty[i]);
+        add_rect(pend7[0], &npend7[0], MAX_PEND, sdirty[i]);
+        add_rect(pend7[1], &npend7[1], MAX_PEND, sdirty[i]);
+    }
+    nsdirty = 0;
     cycle_colours(cycle_step);
     sig = copper_sig();
     if (pal_frames)
         flip = TRUE; /* the palette goes into both buffers' lists */
+    else if (flip && showing && bq_busy() && bq.n - bq.next > 2 && defer < 3 && defer_px + frame_px < DEFER_PX) {
+        /* The blitter is still well into making the hidden buffer (after a big change): rather
+         * than copying the rest by the CPU now, this frame's small change is shown with the
+         * next one (at most 3 frames later); the composite and both buffers' lists have it. */
+        flip = FALSE;
+        defer++;
+        defer_px += frame_px;
+    }
+    if (flip)
+        defer = 0, defer_px = 0;
     if (flip) {
         steal_catch_up(); /* the copies the blitter has not started: the CPU's */
         bq_wait();        /* the blitter is done with this buffer */
         for (i = 0; i < npend[back]; i++) {
-            to_chip(back, &pend[back][i]);
-            stats.chip_bytes += (ULONG)((pend[back][i].x1 - pend[back][i].x0) >> 3) * 8 * (pend[back][i].y1 - pend[back][i].y0);
+            const BRect *r = &pend[back][i];
+            to_chip(back, r);
+            stats.chip_bytes += (ULONG)((r->x1 - r->x0) >> 3) * 8 * (r->y1 - r->y0);
         }
         npend[back] = 0;
+        for (i = 0; i < npend7[back]; i++) {
+            to_chip7(back, &pend7[back][i]);
+            stats.chip_bytes += (ULONG)((pend7[back][i].x1 - pend7[back][i].x0) >> 3) * (pend7[back][i].y1 - pend7[back][i].y0);
+        }
+        npend7[back] = 0;
     }
     if (flip || sig != cop_sig[lp]) {
         int b = flip ? back : front;
@@ -3925,11 +4399,10 @@ static void wave_run(WORD x0, WORD x1, int s)
         ULONG m = (0xFFFFFFFFUL >> (a - li * 32)) & ~(b - li * 32 >= 32 ? 0 : 0xFFFFFFFFUL >> (b - li * 32)), nm = ~m;
         int p;
         for (p = 0; p < 8; p++) {
-            ULONG *col = (ULONG *)(comp + p * PROW) + li;
-            for (y = 0; y < H - s; y++) {
-                ULONG *d = col + (LONG)y * PL * 8;
-                *d = (*d & nm) | (d[(LONG)s * PL * 8] & m);
-            }
+            ULONG *col = (ULONG *)(comp + p * PROW) + li, *d = col;
+            const ULONG *sp = col + (LONG)s * PL * 8;
+            for (y = (WORD)(H - s); y > 0; y--, d += PL * 8, sp += PL * 8) /* pointers on, no index arithmetic */
+                *d = (*d & nm) | (*sp & m);
             for (i = 0; i < s / 2; i++) {
                 ULONG *u = col + (LONG)(H - s + i) * PL * 8, *v = col + (LONG)(H - 1 - i) * PL * 8, t = *u;
                 *u = (*u & nm) | (*v & m);

@@ -66,6 +66,22 @@ static inline BOOL bq_add(const UBYTE *src, UBYTE *dst, UWORD prow, WORD x0, WOR
     return TRUE;
 }
 
+/* The same for plane p only of rectangle (x0..x1, y0..y1). */
+static inline BOOL bq_add_plane(const UBYTE *src, UBYTE *dst, UWORD prow, int p, WORD x0, WORD y0, WORD x1, WORD y1)
+{
+    BqJob *j;
+    ULONG off = (ULONG)y0 * prow * 8 + (ULONG)p * prow + (x0 >> 3);
+    if (bq.n >= BQ_MAX)
+        return FALSE;
+    j = &bq.job[bq.n++];
+    j->src = src + off;
+    j->dst = dst + off;
+    j->words = (UWORD)((x1 - x0) >> 4);
+    j->mod = (UWORD)(prow * 8 - j->words * 2);
+    j->rows = (UWORD)(y1 - y0);
+    return TRUE;
+}
+
 /* Run the list added since the last start (nothing if it is empty). */
 static inline void bq_start(void)
 {

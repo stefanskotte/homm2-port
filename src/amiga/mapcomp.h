@@ -122,6 +122,9 @@ void ring_put_comp(Ring *r, LONG tx, LONG ty, const ULONG *comp, const RClip *c)
 /* The same within box too (map pixels, widened to whole 16-pixel words): for a tile whose
  * composite changed only there since it was put. */
 void ring_put_comp_box(Ring *r, LONG tx, LONG ty, const ULONG *comp, const RClip *win, const RClip *box);
+/* TRUE: ring_put_comp writes every longword without comparing with the mirror first (filling a
+ * ring, where nearly all of them change); FALSE again after. */
+void ring_put_all(BOOL on);
 #ifdef RING_VERIFY
 ULONG ring_check_comp(const Ring *r, LONG tx, LONG ty, const ULONG *comp, const RClip *c); /* words the ring differs in */
 ULONG comp_check_full(LONG tx, LONG ty, const ULONG *c); /* longwords c differs from a full compose in */

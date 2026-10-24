@@ -2,6 +2,8 @@
  * fheroes2's. */
 #include "advmap.h"
 
+#include <stdlib.h>
+
 #include <stdio.h>
 #include <string.h>
 
@@ -127,20 +129,26 @@ void advmap_init(World *w, int tile, unsigned radius, unsigned art)
         /* No tile set: any suitable one (Rand::Get( pool )); ultimate_ok over the tiles off
          * the edges, row by row (in tile order, without a division per tile). */
         int x, y, x0 = ULTIMATE_EDGE, x1 = w->map.w - ULTIMATE_EDGE, y0 = ULTIMATE_EDGE, y1 = w->map.h - ULTIMATE_EDGE;
+        uint8_t *ok = malloc((size_t)n); /* the tiles found suitable (none: asked again) */
         for (y = y0; y < y1; y++)
-            for (x = x0, i = y * w->map.w + x0; x < x1; x++, i++)
-                count += advmap_tile_diggable(w, i);
+            for (x = x0, i = y * w->map.w + x0; x < x1; x++, i++) {
+                int d = advmap_tile_diggable(w, i);
+                if (ok)
+                    ok[i] = (uint8_t)d;
+                count += d;
+            }
         if (count) {
             pick = (int)rnd_range(&seed, 0, (uint32_t)count - 1);
             i = n;
             for (y = y0; y < y1 && i == n; y++)
                 for (x = x0; x < x1; x++)
-                    if (advmap_tile_diggable(w, y * w->map.w + x) && pick-- == 0) {
+                    if ((ok ? ok[y * w->map.w + x] : advmap_tile_diggable(w, y * w->map.w + x)) && pick-- == 0) {
                         i = y * w->map.w + x;
                         break;
                     }
             a->ultimate_tile = i;
         }
+        free(ok);
     } else {
         /* Within the radius around the predefined tile (getAroundIndexes + the centre), else
          * the tile itself. */

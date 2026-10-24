@@ -160,6 +160,148 @@ _merge_run:
 	movem.l	(sp)+,d2-d7/a2-a6
 	rts
 
+; merge_run3(MergeRun3 *r): merge_run over all the columns of a picture in one pass: the first
+; column's bits through emask, the last one's through elast (when n > 1), the middle ones whole.
+; One call (and one row loop) instead of three for the edges and the middle: narrow pictures
+; (the storm's 44-pixel frames, the battle's hexagons) were mostly row overhead.
+; Size rule: the row loop with everything in it is under 256 bytes (see merge_run's).
+
+	xdef	_merge_run3
+MR_ELAST	equ	48	; ULONG (MergeRun3): AND-ed into the last column's bits
+
+_merge_run3:
+	movem.l	d2-d7/a2-a6,-(sp)
+	move.l	12*4(sp),a5		; the MergeRun3
+	move.l	a5,-(sp)
+	move.l	MR_ELAST(a5),-(sp)
+	move.l	MR_EMASK(a5),-(sp)
+	move.l	MR_DSTEP(a5),a4
+	move.l	MR_SSTEP(a5),d4
+	moveq	#0,d6
+	move.w	MR_SH(a5),d6
+	moveq	#8,d5
+	sub.l	d6,d5
+
+	cnop	0,16			; 248 bytes: exactly 16 lines of the 68030's instruction cache
+.row:
+	move.l	MR_EMASK(a5),(sp)	; the first column's edge mask
+	move.l	MR_DEST(a5),a0
+	move.l	MR_MASK(a5),a1
+	move.l	MR_IMG(a5),a2
+	move.l	MR_SHADOW(a5),a3
+	moveq	#0,d7
+	move.w	MR_N(a5),d7
+	subq.l	#1,d7
+
+.column:
+	move.l	a1,d0
+	beq.s	.shadow			; no image
+	move.l	(a1)+,d0
+	lsl.l	d6,d0
+	moveq	#0,d1
+	move.b	(a1),d1
+	lsr.l	d5,d1
+	or.l	d1,d0
+	and.l	(sp),d0			; m
+	beq.s	.noplanes
+	move.l	a2,a5
+	move.l	a0,a6
+	moveq	#-1,d1
+	cmp.l	d1,d0
+	beq.s	.opaque			; all 32 pixels: no merging
+	moveq	#3,d2
+.plane:					; two planes per pass
+	move.l	(a5),d1
+	lsl.l	d6,d1
+	moveq	#0,d3
+	move.b	4(a5),d3
+	lsr.l	d5,d3
+	or.l	d3,d1
+	move.l	(a6),d3
+	eor.l	d3,d1
+	and.l	d0,d1
+	eor.l	d3,d1			; (d & ~m) | (v & m)
+	move.l	d1,(a6)
+	add.l	d4,a5
+	add.l	a4,a6
+	move.l	(a5),d1
+	lsl.l	d6,d1
+	moveq	#0,d3
+	move.b	4(a5),d3
+	lsr.l	d5,d3
+	or.l	d3,d1
+	move.l	(a6),d3
+	eor.l	d3,d1
+	and.l	d0,d1
+	eor.l	d3,d1
+	move.l	d1,(a6)
+	add.l	d4,a5
+	add.l	a4,a6
+	dbf	d2,.plane
+	bra.s	.noplanes
+.opaque:				; d = the image's bits, plane by plane
+	moveq	#7,d2
+.oplane:
+	move.l	(a5),d1
+	lsl.l	d6,d1
+	moveq	#0,d3
+	move.b	4(a5),d3
+	lsr.l	d5,d3
+	or.l	d3,d1
+	move.l	d1,(a6)
+	add.l	d4,a5
+	add.l	a4,a6
+	dbf	d2,.oplane
+.noplanes:
+	addq.l	#4,a2
+
+.shadow:
+	move.l	a3,d0
+	beq.s	.next
+	move.l	(a3)+,d0
+	lsl.l	d6,d0
+	moveq	#0,d1
+	move.b	(a3),d1
+	lsr.l	d5,d1
+	or.l	d1,d0
+	and.l	(sp),d0
+	beq.s	.next
+	move.l	a4,d1			; plane 7: 7 plane steps on
+	lsl.l	#3,d1
+	sub.l	a4,d1
+	or.l	d0,(a0,d1.l)
+
+.next:
+	addq.l	#4,a0
+	moveq	#-1,d0			; the middle columns: all bits
+	cmp.w	#1,d7
+	bne.s	.mid
+	move.l	4(sp),d0		; the last column's edge mask
+.mid:
+	move.l	d0,(sp)
+	dbf	d7,.column
+
+	move.l	8(sp),a5		; the next row
+	move.l	MR_DNEXT(a5),d0
+	add.l	d0,MR_DEST(a5)
+	move.l	MR_INEXT(a5),d0
+	add.l	d0,MR_IMG(a5)
+	move.l	MR_MNEXT(a5),d0
+	tst.l	MR_MASK(a5)
+	beq.s	.nomask
+	add.l	d0,MR_MASK(a5)
+.nomask:
+	tst.l	MR_SHADOW(a5)
+	beq.s	.noshadow
+	add.l	d0,MR_SHADOW(a5)
+.noshadow:
+	subq.w	#1,MR_ROWS(a5)
+	bne.w	.row
+
+	lea	12(sp),sp
+	movem.l	(sp)+,d2-d7/a2-a6
+	rts
+
 ; ---------------------------------------------------------------- the blitter copy list (blitq.h)
 ; bq_func: graphics.library's blitter queue calls it (QBlit) whenever the blitter is free for
 ; this node, A0 the custom chips, A1 the node (&bq). It starts the next copy of the list and
