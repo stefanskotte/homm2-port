@@ -26,7 +26,7 @@ fi
 here=$(cd "$(dirname "$0")" && pwd); root=$(dirname "$here")
 script=${1:?usage: run.sh <autorun> [timeout] [shot]}; timeout=${2:-120}; shot=${3:-}
 hd=$root/build/hd; out=$hd/out
-mkdir -p "$out" "$here/shots" "$here/out"; rm -f "$out"/*
+mkdir -p "$out" "$here/shots" "$here/out"; rm -rf "$out"/*
 cp "$script" "$hd/autorun"
 export UAE_SCREENSHOT_DIR=$here/out
 rm -f "$here/out/shot.req" "$here/out/shot.done"

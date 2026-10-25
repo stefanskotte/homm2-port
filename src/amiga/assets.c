@@ -80,6 +80,7 @@ UBYTE *load_data(const char *dir, const char *name, ULONG *len, ULONG memflags)
         Printf("load %s at %ld s: %ld KB in %ld ms (open %ld ms, %ld KB/s)\n", (ULONG)name,
                (LONG)((unsigned long long)t0 / eclock_hz), size / 1024, us / 1000, t_open / 1000,
                us > t_open ? (LONG)((unsigned long long)size * 1000000ULL / (us - t_open) / 1024) : 0);
+        Flush(Output()); /* in the file even if the Amiga is reset */
     }
     *len = (ULONG)size;
     return buf;

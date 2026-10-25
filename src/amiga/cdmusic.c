@@ -425,6 +425,7 @@ void cdm_disk_stop(void)
                (LONG)cur_track, ms / 1000, st.reads - st0.reads, (st.read_bytes - st0.read_bytes) / 1024,
                ms ? (LONG)((st.read_bytes - st0.read_bytes) / ms) : 0, (st.read_us - st0.read_us) / 1000,
                st.worst_read_us / 1000, st.underruns - st0.underruns, st.fifo_min);
+        Flush(Output());
     }
     if (vs.active) {
         Disable();
