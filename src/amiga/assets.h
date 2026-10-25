@@ -96,6 +96,8 @@ void trace_close(void);
 
 /* The graphics banks read from disk so far: time, count, bytes (statistics). */
 extern ULONG bank_read_us, bank_reads, bank_read_bytes;
+/* Every load_data to the output: its open and read times (the Amiga settings' log file). */
+extern BOOL load_log;
 
 /* Rows y0..y1 (excluded) of a composite (8 planes of TILE rows) copied. */
 static inline void comp_copy_rows(ULONG *d, const ULONG *s, int y0, int y1)

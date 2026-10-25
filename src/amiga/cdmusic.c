@@ -366,6 +366,8 @@ static int cur_track;
 static ULONG cur_start; /* the frame the track started from */
 static BOOL loop_mode;
 static int disk_vol = 64;
+static CdmStats st0;   /* at the track's start: the log's per-track figures */
+static ULONG play_t0; /* E-clock */
 
 BOOL cdm_disk_open(const char *dir)
 {
@@ -416,6 +418,14 @@ void cdm_disk_volume(int vol)
 
 void cdm_disk_stop(void)
 {
+    if (vs.active && load_log) {
+        ULONG ms = us_since(play_t0) / 1000;
+        Printf("cd music: track %ld played %ld s: %ld reads, %ld KB (%ld KB/s), %ld ms reading (worst %ld ms), "
+               "%ld frames of gaps, fifo low %ld\n",
+               (LONG)cur_track, ms / 1000, st.reads - st0.reads, (st.read_bytes - st0.read_bytes) / 1024,
+               ms ? (LONG)((st.read_bytes - st0.read_bytes) / ms) : 0, (st.read_us - st0.read_us) / 1000,
+               st.worst_read_us / 1000, st.underruns - st0.underruns, st.fifo_min);
+    }
     if (vs.active) {
         Disable();
         vs.active = FALSE;
@@ -482,7 +492,10 @@ BOOL cdm_disk_play(int track, ULONG start, BOOL loop, int vol)
     st.codec = s_codec;
     st.channels = s_ch;
     st.fifo_min = NSLOT;
+    st.worst_read_us = 0;
     st.plays++;
+    st0 = st;
+    play_t0 = now();
     cur_track = track;
     loop_mode = loop;
     disk_vol = vol < 0 ? 0 : vol > 64 ? 64 : vol;

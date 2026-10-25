@@ -32,6 +32,7 @@ static UWORD *id_of;            /* [BANK_COUNT][256]: sprite id + 1 */
 static UWORD *src_of;           /* per sprite id: bank << 8 | image index */
 static char bank_dir[128];
 ULONG bank_read_us, bank_reads, bank_read_bytes; /* (statistics: assets.h) */
+BOOL load_log;                                     /* (assets.h) */
 static UWORD *anim_ids;     /* frame ids of all animations */
 static UWORD nanims, nanim_ids;
 static UBYTE **tile_chip;   /* chip copy per ground variant (index | flips) */
@@ -50,11 +51,16 @@ UBYTE *load_data(const char *dir, const char *name, ULONG *len, ULONG memflags)
     BPTR fh;
     LONG size;
     UBYTE *buf;
+    ULONG t0 = 0, t_open = 0;
 
     strncpy(path, dir, sizeof path - 32);
     path[sizeof path - 32] = 0;
     AddPart(path, name, sizeof path);
+    if (load_log && TimerBase)
+        t0 = now();
     fh = Open(path, MODE_OLDFILE);
+    if (load_log && TimerBase)
+        t_open = us_since(t0);
     if (!fh) {
         Printf("cannot open %s\n", (ULONG)path);
         return NULL;
@@ -69,6 +75,12 @@ UBYTE *load_data(const char *dir, const char *name, ULONG *len, ULONG memflags)
     Close(fh);
     if (!buf)
         Printf("cannot load %s (%ld bytes)\n", (ULONG)path, size);
+    else if (load_log && TimerBase) {
+        ULONG us = us_since(t0);
+        Printf("load %s at %ld s: %ld KB in %ld ms (open %ld ms, %ld KB/s)\n", (ULONG)name,
+               (LONG)((unsigned long long)t0 / eclock_hz), size / 1024, us / 1000, t_open / 1000,
+               us > t_open ? (LONG)((unsigned long long)size * 1000000ULL / (us - t_open) / 1024) : 0);
+    }
     *len = (ULONG)size;
     return buf;
 }

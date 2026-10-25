@@ -7340,6 +7340,7 @@ static void mt_shot(const char *label)
 
 static void mt_next(int step, int wait)
 {
+    Printf("menu test: step %ld at %ld ms\n", (LONG)step, (LONG)(us_since(t_start) / 1000));
     mt.step = step;
     mt.wait = wait;
     mt.shot_taken = FALSE;
@@ -8100,6 +8101,7 @@ int main(void)
         BOOL got = settings_load(args[23] ? (const char *)args[23] : SETTINGS_FILE);
         int k;
         apply_settings();
+        load_log = settings_get(SET_LOG) != 0; /* the files read, with times, to the log */
         if (settings_get(SET_PANEL) == PANEL_MINI)
             mode = M_MINI;
         Printf("settings%s:", (ULONG)(got ? "" : " (defaults)"));
