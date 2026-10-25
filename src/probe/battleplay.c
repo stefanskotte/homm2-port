@@ -43,6 +43,7 @@
 #include "../amiga/profile.h"
 #include "../game/castle.h"
 #include "../game/gamedefs.h"
+#include "../game/ground.h"
 
 unsigned long __stack = 65536;
 
@@ -761,6 +762,8 @@ static int run(int mode, const char *dir)
         }
     }
     setup.ground = mode == 2 ? 0x002 : mode == 4 || mode == 7 ? 0x001 : mode >= 5 ? 0x040 : 0x080; /* snow, desert, dirt, grass */
+    if (sylvan)
+        setup.ground = G_BEACH; /* the A4000D's battle: CBKGBEAC */
     setup.difficulty = 1;
     setup.obstacle_seed = 777u + (uint32_t)mode;
     if ((rc = battle_init(&battle, &setup, &seed, NULL)) != BATTLE_OK) {
