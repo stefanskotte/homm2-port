@@ -18,6 +18,10 @@
 
 BOOL comp_init(void); /* after load_assets() */
 void comp_free(void);
+/* While a battle has the screen: the composites' stores freed (comp_park), then allocated
+ * again (comp_unpark, FALSE if there is no memory for them; nothing if not parked). */
+void comp_park(void);
+BOOL comp_unpark(void);
 /* The composite of map tile (tx, ty), composed on first use; a blank one outside the map. */
 const ULONG *comp_get(LONG tx, LONG ty);
 ULONG comp_composed(void); /* how many have been composed so far */

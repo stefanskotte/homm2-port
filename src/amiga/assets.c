@@ -49,6 +49,27 @@ static BPTR trace_fh;
 
 static void fc_make_room(ULONG size);
 
+/* What a load or a battle's spare copy never takes: the system's own needs (the filesystem's
+ * buffers, Intuition, the libraries) run short below this, and a starved AmigaOS crashes. Chip
+ * RAM is only used when there is no fast RAM, or above its own reserve. */
+#define FAST_RESERVE (512UL * 1024)
+#define CHIP_RESERVE (192UL * 1024)
+
+APTR alloc_spare(ULONG size, ULONG flags)
+{
+    ULONG extra = flags & MEMF_CLEAR;
+    if (flags & MEMF_CHIP)
+        return AvailMem(MEMF_CHIP) >= size + CHIP_RESERVE ? AllocVec(size, flags) : NULL;
+    if (AvailMem(MEMF_FAST | MEMF_TOTAL) == 0) /* no fast RAM in this Amiga */
+        return AvailMem(MEMF_CHIP) >= size + CHIP_RESERVE ? AllocVec(size, MEMF_ANY | extra) : NULL;
+    if (AvailMem(MEMF_FAST) >= size + FAST_RESERVE) {
+        APTR p = AllocVec(size, MEMF_FAST | extra);
+        if (p)
+            return p;
+    }
+    return AvailMem(MEMF_CHIP) >= size + CHIP_RESERVE + 256UL * 1024 ? AllocVec(size, MEMF_CHIP | extra) : NULL;
+}
+
 UBYTE *load_data(const char *dir, const char *name, ULONG *len, ULONG memflags)
 {
     char path[256];
@@ -75,7 +96,7 @@ UBYTE *load_data(const char *dir, const char *name, ULONG *len, ULONG memflags)
     size = Seek(fh, 0, OFFSET_BEGINNING);
     if (size > 0)
         fc_make_room((ULONG)size + 4);
-    buf = size >= 0 ? AllocVec(size + 4, memflags) : NULL;
+    buf = size < 0 ? NULL : memflags & MEMF_CHIP ? AllocVec(size + 4, memflags) : alloc_spare(size + 4, memflags);
     if (!buf)
         Printf("cannot load %s (%ld bytes): no memory (fast %ld KB free, largest %ld KB; chip %ld KB, largest %ld KB)\n",
                (ULONG)path, size, AvailMem(MEMF_FAST) / 1024, AvailMem(MEMF_FAST | MEMF_LARGEST) / 1024,
@@ -254,6 +275,14 @@ void file_cache_free(void)
 }
 
 ULONG file_cache_bytes(void) { return fc_bytes; }
+
+void file_cache_drop(void)
+{
+    Forbid();
+    while (fc_drop_one())
+        ;
+    Permit();
+}
 
 /* Big-endian fields: the 68020+ reads them as they are, at any address (sprite_for reads a few
  * thousand records per map). */
@@ -694,4 +723,27 @@ void trace_close(void)
     if (trace_fh)
         Close(trace_fh);
     trace_fh = 0;
+}
+
+/* ---------------------------------------------------------------- the stack's high-water mark */
+
+#define STACK_MARK 0x5AA5C33CUL
+
+__attribute__((noinline)) void stack_paint(void)
+{
+    struct Task *t = FindTask(NULL);
+    ULONG *p = (ULONG *)(((ULONG)t->tc_SPLower + 3) & ~3UL), *e = (ULONG *)(((ULONG)&t - 512) & ~3UL);
+    while (p < e)
+        *p++ = STACK_MARK;
+}
+
+ULONG stack_used(ULONG *size)
+{
+    struct Task *t = FindTask(NULL);
+    ULONG *p = (ULONG *)(((ULONG)t->tc_SPLower + 3) & ~3UL);
+    while ((APTR)p < t->tc_SPUpper && *p == STACK_MARK)
+        p++;
+    if (size)
+        *size = (ULONG)t->tc_SPUpper - (ULONG)t->tc_SPLower;
+    return (ULONG)t->tc_SPUpper - (ULONG)p;
 }

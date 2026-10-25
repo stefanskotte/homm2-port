@@ -1620,16 +1620,16 @@ int battlescreen_fight(Battle *b, BattleResult *r, void *vctx)
            st->deferred, bgfx_bank_bytes() / 1024, AvailMem(MEMF_FAST) / 1024);
     Flush(Output()); /* in the file even if the Amiga stops */
 
-    /* hand the display back, then free the battle's memory */
-    if (ctx->restore)
-        ctx->restore(ctx->restore_user);
-    else
-        show_blank();
+    /* a blank display, the battle's memory freed, then the caller's display (the adventure map
+     * takes back the memory it lent the battle) */
+    show_blank();
     display_wait_frame();
     display_wait_frame();
     display_wait_frame();
     bgfx_close();
     bs_book_free();
+    if (ctx->restore)
+        ctx->restore(ctx->restore_user);
     /* nothing of the battle's input leaks out */
     {
         int t;

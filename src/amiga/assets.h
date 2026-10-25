@@ -58,6 +58,10 @@ extern AnimRec *anims;
 extern Pool sprite_pool, tile_pool;
 
 /* A file from dir (dir may be "" for a full path); memflags as for AllocVec. */
+/* AllocVec (FreeVec frees it) of fast RAM, leaving AmigaOS its reserve; chip RAM only above its
+ * own (MEMF_CHIP: chip RAM with its reserve); NULL if it does not fit. For whatever the game can
+ * do without or load again: files, spare copies. */
+APTR alloc_spare(ULONG size, ULONG flags);
 UBYTE *load_data(const char *dir, const char *name, ULONG *len, ULONG memflags);
 /* A file the screens load each time they open (a bank): from the file cache, or loaded and
  * kept there. file_put gives it back (it stays cached until memory is needed); a buffer the cache
@@ -66,6 +70,8 @@ UBYTE *file_get(const char *dir, const char *name, ULONG *len);
 void file_put(UBYTE *buf);
 void file_cache_free(void); /* at the end: all of it (nothing may hold a file) */
 ULONG file_cache_bytes(void);
+/* Every file no screen holds freed (before a big allocation). */
+void file_cache_drop(void);
 extern ULONG fc_hits, fc_misses;
 BOOL load_install(const char *dir);                /* pal.bin, ground.bin */
 /* Only pal.bin and the sprite tables (sprite_id works, for the dialog banks): what a loading
@@ -128,5 +134,11 @@ static inline void copy_1k(ULONG *d, const ULONG *s)
         d += 8, s += 8;
     }
 }
+
+/* The stack's high-water mark: stack_paint() fills the unused part of this task's stack with
+ * a pattern (call it early in main), stack_used() says how many bytes were ever used, of how
+ * many (tc_SPLower..tc_SPUpper). */
+void stack_paint(void);
+ULONG stack_used(ULONG *size);
 
 #endif

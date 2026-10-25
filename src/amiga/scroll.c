@@ -1324,6 +1324,8 @@ static const char *data_dir; /* the installed data (DIR) */
 static void battle_restore(void *u)
 {
     (void)u;
+    if (!comp_unpark()) /* the composites' memory, lent to a battle */
+        PutStr("map: no memory for the composites after the battle\n");
     show(view_x, view_y, view_mode);
     display_palette(pal);
     fps_reset();
@@ -1780,7 +1782,10 @@ static void visit(int i, LONG tile)
             bsc.no_result_dialog = auto_dialogs;
             bsc.castle_race = (BYTE)(r.battle.castle >= 0 ? world.castles[r.battle.castle].race : -1);
             /* Battles: Auto Resolve (fheroes2 BattleAutoResolve): no battle screen, the result */
+            if (!settings_get(SET_BATTLES))
+                comp_park(); /* the battle screen needs the fast RAM (a big map leaves little) */
             won = fight(&world, i, &r, &br, settings_get(SET_BATTLES) ? NULL : battlescreen_fight, &bsc);
+            comp_unpark(); /* (if the battle did not show: quick combat) */
             t_back = now();
             battle_opts_put(&bsc);
             if (won < 0)
@@ -1789,7 +1794,7 @@ static void visit(int i, LONG tile)
                 battle_message(i, &br, won);
             focus_music(); /* the battle music is left running */
             if (bsc.shown)
-                Printf("battle: back to the map in %ld ms\n", us_since(t_back) / 1000);
+                Printf("battle: back to the map in %ld ms; stack used %ld bytes so far\n", us_since(t_back) / 1000, stack_used(NULL));
             if (world.heroes[i].gone) {
                 if (sel == i)
                     sel = -1;
@@ -3873,7 +3878,10 @@ static void ai_battle(World *w, int hero, const ActBattle *b, AiBattleOutcome *o
     }
     if (!battlescreen_chip_ok())
         music_stop(); /* the computer turn's module may be what is in the way */
+    if (!settings_get(SET_BATTLES))
+        comp_park();
     br = ai_battle_fight(w, hero, b, out, settings_get(SET_BATTLES) ? NULL : battlescreen_fight, &ai_bsc);
+    comp_unpark();
     battle_opts_put(&ai_bsc);
     Printf("AI battle: %s; screen %s, %ld commands, %ld frames (%ld late); chip free %ld KB before, %ld KB after\n",
            (ULONG)(out->won ? "the attacker won" : "the defender won"), (ULONG)(ai_bsc.shown ? "shown" : "not shown"),
@@ -5781,7 +5789,7 @@ static ULONG start_world_us; /* start_world's time: part of the map load's */
 /* A new game on map file path (fheroes2 LoadNewMap): setup NULL takes the map's defaults. */
 static BOOL start_world(const char *path, const WorldSetup *setup)
 {
-    ULONG len, n = strlen(path), t0 = now(), t_read;
+    ULONG len, n = strlen(path), t0 = now(), t_read, f0 = AvailMem(MEMF_FAST);
     UBYTE *data = gf_read(path, &len);
     BOOL ok;
     t_read = us_since(t0);
@@ -5789,7 +5797,8 @@ static BOOL start_world(const char *path, const WorldSetup *setup)
     ok = data && world_load_setup(&world, data, len, map_expansion, 0x2F6B1D3u ^ (fixed_seed ? 0 : (ULONG)now()), setup) == 0;
     FreeVec(data);
     start_world_us = us_since(t0);
-    Printf("map read %ld ms, world_load %ld ms\n", t_read / 1000, (start_world_us - t_read) / 1000);
+    Printf("map read %ld ms, world_load %ld ms; the world %ld KB of fast RAM\n", t_read / 1000, (start_world_us - t_read) / 1000,
+           (LONG)(f0 - AvailMem(MEMF_FAST)) / 1024);
     if (!ok) {
         world_free(&world);
         Printf("scroll: cannot read the map %s\n", (ULONG)path);
@@ -5898,19 +5907,24 @@ static BOOL game_open(BOOL fresh, LONG *vx, LONG *vy, int mode)
 {
     ULONG t_open = now(), t_comp, t_heroes, t_fill, t_panel, r_us = bank_read_us, r_n = bank_reads, r_b = bank_read_bytes; /* us after t_open */
     BOOL ok;
+    ULONG f_open = AvailMem(MEMF_FAST), f_scene, f_comp;
     if (!load_scene(&world.map))
         return FALSE;
+    f_scene = AvailMem(MEMF_FAST);
     Printf("map load scene: %ld banks read (%ld KB) in %ld ms\n", bank_reads - r_n, (bank_read_bytes - r_b) / 1024,
            (bank_read_us - r_us) / 1000);
     Printf("%ld heroes on the map\n", (LONG)world.nheroes);
     game_is_open = TRUE;
     t_comp = us_since(t_open);
     ok = comp_init();
+    f_comp = AvailMem(MEMF_FAST);
     t_heroes = us_since(t_open);
     if (!ok || !heroes_init(fresh)) {
         PutStr("scroll: not enough fast memory for the map composites\n");
         return FALSE;
     }
+    Printf("map memory: %ld KB fast free with the world loaded; the scene %ld KB, the composites %ld KB, the heroes and monsters %ld KB\n",
+           f_open / 1024, (LONG)(f_open - f_scene) / 1024, (LONG)(f_scene - f_comp) / 1024, (LONG)(f_comp - AvailMem(MEMF_FAST)) / 1024);
     Printf("map %ldx%ld; chip free %ld KB after allocation (ring at $%08lx, panel $%08lx, mini $%08lx), fast free %ld KB (largest %ld KB)\n",
            (LONG)map_w, (LONG)map_h, AvailMem(MEMF_CHIP) / 1024, (ULONG)ring.plane[0], (ULONG)panel.plane[0], (ULONG)mini.plane[0],
            AvailMem(MEMF_FAST) / 1024, AvailMem(MEMF_FAST | MEMF_LARGEST) / 1024);
@@ -8090,6 +8104,7 @@ int main(void)
         PrintFault(IoErr(), "scroll");
         return RETURN_FAIL;
     }
+    stack_paint(); /* the high-water mark in the log (battles, the exit) */
     prof_init();
     if (args[6])
         trace_open((const char *)args[6]);
@@ -8530,6 +8545,10 @@ out:
 #ifdef RING_VERIFY
     Printf("ring verify: %ld tiles put within a box; at the frames' ends %ld ring words differed from their composites, %ld composite longwords from full composes\n", verify_tiles, verify_bad, verify_cbad);
 #endif
+    {
+        ULONG ss, su = stack_used(&ss);
+        Printf("stack: %ld of %ld bytes used at most\n", su, ss);
+    }
     Printf("memory at exit: chip %ld bytes, fast %ld bytes less than at the start\n", (LONG)(chip0 - AvailMem(MEMF_CHIP)),
            (LONG)(fast0 - AvailMem(MEMF_FAST)));
     return rc;

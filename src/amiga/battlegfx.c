@@ -540,7 +540,7 @@ static void img_view(Img *im, BOOL flip, const UBYTE **img, const UBYTE **mask, 
         return;
     }
     if (!im->alt) {
-        if (!(im->alt = AllocVec(ps * 10 + 4, MEMF_ANY))) {
+        if (!(im->alt = alloc_spare(ps * 10 + 4, MEMF_ANY))) {
             *img = im->img, *mask = im->mask, *shadow = im->shadow; /* out of memory: unmirrored */
             return;
         }
@@ -562,7 +562,7 @@ static void bank_mirror_native(Bank *b)
         UBYTE *t;
         if (!im->w || (!im->img && !im->shadow))
             continue;
-        if (!(t = AllocVec(ps * 10 + 4, MEMF_ANY)))
+        if (!(t = alloc_spare(ps * 10 + 4, MEMF_ANY)))
             return;
         mirror_img(im, im->img, im->mask, im->shadow, t, t + ps * 8, t + ps * 9);
         if (im->img) {
@@ -2223,7 +2223,7 @@ static const UBYTE *contour_mask(const Item *it)
     contour_free();
     nw = (UWORD)(im->srow >> 1);
     ps = (ULONG)im->srow * im->h;
-    if (!(tmp = AllocVec(ps + 4, MEMF_ANY)))
+    if (!(tmp = alloc_spare(ps + 4, MEMF_ANY)))
         return NULL;
     ccont.tmp = tmp, ccont.mask = mask;
     for (r = 0; r < im->h; r++) {
@@ -3846,7 +3846,7 @@ static BOOL ufx_start(int ui, int kind, ULONG extra)
     ufx_release(u);
     if (u->head < 0 || !(im = unit_img(u)) || !im->w || !im->img)
         return FALSE;
-    if (extra && !(u->ufx_mem = AllocVec(extra + 8, MEMF_ANY | MEMF_CLEAR)))
+    if (extra && !(u->ufx_mem = alloc_spare(extra + 8, MEMF_ANY | MEMF_CLEAR)))
         return FALSE;
     u->ufx = (UBYTE)kind;
     u->ufx_base = im;
@@ -3901,7 +3901,7 @@ static BOOL recolour(Img *im, BOOL flip, const UBYTE *map, UBYTE **mem, Img *out
     const UBYTE *img, *mask, *shadow;
     ULONG ps = (ULONG)im->srow * im->h;
     UWORD r, bx, p;
-    if (!im->img || !(*mem = AllocVec(ps * 9 + 8, MEMF_ANY)))
+    if (!im->img || !(*mem = alloc_spare(ps * 9 + 8, MEMF_ANY)))
         return FALSE;
     img_view(im, flip, &img, &mask, &shadow);
     for (r = 0; r < im->h; r++)
@@ -4315,7 +4315,7 @@ int bgfx_rainbow(int ui, BOOL from_right)
     rain_img.h = (UWORD)h;
     rain_img.srow = (UWORD)(((w + 15) >> 4) * 2);
     rain_len = (ULONG)rain_img.srow * h * 9;
-    if (!(rain_mem = AllocVec(rain_len + 8, MEMF_ANY | MEMF_CLEAR)))
+    if (!(rain_mem = alloc_spare(rain_len + 8, MEMF_ANY | MEMF_CLEAR)))
         return 0;
     rain_img.img = rain_mem;
     rain_img.mask = rain_mem + (ULONG)rain_img.srow * h * 8;

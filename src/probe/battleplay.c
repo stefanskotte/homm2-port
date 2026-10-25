@@ -859,6 +859,7 @@ int main(void)
         return RETURN_FAIL;
     }
     prof_init();
+    stack_paint();
     dir = (const char *)args[0];
     shots = !args[1];
     only = args[3] ? (int)*(LONG *)args[3] : 0;
@@ -911,6 +912,10 @@ out:
         FreeMem(ballast, ballast_len);
     if (fast_ballast)
         FreeMem(fast_ballast, fast_ballast_len);
+    {
+        ULONG ss, su = stack_used(&ss);
+        Printf("stack: %ld of %ld bytes used at most\n", su, ss);
+    }
     pointer_free();
     assets_free();
     timer_close();

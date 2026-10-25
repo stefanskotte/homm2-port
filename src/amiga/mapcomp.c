@@ -267,8 +267,62 @@ BOOL comp_init(void)
     return TRUE;
 }
 
+/* The composites' stores (about 1.8 MB) given back while a battle has the screen, and taken
+ * again after it: every tile is composed afresh when it is next needed. */
+static BOOL parked;
+
+void comp_park(void)
+{
+    ULONG n = (ULONG)map_w * map_h, i;
+    if (parked || !store)
+        return;
+    for (i = 0; i < SLOTS; i++)
+        if (slot_tile[i]) {
+            slot_of[slot_tile[i] - 1] = 0;
+            slot_tile[i] = 0;
+        }
+    next_slot = 0;
+    memset(prep_tile, 0, sizeof prep_tile);
+    if (prep_n)
+        memset(prep_n, 0, n);
+    memset(layer_tile, 0, sizeof layer_tile);
+    FreeVec(store);
+    FreeVec(prep_mem);
+    FreeVec(layer_mem);
+    store = NULL, prep_mem = NULL, layer_mem = NULL;
+    for (i = 0; i < SLOTS; i++)
+        slot_buf[i] = NULL;
+    for (i = 0; i < NPREP; i++)
+        prep_buf[i] = NULL;
+    parked = TRUE;
+}
+
+BOOL comp_unpark(void)
+{
+    ULONG i;
+    if (!parked)
+        return TRUE;
+    if (!(store = AllocVec(SLOTS * COMP_LONGS * 4, MEMF_ANY))) {
+        file_cache_drop();
+        if (!(store = AllocVec(SLOTS * COMP_LONGS * 4, MEMF_ANY)))
+            return FALSE;
+    }
+    prep_mem = AllocVec(NPREP * COMP_LONGS * 4, MEMF_ANY);
+    layer_mem = AllocVec(NLAYER * (ULONG)LAYER_LONGS * 4, MEMF_ANY);
+    for (i = 0; i < SLOTS; i++) {
+        slot_buf[i] = store + i * (ULONG)COMP_LONGS;
+        made_tick[i] = 0;
+        slot_dirty[i] = 0;
+    }
+    for (i = 0; i < NPREP; i++)
+        prep_buf[i] = prep_mem ? prep_mem + i * (ULONG)COMP_LONGS : NULL;
+    parked = FALSE;
+    return TRUE;
+}
+
 void comp_free(void)
 {
+    parked = FALSE;
     ULONG i;
     int k;
     FreeVec(store);
