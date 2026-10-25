@@ -290,6 +290,7 @@ void comp_park(void)
     FreeVec(prep_mem);
     FreeVec(layer_mem);
     store = NULL, prep_mem = NULL, layer_mem = NULL;
+    file_cache_drop(); /* the screens' files too: the battle gets fast RAM in one piece */
     for (i = 0; i < SLOTS; i++)
         slot_buf[i] = NULL;
     for (i = 0; i < NPREP; i++)
