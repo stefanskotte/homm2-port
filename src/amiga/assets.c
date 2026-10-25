@@ -276,6 +276,8 @@ void file_cache_free(void)
 
 ULONG file_cache_bytes(void) { return fc_bytes; }
 
+void file_cache_room(ULONG size) { fc_make_room(size); }
+
 void file_cache_drop(void)
 {
     Forbid();

@@ -2,10 +2,8 @@
 
 #include <exec/memory.h>
 #include <proto/exec.h>
-#include <string.h>
-#ifdef RING_VERIFY
 #include <proto/dos.h>
-#endif
+#include <string.h>
 
 #include "../game/fogtile.h"
 #include "../game/pass.h"
@@ -23,7 +21,8 @@
 /* Composites are cached in a fixed number of slots, reused in turn: an XL map has 20736
  * tiles, far more than fast RAM holds. An evicted tile is just composed again when a
  * strip needs it (the ring keeps its pixels meanwhile). */
-static ULONG *store;      /* SLOTS composites */
+static ULONG *store;      /* nslots composites */
+static UWORD nslots = SLOTS; /* fewer after a comp_unpark short of memory */
 static ULONG **slot_buf;  /* per slot: its composite (in store or prep_mem: a prepared one is swapped in, not copied) */
 static UWORD *slot_of;    /* per map tile: slot + 1, 0 if not cached */
 static ULONG *slot_tile;  /* per slot: map tile + 1, 0 if free */
@@ -218,6 +217,7 @@ BOOL comp_init(void)
 {
     ULONG n = (ULONG)map_w * map_h;
     ULONG i, k;
+    nslots = SLOTS;
     store = AllocVec(SLOTS * COMP_LONGS * 4, MEMF_ANY);
     /* (a few blocks: every allocation searches the free memory) */
     slot_of = AllocVec(n * (sizeof(UWORD) + 1), MEMF_ANY | MEMF_CLEAR); /* + prep_n */
@@ -290,7 +290,6 @@ void comp_park(void)
     FreeVec(prep_mem);
     FreeVec(layer_mem);
     store = NULL, prep_mem = NULL, layer_mem = NULL;
-    file_cache_drop(); /* the screens' files too: the battle gets fast RAM in one piece */
     for (i = 0; i < SLOTS; i++)
         slot_buf[i] = NULL;
     for (i = 0; i < NPREP; i++)
@@ -303,15 +302,16 @@ BOOL comp_unpark(void)
     ULONG i;
     if (!parked)
         return TRUE;
-    if (!(store = AllocVec(SLOTS * COMP_LONGS * 4, MEMF_ANY))) {
-        file_cache_drop();
-        if (!(store = AllocVec(SLOTS * COMP_LONGS * 4, MEMF_ANY)))
+    /* all the slots if there is room, else fewer: the ring window holds 374 tiles */
+    for (nslots = SLOTS; file_cache_room((ULONG)nslots * COMP_LONGS * 4), !(store = AllocVec((ULONG)nslots * COMP_LONGS * 4, MEMF_ANY)); nslots -= 128)
+        if (nslots <= 512)
             return FALSE;
-    }
+    if (nslots < SLOTS)
+        Printf("map: room for %ld of the %ld composites after the screen\n", (LONG)nslots, (LONG)SLOTS);
     prep_mem = AllocVec(NPREP * COMP_LONGS * 4, MEMF_ANY);
     layer_mem = AllocVec(NLAYER * (ULONG)LAYER_LONGS * 4, MEMF_ANY);
     for (i = 0; i < SLOTS; i++) {
-        slot_buf[i] = store + i * (ULONG)COMP_LONGS;
+        slot_buf[i] = i < nslots ? store + i * (ULONG)COMP_LONGS : NULL;
         made_tick[i] = 0;
         slot_dirty[i] = 0;
     }
@@ -1261,7 +1261,7 @@ static UWORD slot_for(ULONG i)
             slot_of[slot_tile[next_slot] - 1] = 0; /* evict the slot's previous tile */
         slot_tile[next_slot] = i + 1;
         slot_of[i] = s;
-        next_slot = (UWORD)((next_slot + 1) % SLOTS);
+        next_slot = (UWORD)((next_slot + 1) % nslots);
         slot_dirty[s - 1] = 1; /* not composed yet */
         HIST(s, 'N', 0, 0, 0);
     }

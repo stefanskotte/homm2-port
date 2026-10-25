@@ -3971,14 +3971,15 @@ int castlescreen_run(CastleScreenCtx *c)
         c->chip_used = NEED_CHIP;
         c->fast_used = fast_before > fast_low ? fast_before - fast_low : 0;
     }
-    if (c->restore)
-        c->restore(c->restore_user);
-    else
-        show_blank();
+    /* a blank display, the screen's memory freed, then the caller's display (the adventure map
+     * takes back the memory it lent the screen) */
+    show_blank();
     display_wait_frame();
     display_wait_frame();
     display_wait_frame();
     release();
+    if (c->restore)
+        c->restore(c->restore_user);
     {
         int t;
         for (t = 0; t < 100 && lmb; t++) {

@@ -1443,7 +1443,9 @@ static void open_castle(int c, int hero)
         music_play(castle_mus[world.castles[c].race]); /* Castle::OpenDialog */
     if (!castlescreen_chip_ok())
         music_stop(); /* the castle's own module did not leave room for the screen */
+    comp_park(); /* back in battle_restore */
     ok = castlescreen_run(cc) >= 0;
+    comp_unpark(); /* (if the screen did not open) */
     t_back = now();
     if (!ok) {
         focus_music();
@@ -1485,11 +1487,13 @@ static void msg_audio(const ActMessage *m);
 static BOOL hero_fs_open(BOOL *stopped)
 {
     *stopped = FALSE;
+    comp_park(); /* the map's composites lend their fast RAM to the screen (back in battle_restore) */
     if (!fs_chip_ok()) {
         music_stop(); /* its module may be what is in the way */
         *stopped = TRUE;
     }
     if (!fs_open(data_dir, pal, have_pointer)) {
+        comp_unpark();
         if (*stopped)
             focus_music();
         Printf("hero screens: no memory for the full screen (chip %ld KB free, largest %ld KB)\n", AvailMem(MEMF_CHIP) / 1024,
@@ -1782,8 +1786,10 @@ static void visit(int i, LONG tile)
             bsc.no_result_dialog = auto_dialogs;
             bsc.castle_race = (BYTE)(r.battle.castle >= 0 ? world.castles[r.battle.castle].race : -1);
             /* Battles: Auto Resolve (fheroes2 BattleAutoResolve): no battle screen, the result */
-            if (!settings_get(SET_BATTLES))
+            if (!settings_get(SET_BATTLES)) {
                 comp_park(); /* the battle screen needs the fast RAM (a big map leaves little) */
+                file_cache_drop(); /* and in one piece */
+            }
             won = fight(&world, i, &r, &br, settings_get(SET_BATTLES) ? NULL : battlescreen_fight, &bsc);
             comp_unpark(); /* (if the battle did not show: quick combat) */
             t_back = now();
@@ -3878,8 +3884,10 @@ static void ai_battle(World *w, int hero, const ActBattle *b, AiBattleOutcome *o
     }
     if (!battlescreen_chip_ok())
         music_stop(); /* the computer turn's module may be what is in the way */
-    if (!settings_get(SET_BATTLES))
+    if (!settings_get(SET_BATTLES)) {
         comp_park();
+        file_cache_drop();
+    }
     br = ai_battle_fight(w, hero, b, out, settings_get(SET_BATTLES) ? NULL : battlescreen_fight, &ai_bsc);
     comp_unpark();
     battle_opts_put(&ai_bsc);

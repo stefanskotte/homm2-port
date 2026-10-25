@@ -1040,10 +1040,9 @@ void fs_close(void (*restore)(void *user), void *user)
     int t;
     if (!opened)
         return;
-    if (restore)
-        restore(user);
-    else
-        show_blank();
+    /* a blank display, the screen's memory freed, then the caller's display (the adventure map
+     * takes back the memory it lent the screen) */
+    show_blank();
     display_wait_frame();
     display_wait_frame();
     display_wait_frame();
@@ -1056,6 +1055,8 @@ void fs_close(void (*restore)(void *user), void *user)
     q_head = q_tail = 0;
     hook = NULL;
     release();
+    if (restore)
+        restore(user);
 }
 
 void fs_free(void)

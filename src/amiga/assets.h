@@ -72,6 +72,9 @@ void file_cache_free(void); /* at the end: all of it (nothing may hold a file) *
 ULONG file_cache_bytes(void);
 /* Every file no screen holds freed (before a big allocation). */
 void file_cache_drop(void);
+/* Files no screen holds freed, the least recently used first, until fast RAM has a block of size
+ * (and 64 KB more). */
+void file_cache_room(ULONG size);
 extern ULONG fc_hits, fc_misses;
 BOOL load_install(const char *dir);                /* pal.bin, ground.bin */
 /* Only pal.bin and the sprite tables (sprite_id works, for the dialog banks): what a loading
