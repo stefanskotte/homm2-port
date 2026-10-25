@@ -6467,6 +6467,7 @@ static int front_end(WorldSetup *setup, char *path, ULONG size)
     menu_background_main();
     if (first_menu) {
         launch_times("main menu ready");
+        Printf("input: %s\n", (ULONG)display_input_state());
         first_menu = FALSE;
     }
     memory_report("menu");

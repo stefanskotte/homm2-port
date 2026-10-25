@@ -249,6 +249,10 @@ BOOL display_open(void)
     vbl.frames = 0; /* lists shown before (display_show) run from the first frame */
     vbl.lace = disp.lace;
 
+    /* Intuition's front screen gets the mouse: this one (still blank), or the clicks would go to
+     * the Workbench behind the game's display and take this window's input away. */
+    ScreenToFront(scr);
+    ActivateWindow(win);
     old_view = GfxBase->ActiView;
     LoadView(NULL);
     WaitTOF();
@@ -263,6 +267,15 @@ BOOL display_open(void)
     vbl_added = TRUE;
     CUSTOM->dmacon = DMAF_SETCLR | DMAF_MASTER | DMAF_RASTER | DMAF_COPPER | DMAF_SPRITE;
     return TRUE;
+}
+
+const char *display_input_state(void)
+{
+    if (!scr || !win)
+        return "no window";
+    if (IntuitionBase->FirstScreen != scr)
+        return IntuitionBase->ActiveWindow == win ? "active, but another screen in front" : "inactive, another screen in front";
+    return IntuitionBase->ActiveWindow == win ? "front screen, active window" : "front screen, but inactive";
 }
 
 void display_retake(void)

@@ -110,6 +110,8 @@ void display_close(void);
  * is allocated in one free area instead of between the caller's buffers. */
 void display_blank(void);
 /* graphics.library's View away again (another program's screen closing brings one back). */
+/* Whether Intuition sends the mouse here: this screen in front, this window active (the log). */
+const char *display_input_state(void);
 void display_retake(void);
 /* Make lof/shf the lists for the long and short field, from the next frame on (DblPAL: lof). */
 void display_show(const UWORD *lof, const UWORD *shf);
