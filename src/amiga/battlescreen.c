@@ -1615,8 +1615,9 @@ int battlescreen_fight(Battle *b, BattleResult *r, void *vctx)
     ctx->late = st->late;
     ctx->draw_us = st->us;
     ctx->worst_us = st->worst_us;
-    Printf("battle: %ld frames, %ld late, worst %ld ms; %ld blitter catch-ups, %ld of their copies by the CPU, %ld frames deferred\n",
-           st->frames, st->late, st->worst_us / 1000, st->catch_ups, st->stolen, st->deferred);
+    Printf("battle: %ld frames, %ld late, worst %ld ms; %ld blitter catch-ups, %ld of their copies by the CPU, %ld frames deferred; "
+           "graphics %ld KB, fast free %ld KB at the end\n", st->frames, st->late, st->worst_us / 1000, st->catch_ups, st->stolen,
+           st->deferred, bgfx_bank_bytes() / 1024, AvailMem(MEMF_FAST) / 1024);
     Flush(Output()); /* in the file even if the Amiga stops */
 
     /* hand the display back, then free the battle's memory */

@@ -21,7 +21,9 @@
  *
  * usage: battleplay DIR/A [NOSHOTS/S] [MAPCHIP/N KB: leave only that much chip RAM free,
  *        as the adventure map does] [ONLY/N battle 1..3] [DETAIL/N the animation: 0 full, 1 reduced,
- *        2 low (BattleOpts.detail, the Amiga settings')] */
+ *        2 low (BattleOpts.detail, the Amiga settings')] [SYLVAN/S a Sorceress's army (phoenixes,
+ *        unicorns, druids, elves, dwarves) against zombies, as on an A4000D]
+ *        [FASTLEFT/N KB: leave only that much fast RAM free] */
 #include <dos/dos.h>
 #include <exec/memory.h>
 #include <proto/dos.h>
@@ -46,6 +48,7 @@ unsigned long __stack = 65536;
 
 static BOOL shots = TRUE;
 static UBYTE detail; /* DETAIL: BattleOpts.detail */
+static BOOL sylvan;  /* SYLVAN */
 static const char *prefix = "";
 
 static BOOL exists(const char *path)
@@ -703,6 +706,19 @@ static int run(int mode, const char *dir)
     add(&setup.side[1].army, MON_ORC, 12);
     add(&setup.side[1].army, MON_WOLF, 6);
     add(&setup.side[1].army, MON_OGRE, 4);
+    if (sylvan) {
+        army_clear(&setup.side[0].army);
+        add(&setup.side[0].army, MON_DWARF, 8);
+        add(&setup.side[0].army, MON_ELF, 6);
+        add(&setup.side[0].army, MON_DRUID, 4);
+        add(&setup.side[0].army, MON_UNICORN, 3);
+        add(&setup.side[0].army, MON_PHOENIX, 2);
+        army_clear(&setup.side[1].army);
+        add(&setup.side[1].army, MON_ZOMBIE, 7);
+        add(&setup.side[1].army, MON_ZOMBIE, 6);
+        add(&setup.side[1].army, MON_MUTANT_ZOMBIE, 6);
+        add(&setup.side[1].army, MON_ZOMBIE, 6);
+    }
     if (mode == 4 || mode == 7) {
         /* bigger armies for a longer battle; undead for Holy Word; morale and luck both ways */
         army_clear(&setup.side[0].army);
@@ -828,8 +844,10 @@ static int run(int mode, const char *dir)
 
 int main(void)
 {
-    static const char tmpl[] = "DIR/A,NOSHOTS/S,MAPCHIP/N,ONLY/N,DETAIL/N";
-    LONG args[5] = { 0 };
+    static const char tmpl[] = "DIR/A,NOSHOTS/S,MAPCHIP/N,ONLY/N,DETAIL/N,SYLVAN/S,FASTLEFT/N";
+    LONG args[7] = { 0 };
+    APTR fast_ballast = NULL;
+    ULONG fast_ballast_len = 0;
     struct RDArgs *rda = ReadArgs(tmpl, args, NULL);
     const char *dir;
     int rc = RETURN_FAIL, m, only;
@@ -845,6 +863,7 @@ int main(void)
     shots = !args[1];
     only = args[3] ? (int)*(LONG *)args[3] : 0;
     detail = (UBYTE)(args[4] ? *(LONG *)args[4] : 0);
+    sylvan = args[5] != 0;
     if (detail)
         Printf("animation detail %ld\n", (LONG)detail);
     if (!timer_open())
@@ -867,6 +886,12 @@ int main(void)
                    AvailMem(MEMF_CHIP) / 1024, AvailMem(MEMF_CHIP | MEMF_LARGEST) / 1024,
                    (ULONG)(battlescreen_chip_ok() ? "yes" : "no"));
     }
+    if (args[6]) {
+        /* what a big map leaves of the fast RAM */
+        ULONG want = (ULONG)*(LONG *)args[6] * 1024, avail = AvailMem(MEMF_FAST);
+        if (avail > want && (fast_ballast = AllocMem(fast_ballast_len = avail - want, MEMF_FAST)))
+            Printf("fast ballast %ld KB: fast free now %ld KB\n", fast_ballast_len / 1024, AvailMem(MEMF_FAST) / 1024);
+    }
     if (!display_open()) {
         PutStr("battleplay: cannot take over the display\n");
         goto out;
@@ -884,6 +909,8 @@ out:
     battlescreen_free();
     if (ballast)
         FreeMem(ballast, ballast_len);
+    if (fast_ballast)
+        FreeMem(fast_ballast, fast_ballast_len);
     pointer_free();
     assets_free();
     timer_close();
