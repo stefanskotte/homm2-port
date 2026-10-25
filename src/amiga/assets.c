@@ -47,6 +47,8 @@ static BPTR trace_fh;
 
 /* ---------------------------------------------------------------- loading */
 
+static void fc_make_room(ULONG size);
+
 UBYTE *load_data(const char *dir, const char *name, ULONG *len, ULONG memflags)
 {
     char path[256];
@@ -71,14 +73,21 @@ UBYTE *load_data(const char *dir, const char *name, ULONG *len, ULONG memflags)
     }
     Seek(fh, 0, OFFSET_END);
     size = Seek(fh, 0, OFFSET_BEGINNING);
-    buf = AllocVec(size + 4, memflags);
-    if (buf && Read(fh, buf, size) != size) {
+    if (size > 0)
+        fc_make_room((ULONG)size + 4);
+    buf = size >= 0 ? AllocVec(size + 4, memflags) : NULL;
+    if (!buf)
+        Printf("cannot load %s (%ld bytes): no memory (fast %ld KB free, largest %ld KB; chip %ld KB, largest %ld KB)\n",
+               (ULONG)path, size, AvailMem(MEMF_FAST) / 1024, AvailMem(MEMF_FAST | MEMF_LARGEST) / 1024,
+               AvailMem(MEMF_CHIP) / 1024, AvailMem(MEMF_CHIP | MEMF_LARGEST) / 1024);
+    else if (Read(fh, buf, size) != size) {
+        Printf("cannot load %s (%ld bytes): read error %ld\n", (ULONG)path, size, IoErr());
         FreeVec(buf);
         buf = NULL;
     }
     Close(fh);
     if (!buf)
-        Printf("cannot load %s (%ld bytes)\n", (ULONG)path, size);
+        Flush(Output());
     else if (load_log && TimerBase) {
         ULONG us = us_since(t0);
         Printf("load %s at %ld s: %ld KB in %ld ms (open %ld ms, %ld KB/s)\n", (ULONG)name,
@@ -137,6 +146,17 @@ static void fc_trim(void)
 {
     Forbid();
     while ((fc_bytes > FC_BUDGET || AvailMem(MEMF_FAST) < FC_FLOOR) && fc_drop_one())
+        ;
+    Permit();
+}
+
+/* Room for size bytes in one block of fast RAM: files no screen holds go (the least recently
+ * used first) until it fits, rather than a file going to chip RAM or failing in a cut up
+ * fast RAM. */
+static void fc_make_room(ULONG size)
+{
+    Forbid();
+    while (fc_bytes && AvailMem(MEMF_FAST | MEMF_LARGEST) < size + 64 * 1024 && fc_drop_one())
         ;
     Permit();
 }
