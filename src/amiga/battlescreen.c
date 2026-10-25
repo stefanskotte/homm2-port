@@ -1618,6 +1618,11 @@ int battlescreen_fight(Battle *b, BattleResult *r, void *vctx)
     Printf("battle: %ld frames, %ld late, worst %ld ms; %ld blitter catch-ups, %ld of their copies by the CPU, %ld frames deferred; "
            "graphics %ld KB, fast free %ld KB at the end\n", st->frames, st->late, st->worst_us / 1000, st->catch_ups, st->stolen,
            st->deferred, bgfx_bank_bytes() / 1024, AvailMem(MEMF_FAST) / 1024);
+    {
+        UWORD wl;
+        ULONG lf = display_late_frames(&wl);
+        Printf("display: %ld vertical blanks too late to restart the copper so far, the latest at line %ld\n", lf, (LONG)wl);
+    }
     Flush(Output()); /* in the file even if the Amiga stops */
 
     /* a blank display, the battle's memory freed, then the caller's display (the adventure map

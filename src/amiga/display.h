@@ -124,6 +124,9 @@ ULONG display_wait_frame(void);
 ULONG display_frames(void);
 /* Diagnostics: frames that arrived as long frames before the server set the field. */
 ULONG display_long_frames_seen(void);
+/* Frames whose vertical-blank server ran too late to restart the copper (the latest line it ran
+ * at in *worst_line): interrupts held off, by a disk driver for one. */
+ULONG display_late_frames(UWORD *worst_line);
 
 /* The window that receives the input while the display is taken over. */
 struct Window *display_window(void);

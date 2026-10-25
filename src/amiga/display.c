@@ -177,6 +177,9 @@ typedef struct {
     ULONG sigmask;
     UWORD field;
     UWORD lace;
+    UWORD safe_line;      /* the copper may be restarted above this line (the display window's top) */
+    UWORD worst_line;     /* the latest line the server ran at */
+    volatile ULONG late;  /* frames the server came too late to restart the copper */
 } VblState;
 
 static VblState vbl;
@@ -213,8 +216,18 @@ static ULONG vbl_code(register VblState *s __asm("a1"))
     }
     s->frames++;
     if (l) {
+        /* Restarted only while the beam is above the picture: run later (interrupts held off,
+         * e.g. by a disk driver) the copper would set up the screen again halfway down it, the
+         * rest of the frame from the wrong pointers (the A4000D's garbage frames and strips).
+         * Too late, the frame keeps the list the hardware started it with (the previous one). */
+        UWORD line = (UWORD)((*(volatile ULONG *)&CUSTOM->vposr >> 8) & 0x7FF);
+        if (line > s->worst_line)
+            s->worst_line = line;
         CUSTOM->cop1lc = (ULONG)l;
-        CUSTOM->copjmp1 = 0;
+        if (line < s->safe_line)
+            CUSTOM->copjmp1 = 0;
+        else
+            s->late++;
     }
     Signal(s->task, s->sigmask);
     return 0; /* Z set: let the other servers run */
@@ -248,6 +261,8 @@ BOOL display_open(void)
     vbl.sigmask = 1UL << vbl_sig;
     vbl.frames = 0; /* lists shown before (display_show) run from the first frame */
     vbl.lace = disp.lace;
+    vbl.safe_line = (UWORD)(DISP_FIRST_LINE > 8 ? DISP_FIRST_LINE - 4 : 4);
+    vbl.worst_line = 0, vbl.late = 0;
 
     /* Intuition's front screen gets the mouse: this one (still blank), or the clicks would go to
      * the Workbench behind the game's display and take this window's input away. */
@@ -399,4 +414,11 @@ ULONG display_long_frames_seen(void)
 struct Window *display_window(void)
 {
     return win;
+}
+
+ULONG display_late_frames(UWORD *worst_line)
+{
+    if (worst_line)
+        *worst_line = vbl.worst_line;
+    return vbl.late;
 }
