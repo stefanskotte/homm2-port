@@ -5911,7 +5911,8 @@ static BOOL game_open(BOOL fresh, LONG *vx, LONG *vy, int mode)
         PutStr("scroll: not enough fast memory for the map composites\n");
         return FALSE;
     }
-    Printf("map %ldx%ld; chip free %ld KB after allocation\n", (LONG)map_w, (LONG)map_h, AvailMem(MEMF_CHIP) / 1024);
+    Printf("map %ldx%ld; chip free %ld KB after allocation (ring at $%08lx, panel $%08lx, mini $%08lx)\n", (LONG)map_w, (LONG)map_h,
+           AvailMem(MEMF_CHIP) / 1024, (ULONG)ring.plane[0], (ULONG)panel.plane[0], (ULONG)mini.plane[0]);
     clamp(vx, vy, mode);
     t_fill = us_since(t_open);
     {

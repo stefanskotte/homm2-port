@@ -92,6 +92,8 @@ typedef struct {
     ULONG rects, pixels;    /* recomposed rectangles and their area */
     ULONG chip_bytes;       /* copied to chip RAM */
     ULONG mirrored;         /* sprite images mirrored on demand */
+    ULONG catch_ups, stolen, deferred; /* blitter copy lists started; their copies the CPU took
+                                        * over; frames whose change waited for the blitter */
 } BgfxStats;
 
 /* dir: the installed data (pal.bin, remap.bin, font.bin and the battle banks).

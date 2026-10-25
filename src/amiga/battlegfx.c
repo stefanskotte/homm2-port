@@ -595,7 +595,9 @@ static BOOL mon_load(UWORD id, BOOL mirrored)
         return FALSE;
     strcpy(name, battle_monster_icn(id));
     strcat(name, ".mon");
-    if (!(m->bank.file = file_get(data_dir, name, &m->bank.len)))
+    /* mirrored: its own copy, not the file cache's (bank_mirror_native writes into it; file_put
+     * frees a buffer the cache does not hold) */
+    if (!(m->bank.file = mirrored ? load_data(data_dir, name, &m->bank.len, MEMF_ANY) : file_get(data_dir, name, &m->bank.len)))
         return FALSE;
     f = m->bank.file;
     ob = be32(f + 8);
@@ -2841,10 +2843,10 @@ BOOL bgfx_open(const char *dir, const UBYTE *pal_rgb, BOOL pointer)
     if (!text_load(dir))
         return FALSE;
     for (b = 0; b < 2; b++) {
-        /* AllocMem: the 64-bit fetch needs 8-byte aligned bitplanes. Not cleared (about 160 ms
-         * of CPU writes to chip RAM): bgfx_show's lists show no bitplanes, and the first frame
-         * fills both buffers whole before either is shown. */
-        if (!(chip_mem[b] = AllocMem(BUF_BYTES + 16, MEMF_CHIP)))
+        /* AllocMem: the 64-bit fetch needs 8-byte aligned bitplanes. Cleared, though the first
+         * frame fills both buffers whole before either is shown: on the A4000D some areas
+         * showed what the memory held before (the map's panel), black now if any is missed. */
+        if (!(chip_mem[b] = AllocMem(BUF_BYTES + 16, MEMF_CHIP | MEMF_CLEAR)))
             return FALSE;
         chip[b] = chip_mem[b];
         if (!(fast_mem[b] = AllocVec(BUF_BYTES + 2 * PAD, MEMF_ANY | MEMF_CLEAR)))
@@ -2870,6 +2872,8 @@ BOOL bgfx_open(const char *dir, const UBYTE *pal_rgb, BOOL pointer)
     if (!(null_sprite_mem = AllocMem(64, MEMF_CHIP | MEMF_CLEAR)))
         return FALSE;
     null_sprite = (UWORD *)null_sprite_mem;
+    Printf("battle: screen buffers at $%08lx and $%08lx, chip free %ld KB (largest %ld KB)\n", (ULONG)chip[0], (ULONG)chip[1],
+           AvailMem(MEMF_CHIP) / 1024, AvailMem(MEMF_CHIP | MEMF_LARGEST) / 1024);
     if (!bank_load(&b_misc, "CMBTMISC") || !bank_load(&b_textbar, "TEXTBAR"))
         return FALSE;
     grid_colour = nearest(0x68, 0x8C, 0x04);
@@ -3184,6 +3188,7 @@ static void catch_up(int front)
         *np = k;
     }
     bq_start();
+    stats.catch_ups++;
 }
 
 /* Before the CPU writes the hidden buffer: the copies the blitter has not started yet it does
@@ -3195,6 +3200,7 @@ static void steal_catch_up(void)
     if (!bq_busy())
         return;
     for (i = bq_steal(&n); i < n; i++) {
+        stats.stolen++;
         if (bq_p7[i])
             to_chip7(back, &bq_rect[i]);
         else
@@ -3276,6 +3282,7 @@ void bgfx_frame(UWORD budget_ms)
          * next one (at most 3 frames later); the composite and both buffers' lists have it. */
         flip = FALSE;
         defer++;
+        stats.deferred++;
         defer_px += frame_px;
     }
     if (flip)
