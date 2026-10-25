@@ -315,9 +315,38 @@ void display_show(const UWORD *lof, const UWORD *shf)
     Enable();
 }
 
+static UWORD beam_line(void)
+{
+    return (UWORD)((*(volatile ULONG *)&CUSTOM->vposr >> 8) & 0x7FF);
+}
+
+/* The 256 colours go in through BPLCON3's bank select, and every copper list writes BPLCON3 at
+ * its start: a copper write between the CPU's bank select and its colours sent the rest of the
+ * bank to bank 0 (a scrambled palette now and then, at the real speed only). So the colours go
+ * in after the lists' start, above the picture, with the copper held for those few lines. */
 void display_palette(const UBYTE *rgb)
 {
-    int bank, i;
+    UWORD lo = 12, hi = DISP_FIRST_LINE > lo + 8 ? DISP_FIRST_LINE : lo + 24, v;
+    int bank, i, tries;
+    for (tries = 0; tries < 3; tries++) {
+        v = beam_line();
+        if (v >= lo && v < hi)
+            break;
+        if (v >= hi) { /* to the next frame's start */
+            if (vbl_added)
+                display_wait_frame();
+            else
+                while (beam_line() >= lo)
+                    ;
+        }
+        while ((v = beam_line()) < lo)
+            ;
+        if (v < hi)
+            break;
+    }
+    Disable();
+    if (vbl_added) /* the game's lists (the system's copper is left alone) */
+        CUSTOM->dmacon = DMAF_COPPER;
     for (bank = 0; bank < 8; bank++) {
         const UBYTE *c = rgb + bank * 32 * 3;
         CUSTOM->bplcon3 = (UWORD)(0x0C40 | (bank << 13));
@@ -328,6 +357,9 @@ void display_palette(const UBYTE *rgb)
             CUSTOM->color[i] = (UWORD)(((c[i * 3] & 0x0F) << 8) | ((c[i * 3 + 1] & 0x0F) << 4) | (c[i * 3 + 2] & 0x0F));
     }
     CUSTOM->bplcon3 = 0x0C40;
+    if (vbl_added)
+        CUSTOM->dmacon = DMAF_SETCLR | DMAF_COPPER;
+    Enable();
 }
 
 ULONG display_wait_frame(void)
