@@ -20,6 +20,7 @@
 #include "../common/mus.h"
 
 #define AUDIO_SFX_BUDGET (200UL * 1024) /* default chip RAM for the effect cache */
+#define AUDIO_CHIP_RESERVE (300UL * 1024) /* chip RAM the effect cache leaves to the screens */
 
 /* Channel hints for sfx_play: Paula's channels 0 and 3 are on the left, 1 and 2 right. */
 #define SFX_ANY (-1)

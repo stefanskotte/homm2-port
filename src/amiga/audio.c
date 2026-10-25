@@ -88,7 +88,12 @@ static BOOL sfx_open(void)
             sfx_len[i] = 0;
     }
     /* the cache: one block, so the effects never cut chip RAM into pieces */
-    for (cache_size = sfx_budget & ~7UL; cache_size >= 32768; cache_size /= 2)
+    /* no more than leaves the screens their chip RAM (the menus, the castle, the battle) */
+    cache_size = AvailMem(MEMF_CHIP | MEMF_LARGEST);
+    cache_size = cache_size > AUDIO_CHIP_RESERVE ? cache_size - AUDIO_CHIP_RESERVE : 0;
+    if (cache_size > sfx_budget)
+        cache_size = sfx_budget;
+    for (cache_size &= ~7UL; cache_size >= 32768; cache_size /= 2)
         if ((cache_mem = AllocMem(cache_size, MEMF_CHIP)))
             break;
     if (!cache_mem)

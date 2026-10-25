@@ -8196,9 +8196,19 @@ int main(void)
         loading_show(); /* no loading.bin: the message box itself */
     if (!load_install(data_dir))
         goto out;
+    /* The chip pools only feed the blitter strips; the composites need none, and the battle
+     * screen needs the chip RAM. The ring (576 KB in one piece) before the effect cache: the
+     * cache then takes what is left, up to the Amiga settings' effects memory. */
+    if ((blit_strips && !pools_init(512 * 1024, 192 * 1024)) || !ring_alloc(&ring)) {
+        PutStr("scroll: not enough chip memory\n");
+        goto out;
+    }
     audio_set_sfx_budget((ULONG)settings_get(SET_SFX_CACHE) * SFX_CACHE_STEP); /* the Amiga settings' effects memory */
     audio_set_music_source(settings_get(SET_MUSIC_SOURCE));
     audio_open(data_dir); /* no sound if it fails */
+    if (audio_stats()->chip_cache < (ULONG)settings_get(SET_SFX_CACHE) * SFX_CACHE_STEP)
+        Printf("audio: effects memory %ld KB of the %ld KB set (the chip RAM left)\n", audio_stats()->chip_cache / 1024,
+               (LONG)settings_get(SET_SFX_CACHE) * SFX_CACHE_STEP / 1024);
     if (fps_init(pal))
         fps_enable(settings_get(SET_FPS));
     {
@@ -8217,12 +8227,6 @@ int main(void)
 
     if (sprite_layout && !sprpanel_load(data_dir))
         goto out;
-    /* The chip pools only feed the blitter strips; the composites need none, and the battle
-     * screen needs the chip RAM. */
-    if ((blit_strips && !pools_init(512 * 1024, 192 * 1024)) || !ring_alloc(&ring)) {
-        PutStr("scroll: not enough chip memory\n");
-        goto out;
-    }
     for (b = 0; b < 2; b++)
         for (f = 0; f < 2; f++)
             if (!(lists[b][f] = AllocVec(COP_WORDS * 2, MEMF_CHIP)))
