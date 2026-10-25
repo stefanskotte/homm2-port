@@ -47,7 +47,7 @@ static inline ULONG be32(const UBYTE *p) { return ((ULONG)be16(p) << 16) | be16(
 
 static void sprite_free(void)
 {
-    FreeVec(mon_file);
+    file_put(mon_file);
     mon_file = NULL;
     if (obj_bank[0])
         fs_bank_drop(obj_bank);
@@ -69,7 +69,7 @@ static const SpriteRec *sprite(const char *icn, unsigned k, BOOL mon)
     }
     strcpy(fn, icn);
     strcat(fn, ".mon");
-    if (!(mon_file = load_data(data_dir, fn, &len, MEMF_ANY)))
+    if (!(mon_file = file_get(data_dir, fn, &len)))
         return NULL;
     if (len < 16 || memcmp(mon_file, "H2MN", 4) || (ob = be32(mon_file + 8)) + 8 > len)
         return NULL;

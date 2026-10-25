@@ -168,7 +168,7 @@ FsSurf *fs_back(void) { return &back_surf; }
 static void bank_free(Bank *b)
 {
     FreeVec(b->img);
-    FreeVec(b->file);
+    file_put(b->file);
     memset(b, 0, sizeof *b);
 }
 
@@ -189,7 +189,7 @@ static Bank *bk(const char *name)
     strncpy(b->name, name, sizeof b->name - 1);
     strcpy(fn, name);
     strcat(fn, ".obj");
-    if (!(b->file = load_data(data_dir, fn, &b->len, MEMF_ANY)))
+    if (!(b->file = file_get(data_dir, fn, &b->len)))
         return NULL;
     if (b->len < 12 || memcmp(b->file, "H2OB", 4))
         goto bad;
@@ -216,7 +216,7 @@ static Bank *bk(const char *name)
     return b;
 bad:
     Printf("menu: %s is not an H2OB bank\n", (ULONG)fn);
-    FreeVec(b->file);
+    file_put(b->file);
     b->file = NULL;
     return NULL;
 }

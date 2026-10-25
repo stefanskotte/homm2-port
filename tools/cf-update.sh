@@ -42,6 +42,9 @@ mkdir -p "$out"
   if [ "$game" != 0 ]; then
     echo 'Copy HOMM2:release/HoMM2-Install/files/Heroes2 HOMM2:release/HoMM2-Install/files/Heroes2.game Games:HoMM2/ CLONE >>HOMM2:out/card/copied.txt'
     echo 'Copy HOMM2:release/HoMM2-Install/ReadMe Games:HoMM2/ CLONE >>HOMM2:out/card/copied.txt'
+    # data files whose format grew since the card was installed (made from the same game files
+    # by the host converter: build/hd/data)
+    echo 'Copy HOMM2:data/pointer.bin Games:HoMM2/data/ CLONE >>HOMM2:out/card/copied.txt'
     echo 'Copy HOMM2:release/HoMM2-Install Work:HoMM2-Install ALL CLONE >>HOMM2:out/card/copied.txt'
     echo 'Copy HOMM2:release/HoMM2-Install.info Work: CLONE >>HOMM2:out/card/copied.txt'
   fi

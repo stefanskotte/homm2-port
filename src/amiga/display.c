@@ -375,8 +375,12 @@ void display_palette(const UBYTE *rgb)
     Enable();
 }
 
+void (*display_frame_hook)(void);
+
 ULONG display_wait_frame(void)
 {
+    if (display_frame_hook)
+        display_frame_hook();
     SetSignal(0, vbl.sigmask);
     Wait(vbl.sigmask);
     return vbl.frames;

@@ -302,14 +302,14 @@ static const SpriteRec *mon_static(unsigned monster)
     char fn[24];
     ULONG len, ob, n, first, k;
     const UBYTE *b, *r;
-    FreeVec(mon_file);
+    file_put(mon_file);
     mon_file = NULL;
     memset(&mon_spr, 0, sizeof mon_spr);
     if (!icn)
         return NULL;
     strcpy(fn, icn);
     strcat(fn, ".mon");
-    if (!(mon_file = load_data(ctx->dir, fn, &len, MEMF_ANY)))
+    if (!(mon_file = file_get(ctx->dir, fn, &len)))
         return NULL;
     note_fast();
     if (len < 82 + 4 * BSEQ_COUNT || memcmp(mon_file, "H2MN", 4) || (ob = be32(mon_file + 8)) + 12 > len)
@@ -337,7 +337,7 @@ static const SpriteRec *mon_static(unsigned monster)
 
 static void mon_free(void)
 {
-    FreeVec(mon_file);
+    file_put(mon_file);
     mon_file = NULL;
 }
 

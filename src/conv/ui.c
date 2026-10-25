@@ -332,7 +332,9 @@ static void sprite_panel_build(const Img *bord, const uint8_t *fb, const uint8_t
 }
 
 /* The adventure map arrow (ADVMCO.ICN 0) as a 3-colour hardware sprite: "H2PT", u16 w, u16 h,
- * 3 x RGB8 for colours 1..3, then w x h bytes of colour numbers 0..3 (0 transparent). */
+ * 3 x RGB8 for colours 1..3, then w x h bytes of colour numbers 0..3 (0 transparent); then the
+ * wait cursor (ADVMCO.ICN 1, the hourglass) in the same colours: "H2WT", u16 w, u16 h, w x h
+ * bytes. */
 static void pointer_build(const char *(*outpath)(const char *))
 {
     size_t len, n;
@@ -385,6 +387,35 @@ static void pointer_build(const char *(*outpath)(const char *))
     ob_be16(&o, s.h);
     ob_bytes(&o, rgb, 9);
     ob_bytes(&o, pix, n);
+    {
+        Sprite w;
+        if (icn_decode(data, len, 1, &w) == 0) {
+            size_t j, wn = (size_t)w.w * w.h;
+            uint8_t *wp = xcalloc(wn, 1);
+            for (j = 0; j < wn; j++) {
+                const uint8_t *p;
+                int best = 0;
+                long bd = 1L << 30;
+                if (w.kind[j] != PX_OPAQUE)
+                    continue;
+                p = g_q->rgb[g_q->map[w.pix[j]]];
+                for (k = 0; k < 3; k++) {
+                    long d = 0;
+                    for (i = 0; i < 3; i++)
+                        d += (long)(p[i] - rgb[k][i]) * (p[i] - rgb[k][i]);
+                    if (d < bd)
+                        bd = d, best = k;
+                }
+                wp[j] = (uint8_t)(best + 1);
+            }
+            ob_bytes(&o, "H2WT", 4);
+            ob_be16(&o, w.w);
+            ob_be16(&o, w.h);
+            ob_bytes(&o, wp, wn);
+            free(wp);
+            sprite_free(&w);
+        }
+    }
     ob_save(&o, outpath("pointer.bin"));
     ob_free(&o);
     free(pix);

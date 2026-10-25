@@ -14,6 +14,10 @@ BOOL pointer_load(const char *dir, UBYTE *pal);
 void pointer_free(void);
 /* Put the pointer's hot spot (its top left) at screen pixel (x, y). */
 void pointer_move(WORD x, WORD y);
+/* The wait cursor (the game's hourglass) instead of the arrow while on, where it moves; no
+ * change if pointer.bin has none. */
+void pointer_busy(BOOL on);
+void pointer_idle(void); /* pointer_busy(FALSE) */
 /* The data for sprite channel n in field f if the pointer uses that channel, else NULL. */
 const UWORD *pointer_sprite(int n, int field);
 

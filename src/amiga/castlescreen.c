@@ -385,7 +385,7 @@ static void surf_canvas(const Surf *s, Canvas *cv)
 static void bank_free(Bank *b)
 {
     FreeVec(b->img);
-    FreeVec(b->file);
+    file_put(b->file);
     memset(b, 0, sizeof *b);
 }
 
@@ -440,7 +440,7 @@ static Bank *bk(const char *name)
     b->tried = TRUE;
     strcpy(fn, name);
     strcat(fn, ".obj");
-    if (!(b->file = load_data(ctx->dir, fn, &b->len, MEMF_ANY)))
+    if (!(b->file = file_get(ctx->dir, fn, &b->len)))
         return NULL;
     if (b->len < 12 || memcmp(b->file, "H2OB", 4))
         goto bad;
@@ -468,7 +468,7 @@ static Bank *bk(const char *name)
     return b;
 bad:
     Printf("castle: %s is not an H2OB bank\n", (ULONG)fn);
-    FreeVec(b->file);
+    file_put(b->file);
     b->file = NULL;
     return NULL;
 }

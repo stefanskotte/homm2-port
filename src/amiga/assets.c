@@ -2,6 +2,7 @@
 
 #include <devices/timer.h>
 #include <dos/dos.h>
+#include <exec/interrupts.h>
 #include <exec/memory.h>
 #include <proto/dos.h>
 #include <proto/exec.h>
@@ -33,6 +34,7 @@ static UWORD *src_of;           /* per sprite id: bank << 8 | image index */
 static char bank_dir[128];
 ULONG bank_read_us, bank_reads, bank_read_bytes; /* (statistics: assets.h) */
 BOOL load_log;                                     /* (assets.h) */
+void (*load_wait_hook)(BOOL on);                   /* (assets.h) */
 static UWORD *anim_ids;     /* frame ids of all animations */
 static UWORD nanims, nanim_ids;
 static UBYTE **tile_chip;   /* chip copy per ground variant (index | flips) */
@@ -56,6 +58,8 @@ UBYTE *load_data(const char *dir, const char *name, ULONG *len, ULONG memflags)
     strncpy(path, dir, sizeof path - 32);
     path[sizeof path - 32] = 0;
     AddPart(path, name, sizeof path);
+    if (load_wait_hook)
+        load_wait_hook(TRUE); /* the wait cursor: off at the next frame (display_wait_frame) */
     if (load_log && TimerBase)
         t0 = now();
     fh = Open(path, MODE_OLDFILE);
@@ -85,6 +89,151 @@ UBYTE *load_data(const char *dir, const char *name, ULONG *len, ULONG memflags)
     *len = (ULONG)size;
     return buf;
 }
+
+/* ---------------------------------------------------------------- the file cache */
+
+/* Files the screens load again and again (their banks: the hero screen's 1.8 MB, the menus',
+ * the castle's, the battle's) stay in fast RAM after their screen closes, the least recently
+ * used given up first: over FC_BUDGET, below FC_FLOOR of fast RAM free, or when an allocation
+ * would fail (a low-memory handler). Changes to the table are made in Forbid: the handler runs
+ * in whichever task allocates. */
+#define FC_MAX 96
+#define FC_BUDGET (3UL << 20)
+#define FC_FLOOR (1536UL * 1024)
+typedef struct {
+    char key[40];
+    UBYTE *buf;
+    ULONG len, used;
+    UWORD refs;
+} FcEntry;
+static FcEntry fc[FC_MAX];
+static ULONG fc_bytes, fc_tick;
+ULONG fc_hits, fc_misses; /* (statistics: assets.h) */
+static struct Interrupt fc_handler;
+static BOOL fc_handler_added;
+
+/* The least recently used file no screen holds, freed (in Forbid). */
+static BOOL fc_drop_one(void)
+{
+    int i, best = -1;
+    for (i = 0; i < FC_MAX; i++)
+        if (fc[i].buf && !fc[i].refs && (best < 0 || fc[i].used < fc[best].used))
+            best = i;
+    if (best < 0)
+        return FALSE;
+    FreeVec(fc[best].buf);
+    fc_bytes -= fc[best].len;
+    fc[best].buf = NULL;
+    return TRUE;
+}
+
+static LONG fc_low_memory(register struct MemHandlerData *m __asm("a0"), register void *data __asm("a1"))
+{
+    (void)m, (void)data;
+    return fc_drop_one() ? MEM_TRY_AGAIN : MEM_DID_NOTHING;
+}
+
+static void fc_trim(void)
+{
+    Forbid();
+    while ((fc_bytes > FC_BUDGET || AvailMem(MEMF_FAST) < FC_FLOOR) && fc_drop_one())
+        ;
+    Permit();
+}
+
+static void fc_key(char *k, const char *dir, const char *name)
+{
+    int n = 0;
+    while (*dir && n < 30)
+        k[n++] = *dir++;
+    k[n++] = '/';
+    while (*name && n < 39)
+        k[n++] = *name++;
+    k[n] = 0;
+}
+
+UBYTE *file_get(const char *dir, const char *name, ULONG *len)
+{
+    char key[40];
+    UBYTE *buf;
+    int i, slot = -1;
+    fc_key(key, dir, name);
+    Forbid();
+    for (i = 0; i < FC_MAX; i++)
+        if (fc[i].buf && !strcmp(fc[i].key, key)) {
+            fc[i].refs++;
+            fc[i].used = ++fc_tick;
+            *len = fc[i].len;
+            buf = fc[i].buf;
+            Permit();
+            fc_hits++;
+            return buf;
+        }
+    Permit();
+    if (!fc_handler_added) {
+        fc_handler.is_Node.ln_Type = NT_INTERRUPT;
+        fc_handler.is_Node.ln_Pri = 0;
+        fc_handler.is_Node.ln_Name = "homm2 file cache";
+        fc_handler.is_Code = (void (*)(void))fc_low_memory;
+        AddMemHandler(&fc_handler);
+        fc_handler_added = TRUE;
+    }
+    fc_misses++;
+    if (!(buf = load_data(dir, name, len, MEMF_ANY)))
+        return NULL;
+    Forbid();
+    for (i = 0; i < FC_MAX && slot < 0; i++)
+        if (!fc[i].buf)
+            slot = i;
+    if (slot < 0 && fc_drop_one())
+        for (i = 0; i < FC_MAX && slot < 0; i++)
+            if (!fc[i].buf)
+                slot = i;
+    if (slot >= 0) { /* else not kept: file_put frees it */
+        strcpy(fc[slot].key, key);
+        fc[slot].buf = buf;
+        fc[slot].len = *len;
+        fc[slot].refs = 1;
+        fc[slot].used = ++fc_tick;
+        fc_bytes += *len;
+    }
+    Permit();
+    fc_trim();
+    return buf;
+}
+
+void file_put(UBYTE *buf)
+{
+    int i;
+    if (!buf)
+        return;
+    Forbid();
+    for (i = 0; i < FC_MAX; i++)
+        if (fc[i].buf == buf) {
+            if (fc[i].refs)
+                fc[i].refs--;
+            Permit();
+            fc_trim();
+            return;
+        }
+    Permit();
+    FreeVec(buf);
+}
+
+void file_cache_free(void)
+{
+    int i;
+    if (fc_handler_added)
+        RemMemHandler(&fc_handler);
+    fc_handler_added = FALSE;
+    for (i = 0; i < FC_MAX; i++) {
+        FreeVec(fc[i].buf);
+        fc[i].buf = NULL;
+    }
+    fc_bytes = 0;
+}
+
+ULONG file_cache_bytes(void) { return fc_bytes; }
 
 /* Big-endian fields: the 68020+ reads them as they are, at any address (sprite_for reads a few
  * thousand records per map). */

@@ -8167,6 +8167,10 @@ int main(void)
         goto out;
     }
     have_pointer = !sprite_layout && pointer_load(data_dir, pal);
+    if (have_pointer) { /* the hourglass while files load, the arrow again at the next frame */
+        load_wait_hook = pointer_busy;
+        display_frame_hook = pointer_idle;
+    }
     if (!(loading_pic = load_data(data_dir, "loading.bin", &loading_len, MEMF_ANY))) {
         /* the first start: made now, for the next one and the launcher */
         if (!(fonts_loaded = text_load(data_dir)))
@@ -8514,6 +8518,9 @@ out:
     }
     audio_close();
     display_close();
+    Printf("file cache: %ld files from memory, %ld from disk; %ld KB kept at the end\n", fc_hits, fc_misses,
+           file_cache_bytes() / 1024);
+    file_cache_free(); /* after every screen has given its files back */
     timer_close();
     trace_close();
     FreeArgs(rda);

@@ -59,6 +59,14 @@ extern Pool sprite_pool, tile_pool;
 
 /* A file from dir (dir may be "" for a full path); memflags as for AllocVec. */
 UBYTE *load_data(const char *dir, const char *name, ULONG *len, ULONG memflags);
+/* A file the screens load each time they open (a bank): from the file cache, or loaded and
+ * kept there. file_put gives it back (it stays cached until memory is needed); a buffer the cache
+ * did not keep is freed. Never write into it: others get the same buffer. */
+UBYTE *file_get(const char *dir, const char *name, ULONG *len);
+void file_put(UBYTE *buf);
+void file_cache_free(void); /* at the end: all of it (nothing may hold a file) */
+ULONG file_cache_bytes(void);
+extern ULONG fc_hits, fc_misses;
 BOOL load_install(const char *dir);                /* pal.bin, ground.bin */
 /* Only pal.bin and the sprite tables (sprite_id works, for the dialog banks): what a loading
  * screen needs before load_install's big part. load_install then skips them. */
@@ -98,6 +106,8 @@ void trace_close(void);
 extern ULONG bank_read_us, bank_reads, bank_read_bytes;
 /* Every load_data to the output: its open and read times (the Amiga settings' log file). */
 extern BOOL load_log;
+/* Called with TRUE as load_data starts reading (the game shows the wait cursor). */
+extern void (*load_wait_hook)(BOOL on);
 
 /* Rows y0..y1 (excluded) of a composite (8 planes of TILE rows) copied. */
 static inline void comp_copy_rows(ULONG *d, const ULONG *s, int y0, int y1)

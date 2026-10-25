@@ -112,6 +112,8 @@ void display_blank(void);
 /* graphics.library's View away again (another program's screen closing brings one back). */
 /* Whether Intuition sends the mouse here: this screen in front, this window active (the log). */
 const char *display_input_state(void);
+/* Called by display_wait_frame before it waits (the game: the wait cursor back to the arrow). */
+extern void (*display_frame_hook)(void);
 void display_retake(void);
 /* Make lof/shf the lists for the long and short field, from the next frame on (DblPAL: lof). */
 void display_show(const UWORD *lof, const UWORD *shf);

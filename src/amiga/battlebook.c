@@ -47,7 +47,7 @@ static inline ULONG be32(const UBYTE *p) { return ((ULONG)be16(p) << 16) | be16(
 static void ubank_free(UBank *b)
 {
     FreeVec(b->img);
-    FreeVec(b->file);
+    file_put(b->file);
     memset(b, 0, sizeof *b);
 }
 
@@ -70,7 +70,7 @@ static UBank *ubank(const char *name)
     strncpy(b->name, name, sizeof b->name - 1);
     strcpy(fn, name);
     strcat(fn, ".obj");
-    if (!(b->file = load_data(bs_ctx->dir, fn, &b->len, MEMF_ANY)))
+    if (!(b->file = file_get(bs_ctx->dir, fn, &b->len)))
         return NULL;
     if (b->len < 12 || memcmp(b->file, "H2OB", 4) || b->len < 8 + be16(b->file + 4) * 24UL + 4)
         goto bad;
@@ -95,7 +95,7 @@ static UBank *ubank(const char *name)
     return b;
 bad:
     Printf("battle: %s is not an H2OB bank\n", (ULONG)fn);
-    FreeVec(b->file);
+    file_put(b->file);
     b->file = NULL;
     return NULL;
 }

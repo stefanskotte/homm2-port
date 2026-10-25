@@ -438,7 +438,7 @@ static void bank_free(Bank *b)
         FreeVec(b->img);
     }
     if (b->file)
-        FreeVec(b->file);
+        file_put(b->file);
     memset(b, 0, sizeof *b);
 }
 
@@ -479,7 +479,7 @@ static BOOL bank_load(Bank *b, const char *icn)
         return TRUE;
     strcpy(name, icn);
     strcat(name, ".obj");
-    if (!(b->file = load_data(data_dir, name, &b->len, MEMF_ANY)))
+    if (!(b->file = file_get(data_dir, name, &b->len)))
         return FALSE;
     if (!bank_parse(b, b->file, b->len)) {
         Printf("%s: not an H2OB bank\n", (ULONG)name);
@@ -595,7 +595,7 @@ static BOOL mon_load(UWORD id, BOOL mirrored)
         return FALSE;
     strcpy(name, battle_monster_icn(id));
     strcat(name, ".mon");
-    if (!(m->bank.file = load_data(data_dir, name, &m->bank.len, MEMF_ANY)))
+    if (!(m->bank.file = file_get(data_dir, name, &m->bank.len)))
         return FALSE;
     f = m->bank.file;
     ob = be32(f + 8);
