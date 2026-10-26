@@ -293,6 +293,83 @@ void log_sync(void)
         SetFileSize(o, 0, OFFSET_CURRENT);
 }
 
+/* The chip RAM history (cpumerge.asm): exec's allocation functions patched while the game runs
+ * with its log on. */
+typedef struct {
+    ULONG addr, size_kind, caller, task;
+} MtEntry;
+extern MtEntry mt_ring[1024];
+extern UWORD mt_idx;
+extern APTR mt_old_alloc, mt_old_free, mt_old_allocvec, mt_old_freevec;
+extern void mt_patch_alloc(void), mt_patch_free(void), mt_patch_allocvec(void), mt_patch_freevec(void);
+static BOOL mt_on;
+#define LVO_ALLOCMEM (-198)
+#define LVO_FREEMEM (-210)
+#define LVO_ALLOCVEC (-684)
+#define LVO_FREEVEC (-690)
+
+void memtrace_start(void)
+{
+    struct Library *e = (struct Library *)SysBase;
+    if (mt_on)
+        return;
+    Forbid();
+    mt_old_alloc = SetFunction(e, LVO_ALLOCMEM, (APTR)mt_patch_alloc);
+    mt_old_free = SetFunction(e, LVO_FREEMEM, (APTR)mt_patch_free);
+    mt_old_allocvec = SetFunction(e, LVO_ALLOCVEC, (APTR)mt_patch_allocvec);
+    mt_old_freevec = SetFunction(e, LVO_FREEVEC, (APTR)mt_patch_freevec);
+    mt_on = TRUE;
+    Permit();
+    Printf("memtrace: chip RAM allocations recorded (the game's code at $%08lx)\n", (ULONG)memtrace_start);
+}
+
+void memtrace_stop(void)
+{
+    struct Library *e = (struct Library *)SysBase;
+    APTR a, f, av, fv;
+    if (!mt_on)
+        return;
+    Forbid();
+    a = SetFunction(e, LVO_ALLOCMEM, mt_old_alloc);
+    f = SetFunction(e, LVO_FREEMEM, mt_old_free);
+    av = SetFunction(e, LVO_ALLOCVEC, mt_old_allocvec);
+    fv = SetFunction(e, LVO_FREEVEC, mt_old_freevec);
+    if (a != (APTR)mt_patch_alloc || f != (APTR)mt_patch_free || av != (APTR)mt_patch_allocvec || fv != (APTR)mt_patch_freevec) {
+        /* someone patched over ours: theirs stays (calling ours would be calling freed code) */
+        SetFunction(e, LVO_ALLOCMEM, a), SetFunction(e, LVO_FREEMEM, f);
+        SetFunction(e, LVO_ALLOCVEC, av), SetFunction(e, LVO_FREEVEC, fv);
+        Permit();
+        Printf("memtrace: exec's functions were patched again by someone else; ours stay\n");
+        Delay(1UL << 30); /* the game's code must not be unloaded under them */
+        return;
+    }
+    mt_on = FALSE;
+    Permit();
+}
+
+/* The history's entries for blocks around addr, the latest first. */
+static void memtrace_show(ULONG addr)
+{
+    static const char *kind[5] = { "?", "AllocMem", "FreeMem", "AllocVec", "FreeVec" };
+    int i, n = 0;
+    UWORD at = mt_idx;
+    if (!mt_on)
+        return;
+    Printf("  chip RAM history at $%08lx (latest first; the game's code at $%08lx):\n", addr, (ULONG)memtrace_start);
+    for (i = 1; i <= 1024 && n < 16; i++) {
+        const MtEntry *e = &mt_ring[(at - i) & 1023];
+        ULONG size = e->size_kind & 0xFFFFFF, k = e->size_kind >> 24;
+        if (!e->size_kind || k > 4)
+            continue;
+        if (addr + 64 >= e->addr && addr < e->addr + size + 64) {
+            struct Task *t = (struct Task *)e->task;
+            Printf("    %ld ago: %s $%08lx, %ld bytes, called from $%08lx by %s\n", (LONG)i, (ULONG)kind[k], e->addr, size,
+                   e->caller, (ULONG)(t && t->tc_Node.ln_Name ? t->tc_Node.ln_Name : "?"));
+            n++;
+        }
+    }
+}
+
 /* exec's lists of free memory walked (in Forbid): every chunk inside its region, 8-byte
  * aligned, after the one before and not touching it, and the sizes adding up to the region's
  * free bytes. The first damage found is logged with where it was seen; after that it says
@@ -340,6 +417,7 @@ BOOL mem_check(const char *where)
                        w[k + 3], w[k + 4], w[k + 5], w[k + 6], w[k + 7]);
         }
         Printf("  (the game's code at $%08lx)\n", (ULONG)mem_check);
+        memtrace_show(at);
     }
     else
         Printf("MEMORY DAMAGED (seen at %s): the free list of $%08lx-$%08lx adds up to %ld bytes, not %ld\n",

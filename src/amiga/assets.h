@@ -80,6 +80,9 @@ void file_cache_room(ULONG size);
 void log_sync(void);
 /* exec's free memory lists checked; the first damage found logged (with where). */
 BOOL mem_check(const char *where);
+/* Chip RAM allocations recorded (exec patched) for mem_check's report; stopped before the exit. */
+void memtrace_start(void);
+void memtrace_stop(void);
 extern ULONG fc_hits, fc_misses;
 BOOL load_install(const char *dir);                /* pal.bin, ground.bin */
 /* Only pal.bin and the sprite tables (sprite_id works, for the dialog banks): what a loading

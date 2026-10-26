@@ -8134,6 +8134,8 @@ int main(void)
         int k;
         apply_settings();
         load_log = settings_get(SET_LOG) != 0; /* the files read, with times, to the log */
+        if (load_log && !atexit(memtrace_stop)) /* who owned chip RAM that gets damaged (mem_check) */
+            memtrace_start();
         if (settings_get(SET_PANEL) == PANEL_MINI)
             mode = M_MINI;
         Printf("settings%s:", (ULONG)(got ? "" : " (defaults)"));

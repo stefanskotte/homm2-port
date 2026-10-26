@@ -352,3 +352,110 @@ _bq_cleanup:
 	section	bqdata,bss
 	cnop	0,4
 _bq:	ds.b	BQ_JOB+BQ_MAX*16
+
+	section	code,code
+
+; ---------------------------------------------------------------- chip RAM history (memtrace.h)
+; exec's AllocMem, FreeMem, AllocVec and FreeVec patched (SetFunction): every block in chip RAM
+; (below $200000) given out or taken back is recorded in a ring of MT_N entries
+; {address, size | kind << 24, caller's return address, task}, so that damage found in the
+; free lists can be traced to the block's earlier owners. Kinds: 1 AllocMem, 2 FreeMem,
+; 3 AllocVec, 4 FreeVec. Called with exec's registers: d0/d1/a0/a1 scratch, a6 SysBase.
+
+	xdef	_mt_patch_alloc
+	xdef	_mt_patch_free
+	xdef	_mt_patch_allocvec
+	xdef	_mt_patch_freevec
+	xdef	_mt_old_alloc
+	xdef	_mt_old_free
+	xdef	_mt_old_allocvec
+	xdef	_mt_old_freevec
+	xdef	_mt_ring
+	xdef	_mt_idx
+
+MT_N		equ	1024
+CHIP_TOP	equ	$200000
+
+; d0 address, d1 size | kind << 24, a0 caller; a6 SysBase (ThisTask at 276)
+mt_rec:
+	movem.l	d2/a2,-(sp)
+	move.w	_mt_idx,d2
+	addq.w	#1,_mt_idx
+	and.w	#MT_N-1,d2
+	lsl.w	#4,d2
+	lea	_mt_ring,a2
+	adda.w	d2,a2
+	move.l	d0,(a2)+
+	move.l	d1,(a2)+
+	move.l	a0,(a2)+
+	move.l	276(a6),(a2)
+	movem.l	(sp)+,d2/a2
+	rts
+
+_mt_patch_alloc:
+	move.l	d0,-(sp)		; the size; the caller at 4(sp)
+	move.l	_mt_old_alloc,a1
+	jsr	(a1)
+	move.l	(sp)+,d1
+	tst.l	d0
+	beq.s	.x
+	cmp.l	#CHIP_TOP,d0
+	bhs.s	.x
+	and.l	#$00FFFFFF,d1
+	or.l	#$01000000,d1
+	move.l	(sp),a0
+	bsr	mt_rec
+.x:	rts
+
+_mt_patch_allocvec:
+	move.l	d0,-(sp)
+	move.l	_mt_old_allocvec,a1
+	jsr	(a1)
+	move.l	(sp)+,d1
+	tst.l	d0
+	beq.s	.x
+	cmp.l	#CHIP_TOP,d0
+	bhs.s	.x
+	and.l	#$00FFFFFF,d1
+	or.l	#$03000000,d1
+	move.l	(sp),a0
+	bsr	mt_rec
+.x:	rts
+
+_mt_patch_free:
+	cmp.l	#CHIP_TOP,a1
+	bhs.s	.go
+	movem.l	d0/d1/a0/a1,-(sp)	; the caller at 16(sp)
+	move.l	d0,d1
+	and.l	#$00FFFFFF,d1
+	or.l	#$02000000,d1
+	move.l	a1,d0
+	move.l	16(sp),a0
+	bsr	mt_rec
+	movem.l	(sp)+,d0/d1/a0/a1
+.go:	move.l	_mt_old_free,-(sp)
+	rts
+
+_mt_patch_freevec:
+	cmp.l	#CHIP_TOP,a1
+	bhs.s	.go
+	move.l	a1,d0
+	beq.s	.go
+	movem.l	d0/d1/a0/a1,-(sp)
+	move.l	-4(a1),d1		; AllocVec's size, kept before the block
+	and.l	#$00FFFFFF,d1
+	or.l	#$04000000,d1
+	move.l	16(sp),a0
+	bsr	mt_rec
+	movem.l	(sp)+,d0/d1/a0/a1
+.go:	move.l	_mt_old_freevec,-(sp)
+	rts
+
+	section	mtdata,bss
+	cnop	0,4
+_mt_old_alloc:		ds.l	1
+_mt_old_free:		ds.l	1
+_mt_old_allocvec:	ds.l	1
+_mt_old_freevec:	ds.l	1
+_mt_idx:		ds.w	2
+_mt_ring:		ds.b	MT_N*16
