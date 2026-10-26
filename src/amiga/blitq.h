@@ -34,6 +34,8 @@ typedef struct {
 
 extern Bq bq; /* cpumerge.asm */
 int bq_func(void);
+int bq_func_sz(void);
+extern BOOL bq_classic; /* the jobs started through BLTSIZE, not BLTSIZV/BLTSIZH (battlegfx.c) */
 int bq_cleanup(void);
 
 /* cpumerge.asm's BQ_* offsets */
@@ -90,7 +92,7 @@ static inline void bq_start(void)
     bq.next = 0;
     bq.busy = 1;
     bq.node.n = NULL;
-    bq.node.function = bq_func;
+    bq.node.function = bq_classic ? bq_func_sz : bq_func;
     bq.node.stat = CLEANUP;
     bq.node.blitsize = 0;
     bq.node.beamsync = 0;

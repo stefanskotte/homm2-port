@@ -344,6 +344,37 @@ _bq_func:
 	moveq	#0,d0
 	rts
 
+; The same, started through the classic BLTSIZE register (rows < 1024, words < 64): the
+; A4000D test of whether its blits go wrong through the ECS big-blit registers.
+	xdef	_bq_func_sz
+_bq_func_sz:
+	moveq	#0,d0
+	move.w	BQ_NEXT(a1),d0
+	cmp.w	BQ_N(a1),d0
+	bhs.s	.end
+	addq.w	#1,BQ_NEXT(a1)
+	move.l	a2,-(sp)
+	lsl.l	#4,d0
+	lea	BQ_JOB(a1,d0.l),a2
+	move.w	#$09f0,$40(a0)		; BLTCON0: A -> D
+	clr.w	$42(a0)			; BLTCON1
+	moveq	#-1,d0
+	move.l	d0,$44(a0)		; BLTAFWM, BLTALWM
+	move.l	(a2)+,$50(a0)		; BLTAPT
+	move.l	(a2)+,$54(a0)		; BLTDPT
+	move.w	(a2),$64(a0)		; BLTAMOD
+	move.w	(a2)+,$66(a0)		; BLTDMOD
+	move.w	(a2)+,d0		; rows
+	lsl.w	#6,d0
+	or.w	(a2),d0			; | words
+	move.w	d0,$58(a0)		; BLTSIZE: starts it
+	move.l	(sp)+,a2
+	moveq	#1,d0
+	rts
+.end:
+	moveq	#0,d0
+	rts
+
 _bq_cleanup:
 	clr.w	_bq+BQ_BUSY
 	moveq	#0,d0

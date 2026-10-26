@@ -19,6 +19,9 @@
 #include "pointer.h"
 #include "text.h"
 
+BOOL bq_classic;      /* HOMM2BLIT=old: the jobs started through BLTSIZE */
+static BOOL bq_off;   /* HOMM2BLIT=cpu: no blitter, the CPU copies everything */
+
 /* Plane rows are 704 pixels (88 bytes): what the display fetches per line with FMODE 3
  * and the standard data fetch; 640 of them are shown. */
 #define PROW 88               /* bytes per plane row */
@@ -2881,6 +2884,15 @@ BOOL bgfx_open(const char *dir, const UBYTE *pal_rgb, BOOL pointer)
     Printf("battle: screen buffers at $%08lx and $%08lx, chip free %ld KB (largest %ld KB), fast free %ld KB (largest %ld KB), "
            "file cache %ld KB\n", (ULONG)chip[0], (ULONG)chip[1], AvailMem(MEMF_CHIP) / 1024, AvailMem(MEMF_CHIP | MEMF_LARGEST) / 1024,
            AvailMem(MEMF_FAST) / 1024, AvailMem(MEMF_FAST | MEMF_LARGEST) / 1024, file_cache_bytes() / 1024);
+    {
+        char v[8];
+        bq_classic = bq_off = FALSE;
+        if (GetVar((STRPTR) "HOMM2BLIT", (STRPTR)v, sizeof v, 0) > 0) {
+            bq_off = (v[0] | 0x20) == 'c';
+            bq_classic = (v[0] | 0x20) == 'o';
+        }
+        Printf("battle: the catch-up copies %s\n", (ULONG)(bq_off ? "by the CPU only (HOMM2BLIT=cpu)" : bq_classic ? "by the blitter, started through BLTSIZE (HOMM2BLIT=old)" : "by the blitter (BLTSIZV/BLTSIZH)"));
+    }
     Printf("battle: copper lists at $%08lx $%08lx $%08lx $%08lx (%ld bytes each), null sprite at $%08lx\n", (ULONG)lists[0][0],
            (ULONG)lists[0][1], (ULONG)lists[1][0], (ULONG)lists[1][1], (LONG)(COP_WORDS * 2), (ULONG)null_sprite_mem);
     log_sync();
@@ -3205,6 +3217,8 @@ static UBYTE bq_p7[BQ_MAX]; /* the job copies plane 7 only (pend7) */
 static void catch_up(int front)
 {
     int i, k, l;
+    if (bq_off)
+        return; /* the pending rectangles are the CPU's at the flip */
     bq_reset();
     for (l = 0; l < 2; l++) {
         BRect *pl = l ? pend7[back] : pend[back];
