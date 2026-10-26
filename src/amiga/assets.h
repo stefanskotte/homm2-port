@@ -75,6 +75,9 @@ void file_cache_drop(void);
 /* Files no screen holds freed, the least recently used first, until fast RAM has a block of size
  * (and 64 KB more). */
 void file_cache_room(ULONG size);
+/* The log as far as it is written kept in the file even if the Amiga is reset (slow: a few
+ * times a screen, not every line). */
+void log_sync(void);
 extern ULONG fc_hits, fc_misses;
 BOOL load_install(const char *dir);                /* pal.bin, ground.bin */
 /* Only pal.bin and the sprite tables (sprite_id works, for the dialog banks): what a loading

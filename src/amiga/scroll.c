@@ -1326,9 +1326,13 @@ static void battle_restore(void *u)
     (void)u;
     if (!comp_unpark()) /* the composites' memory, lent to a battle */
         PutStr("map: no memory for the composites after the battle\n");
+    PutStr("battle: the map's memory back\n");
+    log_sync();
     show(view_x, view_y, view_mode);
     display_palette(pal);
     fps_reset();
+    PutStr("battle: the map on screen\n");
+    log_sync();
 }
 
 /* The outcome of a battle fought without the screen (not enough chip RAM, a test). */
@@ -1800,7 +1804,7 @@ static void visit(int i, LONG tile)
                 battle_message(i, &br, won);
             focus_music(); /* the battle music is left running */
             if (bsc.shown)
-                Printf("battle: back to the map in %ld ms; stack used %ld bytes so far\n", us_since(t_back) / 1000, stack_used(NULL));
+                Printf("battle: back to the map in %ld ms; stack used %ld bytes so far\n", us_since(t_back) / 1000, stack_used(NULL)), log_sync();
             if (world.heroes[i].gone) {
                 if (sel == i)
                     sel = -1;

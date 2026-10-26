@@ -1604,6 +1604,8 @@ int battlescreen_fight(Battle *b, BattleResult *r, void *vctx)
         battle_auto(b, r, NULL, NULL);
         sync(); /* the end state: the dead fall */
     }
+    Printf("battle: over after %ld commands%s\n", ctx->commands, (ULONG)(ctx->shown && !ctx->no_result_dialog ? "; the result dialog" : ""));
+    log_sync();
     if (ctx->shown && !ctx->no_result_dialog)
         result_dialog(r);
 
@@ -1623,7 +1625,7 @@ int battlescreen_fight(Battle *b, BattleResult *r, void *vctx)
         ULONG lf = display_late_frames(&wl);
         Printf("display: %ld vertical blanks too late to restart the copper so far, the latest at line %ld\n", lf, (LONG)wl);
     }
-    Flush(Output()); /* in the file even if the Amiga stops */
+    log_sync();
 
     /* a blank display, the battle's memory freed, then the caller's display (the adventure map
      * takes back the memory it lent the battle) */
@@ -1633,6 +1635,9 @@ int battlescreen_fight(Battle *b, BattleResult *r, void *vctx)
     display_wait_frame();
     bgfx_close();
     bs_book_free();
+    Printf("battle: closed; chip free %ld KB (largest %ld KB), fast free %ld KB (largest %ld KB)\n", AvailMem(MEMF_CHIP) / 1024,
+           AvailMem(MEMF_CHIP | MEMF_LARGEST) / 1024, AvailMem(MEMF_FAST) / 1024, AvailMem(MEMF_FAST | MEMF_LARGEST) / 1024);
+    log_sync();
     if (ctx->restore)
         ctx->restore(ctx->restore_user);
     /* nothing of the battle's input leaks out */

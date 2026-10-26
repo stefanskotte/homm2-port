@@ -108,13 +108,13 @@ UBYTE *load_data(const char *dir, const char *name, ULONG *len, ULONG memflags)
     }
     Close(fh);
     if (!buf)
-        Flush(Output());
+        log_sync();
     else if (load_log && TimerBase) {
         ULONG us = us_since(t0);
         Printf("load %s at %ld s: %ld KB in %ld ms (open %ld ms, %ld KB/s)\n", (ULONG)name,
                (LONG)((unsigned long long)t0 / eclock_hz), size / 1024, us / 1000, t_open / 1000,
                us > t_open ? (LONG)((unsigned long long)size * 1000000ULL / (us - t_open) / 1024) : 0);
-        Flush(Output()); /* in the file even if the Amiga is reset */
+        Flush(Output());
     }
     *len = (ULONG)size;
     return buf;
@@ -277,6 +277,19 @@ void file_cache_free(void)
 ULONG file_cache_bytes(void) { return fc_bytes; }
 
 void file_cache_room(ULONG size) { fc_make_room(size); }
+
+/* The file system writes a file's length only when it is closed (or, now and then, when it
+ * grows by a block): a reset loses what was written since. Setting the length to where the log
+ * is keeps it (the console and NIL: say no, harmlessly). */
+void log_sync(void)
+{
+    BPTR o = Output();
+    if (!o)
+        return;
+    Flush(o);
+    if (!IsInteractive(o))
+        SetFileSize(o, 0, OFFSET_CURRENT);
+}
 
 void file_cache_drop(void)
 {

@@ -2875,7 +2875,7 @@ BOOL bgfx_open(const char *dir, const UBYTE *pal_rgb, BOOL pointer)
     Printf("battle: screen buffers at $%08lx and $%08lx, chip free %ld KB (largest %ld KB), fast free %ld KB (largest %ld KB), "
            "file cache %ld KB\n", (ULONG)chip[0], (ULONG)chip[1], AvailMem(MEMF_CHIP) / 1024, AvailMem(MEMF_CHIP | MEMF_LARGEST) / 1024,
            AvailMem(MEMF_FAST) / 1024, AvailMem(MEMF_FAST | MEMF_LARGEST) / 1024, file_cache_bytes() / 1024);
-    Flush(Output());
+    log_sync();
     if (!bank_load(&b_misc, "CMBTMISC") || !bank_load(&b_textbar, "TEXTBAR"))
         return FALSE;
     grid_colour = nearest(0x68, 0x8C, 0x04);
