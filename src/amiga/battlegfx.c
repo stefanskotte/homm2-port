@@ -943,11 +943,14 @@ static void copy_rect(UBYTE *dst, const UBYTE *src, const BRect *r)
 }
 
 /* Rectangle r (x 32-aligned) of the composite into chip buffer b, through its mirror. */
+static BOOL rect_ok(const BRect *r, const char *what);
 static void to_chip(int b, const BRect *r)
 {
     WORD y, p, n = (WORD)((r->x1 - r->x0) >> 5);
     ULONG off = (ULONG)r->y0 * LINE + (r->x0 >> 3);
     BOOL whole = r->x0 == 0 && r->x1 == BGFX_W && r->y0 == 0 && r->y1 == BGFX_H;
+    if (!rect_ok(r, "copy"))
+        return;
     if (!chip_mirror[b] || !mirror_ok[b] || whole) {
         copy_rect(chip[b], comp, r);
         if (chip_mirror[b])
@@ -2586,6 +2589,8 @@ static void to_chip7(int b, const BRect *r)
 {
     WORD y, i, n = (WORD)((r->x1 - r->x0) >> 5);
     ULONG off = (ULONG)r->y0 * LINE + 7 * PROW + (r->x0 >> 3);
+    if (!rect_ok(r, "shading copy"))
+        return;
     for (y = r->y0; y < r->y1; y++, off += LINE) {
         const ULONG *s = (const ULONG *)(comp + off);
         ULONG *d = (ULONG *)(chip[b] + off);
@@ -2849,6 +2854,7 @@ BOOL bgfx_open(const char *dir, const UBYTE *pal_rgb, BOOL pointer)
         if (!(chip_mem[b] = AllocMem(BUF_BYTES + 16, MEMF_CHIP | MEMF_CLEAR)))
             return FALSE;
         chip[b] = chip_mem[b];
+        memset(chip[b] + BUF_BYTES, 0xA5, 16); /* a guard: checked every frame */
         if (!(fast_mem[b] = AllocVec(BUF_BYTES + 2 * PAD, MEMF_ANY | MEMF_CLEAR)))
             return FALSE;
         /* No mirror (chip_mirror NULL: plain copies): in the battle's rectangles most longwords
@@ -3160,6 +3166,41 @@ static void update(ULONG t)
  * (steal_catch_up). What does not fit the list stays pending. */
 #define BQ_BAND 32
 static BRect bq_rect[BQ_MAX];
+
+/* A copy's rectangle inside the screen (16-pixel columns); a bad one is logged once and not
+ * copied (the blitter would write past the buffer: on the A4000D chip RAM was overwritten with
+ * the battle's picture). */
+static ULONG bad_rects;
+static BOOL rect_ok(const BRect *r, const char *what)
+{
+    if (r->x0 >= 0 && r->x0 < r->x1 && r->x1 <= BGFX_W && !(r->x0 & 15) && !(r->x1 & 15) && r->y0 >= 0 && r->y0 < r->y1 &&
+        r->y1 <= BGFX_H)
+        return TRUE;
+    if (!bad_rects++)
+        Printf("battle: a bad %s rectangle (%ld,%ld)-(%ld,%ld), not copied\n", (ULONG)what, (LONG)r->x0, (LONG)r->y0,
+               (LONG)r->x1, (LONG)r->y1), log_sync();
+    return FALSE;
+}
+
+/* Every job of the list inside the hidden buffer (the blitter's sizes: a 0 is 32768 rows or 2048
+ * words). */
+static BOOL bq_jobs_ok(void)
+{
+    int i;
+    for (i = 0; i < bq.n; i++) {
+        const BqJob *j = &bq.job[i];
+        ULONG d = (ULONG)j->dst, end = d + (j->rows ? j->rows - 1UL : 0) * (j->words * 2UL + j->mod) + j->words * 2UL;
+        if (!j->rows || !j->words || j->words > PROW / 2 || d < (ULONG)chip[back] || end > (ULONG)chip[back] + BUF_BYTES ||
+            (ULONG)j->src < (ULONG)chip[back ^ 1] || (ULONG)j->src + (end - d) > (ULONG)chip[back ^ 1] + BUF_BYTES) {
+            if (!bad_rects++)
+                Printf("battle: a bad blitter job %ld of %ld: $%08lx to $%08lx, %ld rows of %ld words, modulo %ld (buffers $%08lx "
+                       "$%08lx); none run\n", (LONG)i, (LONG)bq.n, (ULONG)j->src, d, (LONG)j->rows, (LONG)j->words, (LONG)j->mod,
+                       (ULONG)chip[0], (ULONG)chip[1]), log_sync();
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
 static UBYTE bq_p7[BQ_MAX]; /* the job copies plane 7 only (pend7) */
 static void catch_up(int front)
 {
@@ -3177,7 +3218,7 @@ static void catch_up(int front)
                 b.y0 = y;
                 if (b.y1 > y + band)
                     b.y1 = (WORD)(y + band);
-                if (bq.n >= BQ_MAX)
+                if (bq.n >= BQ_MAX || !rect_ok(&b, "catch-up"))
                     break;
                 bq_rect[bq.n] = b;
                 bq_p7[bq.n] = (UBYTE)l;
@@ -3191,6 +3232,12 @@ static void catch_up(int front)
                 pl[k++] = r;
         }
         *np = k;
+    }
+    if (!bq_jobs_ok()) {
+        for (i = 0; i < bq.n; i++) /* the CPU's, where good */
+            if (rect_ok(&bq_rect[i], "blitter job's"))
+                (bq_p7[i] ? to_chip7 : to_chip)(back, &bq_rect[i]);
+        bq.n = 0;
     }
     bq_start();
     stats.catch_ups++;
@@ -3326,6 +3373,11 @@ void bgfx_frame(UWORD budget_ms)
     us = us_since(t0);
     prof_end();
     stats.frames++;
+    for (i = 0; i < 2; i++)
+        if (chip[i] && (((ULONG *)(chip[i] + BUF_BYTES))[0] != 0xA5A5A5A5 || ((ULONG *)(chip[i] + BUF_BYTES))[3] != 0xA5A5A5A5)) {
+            Printf("battle: something wrote past screen buffer %ld (frame %ld)\n", (LONG)i, stats.frames), log_sync();
+            memset(chip[i] + BUF_BYTES, 0xA5, 16);
+        }
     if (!mem_check("a battle frame"))
         Printf("(battle frame %ld)\n", stats.frames), log_sync();
     stats.us += us;
