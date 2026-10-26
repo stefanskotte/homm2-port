@@ -4,6 +4,10 @@
 #include <dos/dos.h>
 #include <exec/interrupts.h>
 #include <exec/execbase.h>
+#include <hardware/custom.h>
+#include <hardware/dmabits.h>
+#include <proto/graphics.h>
+#include <stdio.h>
 #include <exec/memory.h>
 #include <proto/dos.h>
 #include <proto/exec.h>
@@ -370,36 +374,91 @@ static void memtrace_show(ULONG addr)
     }
 }
 
-/* Chip RAM's address lines: a block at the top of chip RAM written with a pattern (interrupts
- * off), the same offsets 1 MB and 512 KB lower read: if they follow, those addresses are the
- * same memory (a fault: on the A4000D the battle's screen buffer at $13E460 seemed to write
- * into $03E460). The block's contents are put back before interrupts come on again. */
+/* Chip RAM's address lines, by the CPU and by the blitter: in a block at the top of chip RAM,
+ * every KB a 16-byte pattern is written (by the CPU, then by a one-line blit) and the
+ * addresses that differ from it in one bit (2..20) are read: if one follows the pattern, the
+ * two are the same memory for that path. A blit that does not land where it was sent counts
+ * too. Interrupts are off and the blitter owned; the block is put back after each cell (on the
+ * A4000D the battle's picture turned up where its buffers are not). */
+static int cell_hits(ULONG a, const ULONG *pat, int *bit_hits)
+{
+    int b, n = 0;
+    for (b = 2; b <= 20; b++) {
+        const volatile ULONG *o = (const volatile ULONG *)(a ^ (1UL << b));
+        if (o[0] == pat[0] && o[1] == pat[1] && o[2] == pat[2] && o[3] == pat[3])
+            bit_hits[b]++, n++;
+    }
+    return n;
+}
+
 void chip_alias_test(void)
 {
-    static ULONG save[256];
-    ULONG *blk = AllocMem(sizeof save, MEMF_CHIP | MEMF_REVERSE), bits[2] = { 1UL << 20, 1UL << 19 };
-    int i, k, same[2] = { 0, 0 };
-    if (!blk)
+    struct Custom *cu = (struct Custom *)0xDFF000;
+    ULONG size = 256UL * 1024, off, *src, save[4];
+    UBYTE *blk;
+    int round, i, cpu_bits[21], dma_bits[21], cells = 0, missed = 0, cpu_n = 0, dma_n = 0;
+    char line[160];
+    while (size >= 16384 && !(blk = AllocMem(size, MEMF_CHIP | MEMF_REVERSE)))
+        size /= 2;
+    if (size < 16384)
         return;
-    Disable();
-    for (i = 0; i < 256; i++)
-        save[i] = blk[i];
-    for (k = 0; k < 2; k++) {
-        volatile ULONG *lo = (volatile ULONG *)((ULONG)blk - bits[k]);
-        if ((ULONG)blk < bits[k])
-            continue;
-        for (i = 0; i < 256; i++)
-            blk[i] = 0x5A0000A5UL ^ ((ULONG)i * 0x01010101UL) ^ bits[k];
-        for (i = 0; i < 256; i++)
-            same[k] += lo[i] == (0x5A0000A5UL ^ ((ULONG)i * 0x01010101UL) ^ bits[k]);
-        for (i = 0; i < 256; i++) /* (if the same memory, what was below is back too) */
-            blk[i] = save[i];
+    if (!(src = AllocMem(16, MEMF_CHIP))) {
+        FreeMem(blk, size);
+        return;
     }
+    memset(cpu_bits, 0, sizeof cpu_bits);
+    memset(dma_bits, 0, sizeof dma_bits);
+    OwnBlitter();
+    WaitBlit();
+    Disable();
+    for (round = 0; round < 4; round++)
+        for (off = 0; off < size; off += 1024) {
+            volatile ULONG *a = (volatile ULONG *)(blk + off + round * 64);
+            ULONG pat[4];
+            for (i = 0; i < 4; i++)
+                pat[i] = 0xC0DE0000UL ^ ((ULONG)a * (i + 3)) ^ ((ULONG)round << 8), save[i] = a[i];
+            /* the CPU */
+            for (i = 0; i < 4; i++)
+                a[i] = pat[i];
+            cpu_n += cell_hits((ULONG)a, pat, cpu_bits);
+            for (i = 0; i < 4; i++)
+                a[i] = save[i];
+            /* the blitter: A to D, one line of 8 words */
+            for (i = 0; i < 4; i++)
+                src[i] = pat[i];
+            cu->bltcon0 = 0x09F0;
+            cu->bltcon1 = 0;
+            cu->bltafwm = 0xFFFF;
+            cu->bltalwm = 0xFFFF;
+            cu->bltamod = 0;
+            cu->bltdmod = 0;
+            cu->bltapt = (APTR)src;
+            cu->bltdpt = (APTR)a;
+            cu->bltsize = (1 << 6) | 8;
+            (void)cu->dmaconr;
+            while (cu->dmaconr & DMAF_BLTDONE)
+                ;
+            if (a[0] != pat[0] || a[1] != pat[1] || a[2] != pat[2] || a[3] != pat[3])
+                missed++;
+            dma_n += cell_hits((ULONG)a, pat, dma_bits);
+            for (i = 0; i < 4; i++)
+                a[i] = save[i];
+            cells++;
+        }
     Enable();
-    FreeMem(blk, sizeof save);
-    Printf("chip RAM test at $%08lx: %ld of 256 longwords followed 1 MB lower, %ld followed 512 KB lower%s\n", (ULONG)blk,
-           (LONG)same[0], (LONG)same[1],
-           (ULONG)(same[0] > 128 || same[1] > 128 ? " - CHIP RAM IS MIRRORED: an address line of chip RAM does not work" : " (fine)"));
+    DisownBlitter();
+    FreeMem(src, 16);
+    FreeMem(blk, size);
+    Printf("chip RAM test ($%08lx-$%08lx, %ld cells): the CPU's writes found elsewhere %ld times, the blitter's %ld times; "
+           "blits that did not land: %ld%s\n", (ULONG)blk, (ULONG)blk + size, (LONG)cells, (LONG)cpu_n, (LONG)dma_n, (LONG)missed,
+           (ULONG)(cpu_n || dma_n || missed ? " - CHIP RAM ADDRESSING IS FAULTY" : " (fine)"));
+    if (cpu_n || dma_n) {
+        int b, n = 0;
+        for (b = 2; b <= 20; b++)
+            if (cpu_bits[b] || dma_bits[b])
+                n += snprintf(line + n, sizeof line - n, " bit %d: %d/%d", b, cpu_bits[b], dma_bits[b]);
+        Printf("  the same memory across address bit (CPU/blitter):%s\n", (ULONG)line);
+    }
 }
 
 /* exec's lists of free memory walked (in Forbid): every chunk inside its region, 8-byte
