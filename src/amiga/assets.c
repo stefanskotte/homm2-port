@@ -3,6 +3,7 @@
 #include <devices/timer.h>
 #include <dos/dos.h>
 #include <exec/interrupts.h>
+#include <exec/execbase.h>
 #include <exec/memory.h>
 #include <proto/dos.h>
 #include <proto/exec.h>
@@ -116,6 +117,7 @@ UBYTE *load_data(const char *dir, const char *name, ULONG *len, ULONG memflags)
                us > t_open ? (LONG)((unsigned long long)size * 1000000ULL / (us - t_open) / 1024) : 0);
         Flush(Output());
     }
+    mem_check(name);
     *len = (ULONG)size;
     return buf;
 }
@@ -289,6 +291,52 @@ void log_sync(void)
     Flush(o);
     if (!IsInteractive(o))
         SetFileSize(o, 0, OFFSET_CURRENT);
+}
+
+/* exec's lists of free memory walked (in Forbid): every chunk inside its region, 8-byte
+ * aligned, after the one before and not touching it, and the sizes adding up to the region's
+ * free bytes. The first damage found is logged with where it was seen; after that it says
+ * nothing (exec's own complaint, alert 8100 0005, comes when the damaged list is next used). */
+static BOOL mc_bad_seen;
+BOOL mem_check(const char *where)
+{
+    struct MemHeader *mh;
+    struct MemChunk *mc, *prev;
+    ULONG sum, n, bad = 0, lower = 0, upper = 0, at = 0, size = 0, free = 0, region_free = 0;
+    if (mc_bad_seen)
+        return FALSE;
+    Forbid();
+    for (mh = (struct MemHeader *)SysBase->MemList.lh_Head; mh->mh_Node.ln_Succ && !bad;
+         mh = (struct MemHeader *)mh->mh_Node.ln_Succ) {
+        sum = 0;
+        prev = NULL;
+        for (mc = mh->mh_First, n = 0; mc && n < 200000; mc = mc->mc_Next, n++) {
+            if ((APTR)mc < mh->mh_Lower || (ULONG)mc + mc->mc_Bytes > (ULONG)mh->mh_Upper || ((ULONG)mc & 7) ||
+                (mc->mc_Bytes & 7) || !mc->mc_Bytes || (prev && (ULONG)prev + prev->mc_Bytes >= (ULONG)mc)) {
+                bad = 1, at = (ULONG)mc, size = (APTR)mc >= mh->mh_Lower && (APTR)mc < mh->mh_Upper ? mc->mc_Bytes : 0;
+                break;
+            }
+            sum += mc->mc_Bytes;
+            prev = mc;
+        }
+        if (!bad && sum != mh->mh_Free)
+            bad = 2, free = sum;
+        if (bad)
+            lower = (ULONG)mh->mh_Lower, upper = (ULONG)mh->mh_Upper, region_free = mh->mh_Free,
+            at = bad == 1 ? at : (ULONG)prev;
+    }
+    Permit();
+    if (!bad)
+        return TRUE;
+    mc_bad_seen = TRUE;
+    if (bad == 1)
+        Printf("MEMORY DAMAGED (seen at %s): the free list of $%08lx-$%08lx has a bad chunk at $%08lx (%ld bytes)\n",
+               (ULONG)where, lower, upper, at, size);
+    else
+        Printf("MEMORY DAMAGED (seen at %s): the free list of $%08lx-$%08lx adds up to %ld bytes, not %ld\n",
+               (ULONG)where, lower, upper, free, region_free);
+    log_sync();
+    return FALSE;
 }
 
 void file_cache_drop(void)

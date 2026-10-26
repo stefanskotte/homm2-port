@@ -1787,9 +1787,10 @@ static void visit(int i, LONG tile)
             bsc.opts = battle_opts_get();
             bsc.restore = battle_restore;
             bsc.auto_combat = auto_dialogs; /* the test rig plays both sides */
-            bsc.no_result_dialog = auto_dialogs;
+            bsc.no_result_dialog = FALSE; /* the test rig's closes itself */
             bsc.castle_race = (BYTE)(r.battle.castle >= 0 ? world.castles[r.battle.castle].race : -1);
             /* Battles: Auto Resolve (fheroes2 BattleAutoResolve): no battle screen, the result */
+            mem_check("the map, before the battle");
             if (!settings_get(SET_BATTLES)) {
                 comp_park(); /* the battle screen needs the fast RAM (a big map leaves little) */
                 file_cache_drop(); /* and in one piece */
@@ -3888,6 +3889,7 @@ static void ai_battle(World *w, int hero, const ActBattle *b, AiBattleOutcome *o
     }
     if (!battlescreen_chip_ok())
         music_stop(); /* the computer turn's module may be what is in the way */
+    mem_check("the map, before the battle");
     if (!settings_get(SET_BATTLES)) {
         comp_park();
         file_cache_drop();

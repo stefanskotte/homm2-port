@@ -556,7 +556,7 @@ int bs_dialog(const DlgSpec *spec, int ph, void (*decorate)(Dialog *d, void *use
     static int depth;
     Dialog *dp;
     BsInput in;
-    int result = DLG_NONE, was = phase;
+    int result = DLG_NONE, was = phase, shown = 0;
     BOOL popup = spec->buttons == DLG_NO_BUTTONS, frozen;
     if (depth >= 2)
         return DLG_BUTTON_OK;
@@ -581,6 +581,8 @@ int bs_dialog(const DlgSpec *spec, int ph, void (*decorate)(Dialog *d, void *use
         result = DLG_BUTTON_OK; /* the button is up already */
     while (result == DLG_NONE) {
         frame();
+        if (ctx->auto_combat && ++shown >= 75)
+            result = DLG_BUTTON_OK; /* the test rig: OK after 1.5 s */
         while (result == DLG_NONE && pop(&in)) {
             if (popup) {
                 if (in.kind == BS_IN_RIGHT_UP || in.kind == BS_IN_UP || in.kind == BS_IN_KEY)
@@ -1606,8 +1608,10 @@ int battlescreen_fight(Battle *b, BattleResult *r, void *vctx)
     }
     Printf("battle: over after %ld commands%s\n", ctx->commands, (ULONG)(ctx->shown && !ctx->no_result_dialog ? "; the result dialog" : ""));
     log_sync();
+    mem_check("the battle's end");
     if (ctx->shown && !ctx->no_result_dialog)
         result_dialog(r);
+    mem_check("the result dialog");
 
     music_due = FALSE;
     move_snd = M82_NONE;
@@ -1633,13 +1637,17 @@ int battlescreen_fight(Battle *b, BattleResult *r, void *vctx)
     display_wait_frame();
     display_wait_frame();
     display_wait_frame();
+    mem_check("the blank display");
     bgfx_close();
+    mem_check("the battle screen's memory freed");
     bs_book_free();
+    mem_check("the spell book's memory freed");
     Printf("battle: closed; chip free %ld KB (largest %ld KB), fast free %ld KB (largest %ld KB)\n", AvailMem(MEMF_CHIP) / 1024,
            AvailMem(MEMF_CHIP | MEMF_LARGEST) / 1024, AvailMem(MEMF_FAST) / 1024, AvailMem(MEMF_FAST | MEMF_LARGEST) / 1024);
     log_sync();
     if (ctx->restore)
         ctx->restore(ctx->restore_user);
+    mem_check("the map back after the battle");
     /* nothing of the battle's input leaks out */
     {
         int t;

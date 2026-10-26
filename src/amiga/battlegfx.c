@@ -2876,6 +2876,7 @@ BOOL bgfx_open(const char *dir, const UBYTE *pal_rgb, BOOL pointer)
            "file cache %ld KB\n", (ULONG)chip[0], (ULONG)chip[1], AvailMem(MEMF_CHIP) / 1024, AvailMem(MEMF_CHIP | MEMF_LARGEST) / 1024,
            AvailMem(MEMF_FAST) / 1024, AvailMem(MEMF_FAST | MEMF_LARGEST) / 1024, file_cache_bytes() / 1024);
     log_sync();
+    mem_check("the battle screen opened");
     if (!bank_load(&b_misc, "CMBTMISC") || !bank_load(&b_textbar, "TEXTBAR"))
         return FALSE;
     grid_colour = nearest(0x68, 0x8C, 0x04);
@@ -3323,6 +3324,8 @@ void bgfx_frame(UWORD budget_ms)
     us = us_since(t0);
     prof_end();
     stats.frames++;
+    if (!(stats.frames & 15) && !mem_check("a battle frame"))
+        Printf("(battle frame %ld)\n", stats.frames), log_sync();
     stats.us += us;
     if (us > stats.worst_us)
         stats.worst_us = us;

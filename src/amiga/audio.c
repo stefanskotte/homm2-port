@@ -379,6 +379,8 @@ static void mod_free(void)
     }
     mod_on = FALSE;
     mt_MusicChannels = 0; /* effects may take all four */
+    if (load_log && mod_chip)
+        Printf("music: %s freed (%ld KB of chip RAM)\n", (ULONG)(mod_file[0] ? mod_file : "a module being read"), mod_chip_len / 1024);
     if (mod_chip)
         FreeMem(mod_chip, mod_chip_len);
     if (mod_fast)
@@ -457,6 +459,10 @@ static BOOL mod_begin(const char *file)
     mod_fast = AllocVec(mod_fast_len, MEMF_ANY);
     /* (not cleared: the samples are read over all of it; clearing 200 KB of chip RAM takes 40 ms) */
     mod_chip = AllocMem(mod_chip_len, MEMF_CHIP | (size - 1084 - pat ? 0 : MEMF_CLEAR));
+    if (load_log)
+        Printf("music: %s, %ld KB of samples to chip RAM: %s (chip free now %ld KB, largest %ld KB)\n", (ULONG)file,
+               mod_chip_len / 1024, (ULONG)(mod_chip && mod_fast ? "loading" : "no room"), AvailMem(MEMF_CHIP) / 1024,
+               AvailMem(MEMF_CHIP | MEMF_LARGEST) / 1024);
     if (!mod_fast || !mod_chip)
         goto bad;
     CopyMem(hdr, mod_fast, 1084);
