@@ -329,9 +329,18 @@ BOOL mem_check(const char *where)
     if (!bad)
         return TRUE;
     mc_bad_seen = TRUE;
-    if (bad == 1)
+    if (bad == 1) {
         Printf("MEMORY DAMAGED (seen at %s): the free list of $%08lx-$%08lx has a bad chunk at $%08lx (%ld bytes)\n",
                (ULONG)where, lower, upper, at, size);
+        if (at >= lower + 32 && at + 64 <= upper) { /* what was written there */
+            const ULONG *w = (const ULONG *)(at - 32);
+            int k;
+            for (k = 0; k < 24; k += 8)
+                Printf("  $%08lx: %08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx\n", (ULONG)(w + k), w[k], w[k + 1], w[k + 2],
+                       w[k + 3], w[k + 4], w[k + 5], w[k + 6], w[k + 7]);
+        }
+        Printf("  (the game's code at $%08lx)\n", (ULONG)mem_check);
+    }
     else
         Printf("MEMORY DAMAGED (seen at %s): the free list of $%08lx-$%08lx adds up to %ld bytes, not %ld\n",
                (ULONG)where, lower, upper, free, region_free);

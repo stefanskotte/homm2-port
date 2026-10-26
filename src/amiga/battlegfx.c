@@ -2875,6 +2875,8 @@ BOOL bgfx_open(const char *dir, const UBYTE *pal_rgb, BOOL pointer)
     Printf("battle: screen buffers at $%08lx and $%08lx, chip free %ld KB (largest %ld KB), fast free %ld KB (largest %ld KB), "
            "file cache %ld KB\n", (ULONG)chip[0], (ULONG)chip[1], AvailMem(MEMF_CHIP) / 1024, AvailMem(MEMF_CHIP | MEMF_LARGEST) / 1024,
            AvailMem(MEMF_FAST) / 1024, AvailMem(MEMF_FAST | MEMF_LARGEST) / 1024, file_cache_bytes() / 1024);
+    Printf("battle: copper lists at $%08lx $%08lx $%08lx $%08lx (%ld bytes each), null sprite at $%08lx\n", (ULONG)lists[0][0],
+           (ULONG)lists[0][1], (ULONG)lists[1][0], (ULONG)lists[1][1], (LONG)(COP_WORDS * 2), (ULONG)null_sprite_mem);
     log_sync();
     mem_check("the battle screen opened");
     if (!bank_load(&b_misc, "CMBTMISC") || !bank_load(&b_textbar, "TEXTBAR"))
@@ -3324,7 +3326,7 @@ void bgfx_frame(UWORD budget_ms)
     us = us_since(t0);
     prof_end();
     stats.frames++;
-    if (!(stats.frames & 15) && !mem_check("a battle frame"))
+    if (!mem_check("a battle frame"))
         Printf("(battle frame %ld)\n", stats.frames), log_sync();
     stats.us += us;
     if (us > stats.worst_us)

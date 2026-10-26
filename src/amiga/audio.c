@@ -101,6 +101,7 @@ static BOOL sfx_open(void)
     for (i = 0; i < MAX_CACHED; i++)
         slot[i].id = -1;
     st.chip_cache = cache_size;
+    Printf("audio: the effects' cache at $%08lx, %ld KB of chip RAM\n", (ULONG)cache_mem, cache_size / 1024);
     return TRUE;
 bad:
     Close(sfx_fh);
@@ -242,6 +243,8 @@ ULONG sfx_play(int id, int channel, int pri)
     if (!(cs = mt_playfx(CUSTOM, &fx)))
         return 0;
     c = cs->n_index & 3;
+    if (load_log)
+        mem_check("a sound effect started");
     chan_slot[c] = (BYTE)s;
     chan_seq[c]++;
     return (chan_seq[c] << 2) | (ULONG)c;
@@ -383,6 +386,8 @@ static void mod_free(void)
         Printf("music: %s freed (%ld KB of chip RAM)\n", (ULONG)(mod_file[0] ? mod_file : "a module being read"), mod_chip_len / 1024);
     if (mod_chip)
         FreeMem(mod_chip, mod_chip_len);
+    if (load_log && mod_chip)
+        mem_check("the module freed");
     if (mod_fast)
         FreeVec(mod_fast);
     mod_chip = mod_fast = NULL;
@@ -460,9 +465,9 @@ static BOOL mod_begin(const char *file)
     /* (not cleared: the samples are read over all of it; clearing 200 KB of chip RAM takes 40 ms) */
     mod_chip = AllocMem(mod_chip_len, MEMF_CHIP | (size - 1084 - pat ? 0 : MEMF_CLEAR));
     if (load_log)
-        Printf("music: %s, %ld KB of samples to chip RAM: %s (chip free now %ld KB, largest %ld KB)\n", (ULONG)file,
-               mod_chip_len / 1024, (ULONG)(mod_chip && mod_fast ? "loading" : "no room"), AvailMem(MEMF_CHIP) / 1024,
-               AvailMem(MEMF_CHIP | MEMF_LARGEST) / 1024);
+        Printf("music: %s, %ld KB of samples to chip RAM: %s at $%08lx (chip free now %ld KB, largest %ld KB)\n", (ULONG)file,
+               mod_chip_len / 1024, (ULONG)(mod_chip && mod_fast ? "loading" : "no room"), (ULONG)mod_chip,
+               AvailMem(MEMF_CHIP) / 1024, AvailMem(MEMF_CHIP | MEMF_LARGEST) / 1024);
     if (!mod_fast || !mod_chip)
         goto bad;
     CopyMem(hdr, mod_fast, 1084);
