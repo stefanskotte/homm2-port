@@ -82,6 +82,8 @@ void log_sync(void);
 BOOL mem_check(const char *where);
 /* Chip RAM allocations recorded (exec patched) for mem_check's report; stopped before the exit. */
 void memtrace_start(void);
+/* Chip RAM checked for mirrored halves (a faulty address line); the result logged. */
+void chip_alias_test(void);
 void memtrace_stop(void);
 extern ULONG fc_hits, fc_misses;
 BOOL load_install(const char *dir);                /* pal.bin, ground.bin */

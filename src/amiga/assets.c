@@ -370,6 +370,38 @@ static void memtrace_show(ULONG addr)
     }
 }
 
+/* Chip RAM's address lines: a block at the top of chip RAM written with a pattern (interrupts
+ * off), the same offsets 1 MB and 512 KB lower read: if they follow, those addresses are the
+ * same memory (a fault: on the A4000D the battle's screen buffer at $13E460 seemed to write
+ * into $03E460). The block's contents are put back before interrupts come on again. */
+void chip_alias_test(void)
+{
+    static ULONG save[256];
+    ULONG *blk = AllocMem(sizeof save, MEMF_CHIP | MEMF_REVERSE), bits[2] = { 1UL << 20, 1UL << 19 };
+    int i, k, same[2] = { 0, 0 };
+    if (!blk)
+        return;
+    Disable();
+    for (i = 0; i < 256; i++)
+        save[i] = blk[i];
+    for (k = 0; k < 2; k++) {
+        volatile ULONG *lo = (volatile ULONG *)((ULONG)blk - bits[k]);
+        if ((ULONG)blk < bits[k])
+            continue;
+        for (i = 0; i < 256; i++)
+            blk[i] = 0x5A0000A5UL ^ ((ULONG)i * 0x01010101UL) ^ bits[k];
+        for (i = 0; i < 256; i++)
+            same[k] += lo[i] == (0x5A0000A5UL ^ ((ULONG)i * 0x01010101UL) ^ bits[k]);
+        for (i = 0; i < 256; i++) /* (if the same memory, what was below is back too) */
+            blk[i] = save[i];
+    }
+    Enable();
+    FreeMem(blk, sizeof save);
+    Printf("chip RAM test at $%08lx: %ld of 256 longwords followed 1 MB lower, %ld followed 512 KB lower%s\n", (ULONG)blk,
+           (LONG)same[0], (LONG)same[1],
+           (ULONG)(same[0] > 128 || same[1] > 128 ? " - CHIP RAM IS MIRRORED: an address line of chip RAM does not work" : " (fine)"));
+}
+
 /* exec's lists of free memory walked (in Forbid): every chunk inside its region, 8-byte
  * aligned, after the one before and not touching it, and the sizes adding up to the region's
  * free bytes. The first damage found is logged with where it was seen; after that it says
