@@ -437,8 +437,11 @@ static void frame(void)
     BsInput in;
     bgfx_frame(FRAME_MS);
     sound_tick();
+    mem_check("the frame's sounds");
     display_wait_frame();
+    mem_check("the wait for the next frame");
     pump();
+    mem_check("the input read");
     if (ctx->hook) {
         memset(&in, 0, sizeof in);
         if (ctx->hook(ctx->hook_user, bt, phase, &in) && in.kind != BS_IN_NONE) {
