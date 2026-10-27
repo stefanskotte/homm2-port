@@ -243,8 +243,6 @@ ULONG sfx_play(int id, int channel, int pri)
     if (!(cs = mt_playfx(CUSTOM, &fx)))
         return 0;
     c = cs->n_index & 3;
-    if (load_log)
-        mem_check("a sound effect started");
     chan_slot[c] = (BYTE)s;
     chan_seq[c]++;
     return (chan_seq[c] << 2) | (ULONG)c;

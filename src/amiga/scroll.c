@@ -8568,7 +8568,7 @@ out:
         UWORD wl;
         ULONG lf = display_late_frames(&wl);
         Printf("stack: %ld of %ld bytes used at most\n", su, ss);
-        Printf("display: %ld vertical blanks too late to restart the copper, the latest at line %ld\n", lf, (LONG)wl);
+        Printf("display: %ld vertical blank servers ran below the picture's top, the latest at line %ld\n", lf, (LONG)wl);
     }
     Printf("memory at exit: chip %ld bytes, fast %ld bytes less than at the start\n", (LONG)(chip0 - AvailMem(MEMF_CHIP)),
            (LONG)(fast0 - AvailMem(MEMF_FAST)));

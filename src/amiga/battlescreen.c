@@ -437,11 +437,8 @@ static void frame(void)
     BsInput in;
     bgfx_frame(FRAME_MS);
     sound_tick();
-    mem_check("the frame's sounds");
     display_wait_frame();
-    mem_check("the wait for the next frame");
     pump();
-    mem_check("the input read");
     if (ctx->hook) {
         memset(&in, 0, sizeof in);
         if (ctx->hook(ctx->hook_user, bt, phase, &in) && in.kind != BS_IN_NONE) {
@@ -1630,7 +1627,7 @@ int battlescreen_fight(Battle *b, BattleResult *r, void *vctx)
     {
         UWORD wl;
         ULONG lf = display_late_frames(&wl);
-        Printf("display: %ld vertical blanks too late to restart the copper so far, the latest at line %ld\n", lf, (LONG)wl);
+        Printf("display: %ld vertical blank servers ran below the picture's top so far, the latest at line %ld\n", lf, (LONG)wl);
     }
     log_sync();
 

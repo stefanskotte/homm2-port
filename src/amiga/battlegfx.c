@@ -3362,10 +3362,8 @@ void bgfx_frame(UWORD budget_ms)
     prof_begin();
     /* The hidden buffer catches up with the one on screen by the blitter, while this frame
      * is composed: the one on screen is the composite then (nothing pending for it). */
-    mem_check("a battle frame's start");
     if (showing && (npend[back] || npend7[back]) && !npend[front] && !npend7[front] && !bq_busy())
         catch_up(front);
-    mem_check("the blitter's catch-up started");
     update(now_ms());
     build_items();
     diff_items();
@@ -3406,7 +3404,6 @@ void bgfx_frame(UWORD budget_ms)
         add_rect(pend7[1], &npend7[1], MAX_PEND, sdirty[i]);
     }
     nsdirty = 0;
-    mem_check("the frame composed");
     cycle_colours(cycle_step);
     sig = copper_sig();
     if (pal_frames)
@@ -3424,9 +3421,7 @@ void bgfx_frame(UWORD budget_ms)
         defer = 0, defer_px = 0;
     if (flip) {
         steal_catch_up(); /* the copies the blitter has not started: the CPU's */
-        mem_check("the CPU took the blitter's copies");
         bq_wait();        /* the blitter is done with this buffer */
-        mem_check("the blitter's copies done");
         for (i = 0; i < npend[back]; i++) {
             const BRect *r = &pend[back][i];
             to_chip(back, r);
@@ -3438,7 +3433,6 @@ void bgfx_frame(UWORD budget_ms)
             stats.chip_bytes += (ULONG)((pend7[back][i].x1 - pend7[back][i].x0) >> 3) * (pend7[back][i].y1 - pend7[back][i].y0);
         }
         npend7[back] = 0;
-        mem_check("the CPU's copies done");
     }
     if (flip || sig != cop_sig[lp]) {
         int b = flip ? back : front;
@@ -3449,7 +3443,6 @@ void bgfx_frame(UWORD budget_ms)
         cop_sig[lp] = sig;
         if (pal_frames && cur_pal == palette)
             pal_frames--; /* the normal palette is back in the registers after two frames */
-        mem_check("the copper lists built");
         display_show(lists[lp][0], lists[lp][1]);
         shown_at = display_frames();
         showing = TRUE;
@@ -3465,8 +3458,6 @@ void bgfx_frame(UWORD budget_ms)
             Printf("battle: something wrote past screen buffer %ld (frame %ld)\n", (LONG)i, stats.frames), log_sync();
             memset(chip[i] + BUF_BYTES, 0xA5, 16);
         }
-    if (!mem_check("a battle frame"))
-        Printf("(battle frame %ld)\n", stats.frames), log_sync();
     stats.us += us;
     if (us > stats.worst_us)
         stats.worst_us = us;

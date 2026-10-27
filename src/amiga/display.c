@@ -179,7 +179,7 @@ typedef struct {
     UWORD lace;
     UWORD safe_line;      /* the copper may be restarted above this line (the display window's top) */
     UWORD worst_line;     /* the latest line the server ran at */
-    volatile ULONG late;  /* frames the server came too late to restart the copper */
+    volatile ULONG late;  /* servers run below safe_line (counted only: the copper is never restarted) */
 } VblState;
 
 static VblState vbl;
