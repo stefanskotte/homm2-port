@@ -191,10 +191,15 @@ static struct Screen *scr;
 static struct Window *win;
 static UWORD *blank_list; /* display_blank */
 
-/* Vertical-blank server: alternate long and short frames and run the matching list.
+/* Vertical-blank server: alternate long and short frames and set up the next frame's list.
  * With no View loaded graphics.library treats the display as non-interlaced and keeps
  * every frame long, so the field is driven here: the LOF bit written to VPOSW decides
- * the frame that has just started. Runs after the system's own servers. */
+ * the frame that has just started. Runs after the system's own servers.
+ * The copper is never restarted by the CPU (COPJMP1): the hardware restarts it from COP1LC at
+ * every vertical blank, so COP1LC is always the next frame's list (written here and by
+ * display_show). A COPJMP1 strobe while the blitter runs sent the blit on to where the copper
+ * had stopped on the real A4000D (battle pictures over the memory after the copper lists, exec's
+ * free list damaged, copies that did not land); WinUAE does not show it. */
 static ULONG vbl_code(register VblState *s __asm("a1"))
 {
     UWORD v = CUSTOM->vposr;
@@ -204,7 +209,7 @@ static ULONG vbl_code(register VblState *s __asm("a1"))
     if (s->lace) {
         s->field ^= 1;
         CUSTOM->vposw = (UWORD)((v & 0x7FFF) | (s->field ? 0x8000 : 0));
-        l = s->field ? s->lof : s->shf;
+        l = s->field ? s->shf : s->lof; /* the next frame's field is the other one */
     } else {
         /* DblPAL: the monitor's beam timing (graphics.library's is PAL with no View) */
         volatile UWORD *r = (volatile UWORD *)0xdff000;
@@ -215,20 +220,15 @@ static ULONG vbl_code(register VblState *s __asm("a1"))
         l = s->lof;
     }
     s->frames++;
-    if (l) {
-        /* Restarted only while the beam is above the picture: run later (interrupts held off,
-         * e.g. by a disk driver) the copper would set up the screen again halfway down it, the
-         * rest of the frame from the wrong pointers (the A4000D's garbage frames and strips).
-         * Too late, the frame keeps the list the hardware started it with (the previous one). */
+    {
         UWORD line = (UWORD)((*(volatile ULONG *)&CUSTOM->vposr >> 8) & 0x7FF);
         if (line > s->worst_line)
             s->worst_line = line;
-        CUSTOM->cop1lc = (ULONG)l;
-        if (line < s->safe_line)
-            CUSTOM->copjmp1 = 0;
-        else
-            s->late++;
+        if (line >= s->safe_line)
+            s->late++; /* (only counted: the frame has its list from the hardware's restart) */
     }
+    if (l)
+        CUSTOM->cop1lc = (ULONG)l;
     Signal(s->task, s->sigmask);
     return 0; /* Z set: let the other servers run */
 }
@@ -335,11 +335,14 @@ void display_close(void)
     scr = NULL;
 }
 
+/* The lists run from the next frame on (COP1LC: the hardware restarts the copper there). */
 void display_show(const UWORD *lof, const UWORD *shf)
 {
     Disable();
     vbl.lof = lof;
     vbl.shf = shf;
+    if (vbl_added)
+        CUSTOM->cop1lc = (ULONG)(vbl.lace && vbl.field ? shf : lof);
     Enable();
 }
 
