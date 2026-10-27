@@ -317,8 +317,52 @@ BQ_N		equ	20
 BQ_BUSY		equ	22
 BQ_JOB		equ	26
 BQ_MAX		equ	128
+BQ_MISSED	equ	BQ_JOB+BQ_MAX*16
+BQ_MISSJOB	equ	BQ_MISSED+2
+
+; The job the blitter has just finished (job[next - 1]): its destination's first and last words
+; compared with the source's. A difference (the copy did not land) is counted in BQ_MISSED, the
+; job's index kept in BQ_MISSJOB (the A4000D's damaged chip RAM).
+bq_check:
+	movem.l	d0-d2/a0/a2-a3,-(sp)
+	moveq	#0,d0
+	move.w	BQ_NEXT(a1),d0
+	beq.s	.ok
+	subq.w	#1,d0
+	move.w	d0,d2
+	lsl.l	#4,d0
+	lea	BQ_JOB(a1,d0.l),a2
+	move.l	(a2),a3			; src
+	move.l	4(a2),a0		; dst
+	move.w	(a3),d0
+	cmp.w	(a0),d0
+	bne.s	.miss
+	moveq	#0,d0
+	move.w	8(a2),d0		; mod
+	moveq	#0,d1
+	move.w	12(a2),d1		; words
+	add.l	d1,d1
+	add.l	d1,d0			; the stride
+	subq.l	#2,d1
+	add.l	d1,a3			; the first row's last word
+	add.l	d1,a0
+	move.w	10(a2),d1		; rows
+	subq.w	#1,d1
+	mulu.w	d0,d1
+	add.l	d1,a3			; the last row's
+	add.l	d1,a0
+	move.w	(a3),d0
+	cmp.w	(a0),d0
+	beq.s	.ok
+.miss:
+	addq.w	#1,BQ_MISSED(a1)
+	move.w	d2,BQ_MISSJOB(a1)
+.ok:
+	movem.l	(sp)+,d0-d2/a0/a2-a3
+	rts
 
 _bq_func:
+	bsr	bq_check
 	moveq	#0,d0
 	move.w	BQ_NEXT(a1),d0
 	cmp.w	BQ_N(a1),d0
@@ -348,6 +392,7 @@ _bq_func:
 ; A4000D test of whether its blits go wrong through the ECS big-blit registers.
 	xdef	_bq_func_sz
 _bq_func_sz:
+	bsr	bq_check
 	moveq	#0,d0
 	move.w	BQ_NEXT(a1),d0
 	cmp.w	BQ_N(a1),d0
@@ -382,7 +427,7 @@ _bq_cleanup:
 
 	section	bqdata,bss
 	cnop	0,4
-_bq:	ds.b	BQ_JOB+BQ_MAX*16
+_bq:	ds.b	BQ_MISSJOB+2
 
 	section	code,code
 

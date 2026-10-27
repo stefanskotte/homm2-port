@@ -2818,6 +2818,8 @@ static UBYTE nearest(UBYTE r, UBYTE g, UBYTE b)
 }
 
 
+static void find_damage(ULONG at);
+static void bq_report(void);
 BOOL bgfx_open(const char *dir, const UBYTE *pal_rgb, BOOL pointer)
 {
     ULONG len;
@@ -2892,6 +2894,7 @@ BOOL bgfx_open(const char *dir, const UBYTE *pal_rgb, BOOL pointer)
             bq_classic = (v[0] | 0x20) == 'o';
         }
         Printf("battle: the catch-up copies %s\n", (ULONG)(bq_off ? "by the CPU only (HOMM2BLIT=cpu)" : bq_classic ? "by the blitter, started through BLTSIZE (HOMM2BLIT=old)" : "by the blitter (BLTSIZV/BLTSIZH)"));
+        mem_damage_hook = find_damage;
     }
     Printf("battle: copper lists at $%08lx $%08lx $%08lx $%08lx (%ld bytes each), null sprite at $%08lx\n", (ULONG)lists[0][0],
            (ULONG)lists[0][1], (ULONG)lists[1][0], (ULONG)lists[1][1], (LONG)(COP_WORDS * 2), (ULONG)null_sprite_mem);
@@ -2946,6 +2949,8 @@ void bgfx_close(void)
 {
     int b, k;
     bq_wait(); /* nothing blits into the buffers any more */
+    bq_report();
+    mem_damage_hook = NULL;
     showing = FALSE;
     free_scene();
     bank_free(&b_misc);
@@ -3214,12 +3219,67 @@ static BOOL bq_jobs_ok(void)
     return TRUE;
 }
 static UBYTE bq_p7[BQ_MAX]; /* the job copies plane 7 only (pend7) */
+/* The blitter's copies checked when each is done (cpumerge.asm's bq_check): those that did not
+ * land are logged. */
+static UWORD bq_missed_seen;
+static void bq_report(void)
+{
+    const BqJob *j;
+    if (bq.missed == bq_missed_seen)
+        return;
+    j = &bq.job[bq.missjob];
+    Printf("battle: %ld blitter copies did not land (by frame %ld); the last: job %ld, $%08lx -> $%08lx, %ld rows of %ld words, "
+           "modulo %ld\n",
+           (LONG)(UWORD)(bq.missed - bq_missed_seen), stats.frames, (LONG)bq.missjob, (ULONG)j->src, (ULONG)j->dst, (LONG)j->rows,
+           (LONG)j->words, (LONG)j->mod);
+    bq_missed_seen = bq.missed;
+    log_sync();
+}
+
+/* mem_check's report: where the bytes found in the damaged chunk are in the battle's buffers, so
+ * the copy that put them there can be told (its intended place against where they landed). */
+static void find_damage(ULONG at)
+{
+    static const char *const what[6] = { "screen buffer 0", "screen buffer 1", "the mirror of 0", "the mirror of 1",
+                                         "the background", "the composite" };
+    const UBYTE *buf[6];
+    LONG keys[3] = { -24, 8, 40 };
+    int b, k, hits = 0;
+    buf[0] = chip[0], buf[1] = chip[1], buf[2] = chip_mirror[0], buf[3] = chip_mirror[1], buf[4] = bg, buf[5] = comp;
+    for (k = 0; k < 3; k++) {
+        const UBYTE *key = (const UBYTE *)(at + keys[k]);
+        ULONG o, k0 = *(const ULONG *)key;
+        int i;
+        for (i = 1; i < 16 && key[i] == key[0]; i++)
+            ;
+        if (i == 16) {
+            Printf("  the 16 bytes at $%08lx are all $%02lx\n", (ULONG)key, (ULONG)key[0]);
+            continue;
+        }
+        for (b = 0; b < 6; b++)
+            if (buf[b])
+                for (o = 0; o + 16 <= BUF_BYTES; o += 2)
+                    if (*(const ULONG *)(buf[b] + o) == k0 && !memcmp(buf[b] + o, key, 16)) {
+                        Printf("  the bytes at $%08lx are %s's at $%08lx (+%ld: line %ld, plane %ld, byte %ld); the addresses differ "
+                               "in bits $%08lx\n",
+                               (ULONG)key, (ULONG)what[b], (ULONG)(buf[b] + o), (LONG)o, (LONG)(o / LINE), (LONG)(o % LINE / PROW),
+                               (LONG)(o % PROW), (ULONG)key ^ (ULONG)(buf[b] + o));
+                        if (++hits >= 12)
+                            return;
+                    }
+    }
+    if (!hits)
+        Printf("  the bytes there are in none of the battle's buffers\n");
+    bq_report();
+}
+
 static void catch_up(int front)
 {
     int i, k, l;
     if (bq_off)
         return; /* the pending rectangles are the CPU's at the flip */
     bq_reset();
+    bq_report();
     for (l = 0; l < 2; l++) {
         BRect *pl = l ? pend7[back] : pend[back];
         int *np = l ? &npend7[back] : &npend[back];

@@ -80,6 +80,9 @@ void file_cache_room(ULONG size);
 void log_sync(void);
 /* exec's free memory lists checked; the first damage found logged (with where). */
 BOOL mem_check(const char *where);
+/* Called by mem_check's report with the damaged chunk's address (the battle: where in its
+ * buffers the bytes found there come from). */
+extern void (*mem_damage_hook)(ULONG at);
 /* Chip RAM allocations recorded (exec patched) for mem_check's report; stopped before the exit. */
 void memtrace_start(void);
 /* Chip RAM checked for mirrored halves (a faulty address line); the result logged. */

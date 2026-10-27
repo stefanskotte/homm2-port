@@ -466,6 +466,7 @@ void chip_alias_test(void)
  * free bytes. The first damage found is logged with where it was seen; after that it says
  * nothing (exec's own complaint, alert 8100 0005, comes when the damaged list is next used). */
 static BOOL mc_bad_seen;
+void (*mem_damage_hook)(ULONG at);
 BOOL mem_check(const char *where)
 {
     struct MemHeader *mh;
@@ -509,6 +510,8 @@ BOOL mem_check(const char *where)
         }
         Printf("  (the game's code at $%08lx)\n", (ULONG)mem_check);
         memtrace_show(at);
+        if (mem_damage_hook)
+            mem_damage_hook(at);
     }
     else
         Printf("MEMORY DAMAGED (seen at %s): the free list of $%08lx-$%08lx adds up to %ld bytes, not %ld\n",

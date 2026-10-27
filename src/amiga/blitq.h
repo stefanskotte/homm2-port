@@ -30,6 +30,8 @@ typedef struct {
     volatile UWORD busy;  /* queued and not finished (the cleanup routine clears it) */
     UWORD pad;
     BqJob job[BQ_MAX];
+    volatile UWORD missed;  /* copies whose destination did not match the source when done */
+    volatile UWORD missjob; /* the last such job's index */
 } Bq;
 
 extern Bq bq; /* cpumerge.asm */
@@ -40,7 +42,8 @@ int bq_cleanup(void);
 
 /* cpumerge.asm's BQ_* offsets */
 typedef char bq_offsets_ok[offsetof(Bq, next) == 18 && offsetof(Bq, n) == 20 && offsetof(Bq, busy) == 22 &&
-                           offsetof(Bq, job) == 26 && sizeof(BqJob) == 16 ? 1 : -1];
+                           offsetof(Bq, job) == 26 && sizeof(BqJob) == 16 &&
+                           offsetof(Bq, missed) == 26 + BQ_MAX * 16 ? 1 : -1];
 
 static inline BOOL bq_busy(void) { return bq.busy != 0; }
 
