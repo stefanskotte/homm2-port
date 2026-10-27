@@ -3221,10 +3221,16 @@ static BOOL bq_jobs_ok(void)
 static UBYTE bq_p7[BQ_MAX]; /* the job copies plane 7 only (pend7) */
 /* The blitter's copies checked when each is done (cpumerge.asm's bq_check): those that did not
  * land are logged. */
-static UWORD bq_missed_seen;
+static UWORD bq_missed_seen, bq_early_seen;
 static void bq_report(void)
 {
     const BqJob *j;
+    if (bq.early != bq_early_seen) {
+        Printf("battle: the blitter routine called %ld times with the blitter still busy (by frame %ld; waited for it)\n",
+               (LONG)(UWORD)(bq.early - bq_early_seen), stats.frames);
+        bq_early_seen = bq.early;
+        log_sync();
+    }
     if (bq.missed == bq_missed_seen)
         return;
     j = &bq.job[bq.missjob];

@@ -319,6 +319,18 @@ BQ_JOB		equ	26
 BQ_MAX		equ	128
 BQ_MISSED	equ	BQ_JOB+BQ_MAX*16
 BQ_MISSJOB	equ	BQ_MISSED+2
+BQ_EARLY	equ	BQ_MISSJOB+2
+
+; Called with the blitter still busy (the A4000D: copies that went astray, written over by the
+; next job's registers), the routine first waits for it; such calls are counted in BQ_EARLY.
+bq_idle:
+	tst.w	2(a0)			; DMACONR (read once before BBUSY is valid)
+	btst	#6,2(a0)		; BBUSY
+	beq.s	.idle
+	addq.w	#1,BQ_EARLY(a1)
+.wait:	btst	#6,2(a0)
+	bne.s	.wait
+.idle:	rts
 
 ; The job the blitter has just finished (job[next - 1]): its destination's first and last words
 ; compared with the source's. A difference (the copy did not land) is counted in BQ_MISSED, the
@@ -362,6 +374,7 @@ bq_check:
 	rts
 
 _bq_func:
+	bsr	bq_idle
 	bsr	bq_check
 	moveq	#0,d0
 	move.w	BQ_NEXT(a1),d0
@@ -392,6 +405,7 @@ _bq_func:
 ; A4000D test of whether its blits go wrong through the ECS big-blit registers.
 	xdef	_bq_func_sz
 _bq_func_sz:
+	bsr	bq_idle
 	bsr	bq_check
 	moveq	#0,d0
 	move.w	BQ_NEXT(a1),d0
@@ -427,7 +441,7 @@ _bq_cleanup:
 
 	section	bqdata,bss
 	cnop	0,4
-_bq:	ds.b	BQ_MISSJOB+2
+_bq:	ds.b	BQ_EARLY+2
 
 	section	code,code
 

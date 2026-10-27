@@ -32,6 +32,7 @@ typedef struct {
     BqJob job[BQ_MAX];
     volatile UWORD missed;  /* copies whose destination did not match the source when done */
     volatile UWORD missjob; /* the last such job's index */
+    volatile UWORD early;   /* calls that came with the blitter still busy (waited for) */
 } Bq;
 
 extern Bq bq; /* cpumerge.asm */
