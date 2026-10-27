@@ -34,6 +34,10 @@ AnimRec *anims;
 Pool sprite_pool, tile_pool;
 
 static UBYTE *bank[BANK_COUNT]; /* graphics banks (<ICN>.obj) by bank number, loaded on demand */
+/* A bank that could not be loaded: the largest free block then (+ 1), so that it is tried again
+ * only when more memory is free (not on every sprite asked for: a dialog asks for its pieces
+ * many times a frame, and each failure was a read attempt and a log line written to disk). */
+static ULONG bank_failed[BANK_COUNT];
 static UWORD *id_of;            /* [BANK_COUNT][256]: sprite id + 1 */
 static UWORD *src_of;           /* per sprite id: bank << 8 | image index */
 static char bank_dir[128];
@@ -121,7 +125,8 @@ UBYTE *load_data(const char *dir, const char *name, ULONG *len, ULONG memflags)
                us > t_open ? (LONG)((unsigned long long)size * 1000000ULL / (us - t_open) / 1024) : 0);
         Flush(Output());
     }
-    mem_check(name);
+    if (load_log)
+        mem_check(name);
     *len = (ULONG)size;
     return buf;
 }
@@ -614,6 +619,8 @@ static LONG sprite_for(const char *dir, unsigned t, unsigned i)
         const char *base = bank_icn_name(t);
         if (!base)
             return -1;
+        if (bank_failed[t] && AvailMem(MEMF_ANY | MEMF_LARGEST) < bank_failed[t])
+            return -1;
         ULONG t0 = TimerBase ? now() : 0;
         strcpy(name, base);
         strcat(name, ".obj");
@@ -622,6 +629,7 @@ static LONG sprite_for(const char *dir, unsigned t, unsigned i)
             bank_read_us += us_since(t0);
         bank_reads++;
         bank_read_bytes += bank[t] ? len : 0;
+        bank_failed[t] = bank[t] ? 0 : AvailMem(MEMF_ANY | MEMF_LARGEST) + 1;
         if (!bank[t] || memcmp(bank[t], "H2OB", 4))
             return -1;
     }
@@ -752,6 +760,7 @@ void scene_free(void)
     for (t = 0; t < BANK_COUNT; t++) {
         FreeVec(bank[t]);
         bank[t] = NULL;
+        bank_failed[t] = 0;
     }
     if (sprites)
         memset(sprites, 0, MAX_SPRITES * sizeof(SpriteRec));
@@ -770,6 +779,7 @@ void assets_free(void)
     for (t = 0; t < BANK_COUNT; t++) {
         FreeVec(bank[t]);
         bank[t] = NULL;
+        bank_failed[t] = 0;
     }
     if (ground_hflip) {
         ULONG k;

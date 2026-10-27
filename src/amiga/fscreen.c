@@ -32,6 +32,7 @@ typedef struct {
     ULONG len;
     UWORD n;
     SpriteRec *img;
+    ULONG failed; /* could not be loaded: the largest free block then + 1 (tried again with more) */
 } Bank;
 
 static const char *data_dir;
@@ -179,18 +180,27 @@ static Bank *bk(const char *name)
     Bank *b;
     char fn[20];
     UBYTE *blob;
-    for (i = 0; i < nbanks; i++)
-        if (!strcmp(banks[i].name, name))
-            return banks[i].file ? &banks[i] : NULL;
-    if (nbanks == MAX_BANKS) /* full: the oldest goes */
-        bank_free(&banks[0]), banks[0] = banks[--nbanks];
-    b = &banks[nbanks++];
-    memset(b, 0, sizeof *b);
-    strncpy(b->name, name, sizeof b->name - 1);
+    for (i = 0; i < nbanks && strcmp(banks[i].name, name); i++)
+        ;
+    if (i < nbanks) {
+        b = &banks[i];
+        if (b->file)
+            return b;
+        if (AvailMem(MEMF_ANY | MEMF_LARGEST) < b->failed)
+            return NULL; /* (not every time it is asked for: a read attempt and a log line each) */
+    } else {
+        if (nbanks == MAX_BANKS) /* full: the oldest goes */
+            bank_free(&banks[0]), banks[0] = banks[--nbanks];
+        b = &banks[nbanks++];
+        memset(b, 0, sizeof *b);
+        strncpy(b->name, name, sizeof b->name - 1);
+    }
     strcpy(fn, name);
     strcat(fn, ".obj");
-    if (!(b->file = file_get(data_dir, fn, &b->len)))
+    if (!(b->file = file_get(data_dir, fn, &b->len))) {
+        b->failed = AvailMem(MEMF_ANY | MEMF_LARGEST) + 1;
         return NULL;
+    }
     if (b->len < 12 || memcmp(b->file, "H2OB", 4))
         goto bad;
     b->n = be16(b->file + 4);
@@ -218,6 +228,7 @@ bad:
     Printf("menu: %s is not an H2OB bank\n", (ULONG)fn);
     file_put(b->file);
     b->file = NULL;
+    b->failed = AvailMem(MEMF_ANY | MEMF_LARGEST) + 1;
     return NULL;
 }
 
