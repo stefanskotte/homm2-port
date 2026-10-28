@@ -588,6 +588,7 @@ BOOL load_install(const char *dir)
     ground_hflip = AllocVec(nground * sizeof(ULONG *), MEMF_CLEAR);
     if (!tile_chip || !tile_gen || !ground_hflip)
         return fail("out of memory for the asset tables");
+#ifndef H2_RTG /* (RTG: chunky, as the composites) */
     {
         /* The file's tiles are interleaved (row y plane p at y * 8 + p); the composites are
          * plane-major (plane p row y at p * 32 + y): turn them once, ground_tile copies. */
@@ -601,6 +602,7 @@ BOOL load_install(const char *dir)
                     g[p * TILE + y] = t[y * 8 + p];
         }
     }
+#endif
     return TRUE;
 }
 
@@ -927,6 +929,27 @@ static ULONG reverse32(ULONG v)
     return (v >> 16) | (v << 16);
 }
 
+#ifdef H2_RTG
+void ground_tile(UWORD v, ULONG *out)
+{
+    UWORD k = (UWORD)(v & TILE_INDEX);
+    const UBYTE *t = ground + k * 1024UL;
+    UBYTE *o = (UBYTE *)out;
+    int y, x;
+    if (!(v & (TILE_HFLIP | TILE_VFLIP))) {
+        copy_1k(out, (const ULONG *)t);
+        return;
+    }
+    for (y = 0; y < TILE; y++, o += TILE) {
+        const UBYTE *r = t + ((v & TILE_VFLIP) ? TILE - 1 - y : y) * TILE;
+        if (v & TILE_HFLIP)
+            for (x = 0; x < TILE; x++)
+                o[x] = r[TILE - 1 - x];
+        else
+            CopyMem((APTR)r, o, TILE);
+    }
+}
+#else
 void ground_tile(UWORD v, ULONG *out)
 {
     UWORD k = (UWORD)(v & TILE_INDEX);
@@ -953,6 +976,7 @@ void ground_tile(UWORD v, ULONG *out)
         for (y = 0; y < TILE; y++)
             out[y] = t[TILE - 1 - y];
 }
+#endif
 
 /* ---------------------------------------------------------------- chip caches */
 

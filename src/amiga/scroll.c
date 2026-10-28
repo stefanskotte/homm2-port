@@ -168,6 +168,7 @@ enum { M_PANEL, M_MINI, M_FULL, M_SPRITE };
 static const UWORD band_px[4] = { 320, 452, 480, 480 }; /* screen lines of map per mode */
 
 #define SCREEN_W 640
+#define SCREEN_H 480
 #define COP_WORDS 1024
 #define EARLY_DDFSTRT (disp.early_ddfstrt) /* one 64-pixel block before the left edge, for fine scrolling */
 #define EARLY_DDFSTOP (disp.early_ddfstop)
@@ -204,6 +205,27 @@ static UWORD anim_waited;  /* frames it waited */
 #define PANEL_FIELDS_PER_FRAME 1
 #define PANEL_ROOM_US 8000
 
+#ifdef H2_RTG
+/* RTG: the original palette's cycling ranges rotated in the card's palette (the same order and
+ * directions as the AGA slots: q_cycle_sets in src/conv/quant.c). */
+static const UBYTE rtg_cycle[4][3] = { { 214, 4, 0 }, { 218, 4, 0 }, { 231, 5, 1 }, { 238, 4, 0 } };
+static void cycle_colours(ULONG step)
+{
+    static UBYTE cp[768];
+    int s, id;
+    for (s = 0; s < 4; s++) {
+        UWORD start = rtg_cycle[s][0], len = rtg_cycle[s][1], last = (UWORD)(len - 1);
+        for (id = 0; id < len; id++) {
+            UWORD src = rtg_cycle[s][2] ? (UWORD)((id + step) % len) : (UWORD)(last - ((step + last - id) % len));
+            cp[(start + id) * 3] = pal[(start + src) * 3];
+            cp[(start + id) * 3 + 1] = pal[(start + src) * 3 + 1];
+            cp[(start + id) * 3 + 2] = pal[(start + src) * 3 + 2];
+        }
+    }
+    (void)cycle_sets, (void)cycle_rgb, (void)cycle_hi, (void)cycle_lo;
+    display_palette_range(cp, 214, 241 - 214 + 1);
+}
+#else
 static void cycle_colours(ULONG step)
 {
     int s, id;
@@ -217,6 +239,7 @@ static void cycle_colours(ULONG step)
         }
     }
 }
+#endif
 
 /* The window of the map held in the ring: [c0, c0 + RING_PX) x [r0, r0 + RING_ROWS). */
 static LONG c0, r0;
@@ -588,6 +611,94 @@ static void build(UWORD *list, int field, LONG vx, LONG vy, int mode)
     cop_end(&c);
 }
 
+#ifdef H2_RTG
+/* RTG: what the card shows (the view at shown_vx, shown_vy in shown_mode), and the panels' rectangles
+ * changed since they were written (panel_changed). */
+static LONG shown_vx, shown_vy;
+static int shown_mode = -1;
+static ULONG shown_epoch; /* display_claim's: another screen since then, all is written again */
+static WORD pd[2][4]; /* per panel x0, y0, x1, y1 (plane pixels), x0 >= x1: none */
+
+void panel_changed(const UBYTE *plane0, WORD x, WORD y, WORD w, WORD h)
+{
+    int k = plane0 == panel.plane[0] ? 0 : plane0 == mini.plane[0] ? 1 : -1;
+    WORD *d;
+    if (k < 0 || w <= 0 || h <= 0)
+        return;
+    d = pd[k];
+    if (d[0] >= d[2])
+        d[0] = x, d[1] = y, d[2] = (WORD)(x + w), d[3] = (WORD)(y + h);
+    else {
+        if (x < d[0]) d[0] = x;
+        if (y < d[1]) d[1] = y;
+        if (x + w > d[2]) d[2] = (WORD)(x + w);
+        if (y + h > d[3]) d[3] = (WORD)(y + h);
+    }
+}
+
+/* The panel's rows y0..y1 (from row 1: row 0 is the blank line under the map, as on AGA) and
+ * columns x0..x1 (screen pixels) to the screen below the map band. */
+static void panel_write(const Panel *pn, WORD band, WORD x0, WORD y0, WORD x1, WORD y1)
+{
+    if (y0 < 1)
+        y0 = 1;
+    if (y1 > (WORD)pn->h)
+        y1 = (WORD)pn->h;
+    if (y1 > SCREEN_H - band)
+        y1 = (WORD)(SCREEN_H - band);
+    if (x0 < 0)
+        x0 = 0;
+    if (x1 > SCREEN_W)
+        x1 = SCREEN_W;
+    if (x0 < x1 && y0 < y1)
+        display_write(pn->plane[0] + (ULONG)y0 * RING_PX + UI_PANEL_PLANE_X + x0, RING_PX, x0, (WORD)(band + y0),
+                      (WORD)(x1 - x0), (WORD)(y1 - y0));
+}
+
+static void show(LONG vx, LONG vy, int mode)
+{
+    WORD band = (WORD)band_px[mode];
+    const Panel *pn = mode == M_PANEL ? &panel : mode == M_MINI ? &mini : NULL;
+    int k = mode == M_PANEL ? 0 : mode == M_MINI ? 1 : -1;
+    LONG dx = vx - shown_vx, dy = vy - shown_vy;
+    fill_ensure(vy, mode); /* the rows below the view after a fill, if it shows them now */
+    if (shown_epoch != display_epoch()) {
+        shown_mode = -1;
+        shown_epoch = display_claim();
+    }
+    if (mode != shown_mode || dx >= SCREEN_W || -dx >= SCREEN_W || dy >= band || -dy >= band) {
+        ring_to_screen(&ring, vx, vy, 0, 0, SCREEN_W, band);
+        ring.ndirty = 0;
+        if (pn) {
+            static UBYTE black[SCREEN_W];
+            display_write(black, 0, 0, band, SCREEN_W, 1); /* the line between map and panel */
+            panel_write(pn, band, 0, 0, SCREEN_W, (WORD)pn->h);
+            pd[k][0] = pd[k][2] = 0;
+        }
+    } else {
+        if (dx || dy) { /* the card moves the picture; the strips that come into view from the ring */
+            display_scroll((WORD)dx, (WORD)dy, 0, 0, SCREEN_W, band);
+            if (dx > 0)
+                ring_to_screen(&ring, vx + SCREEN_W - dx, vy, (WORD)(SCREEN_W - dx), 0, (WORD)dx, band);
+            else if (dx < 0)
+                ring_to_screen(&ring, vx, vy, 0, 0, (WORD)-dx, band);
+            if (dy > 0)
+                ring_to_screen(&ring, vx, vy + band - dy, 0, (WORD)(band - dy), SCREEN_W, (WORD)dy);
+            else if (dy < 0)
+                ring_to_screen(&ring, vx, vy, 0, 0, SCREEN_W, (WORD)-dy);
+        }
+        ring_flush(&ring, vx, vy, SCREEN_W, band);
+        if (pn && pd[k][0] < pd[k][2]) {
+            panel_write(pn, band, (WORD)(pd[k][0] - UI_PANEL_PLANE_X), pd[k][1], (WORD)(pd[k][2] - UI_PANEL_PLANE_X), pd[k][3]);
+            pd[k][0] = pd[k][2] = 0;
+        }
+    }
+    shown_vx = vx, shown_vy = vy, shown_mode = mode;
+    display_pointer_show(have_pointer);
+    display_pointer_update();
+}
+
+#else
 static void show(LONG vx, LONG vy, int mode)
 {
     fill_ensure(vy, mode); /* the rows below the view after a fill, if it shows them now */
@@ -597,9 +708,37 @@ static void show(LONG vx, LONG vy, int mode)
         build(lists[back][1], 1, vx, vy, mode);
     display_show(lists[back][0], lists[back][1]);
 }
+#endif
 
 /* ---------------------------------------------------------------- loading */
 
+#ifdef H2_RTG
+/* RTG: chunky, RING_PX bytes per row, in fast RAM (plane[0]; the other planes the same). */
+static BOOL load_panel(const char *dir, const char *name, Panel *pn)
+{
+    ULONG len;
+    UBYTE *f = load_data(dir, name, &len, MEMF_ANY), *m;
+    int p;
+    if (!f)
+        return FALSE;
+    pn->h = (UWORD)((f[6] << 8) | f[7]);
+    if (memcmp(f, "H2PN", 4) || ((f[4] << 8) | f[5]) != RING_PX || len < 8 + (ULONG)RING_PX * pn->h) {
+        Printf("%s: not a %ld-pixel chunky panel\n", (ULONG)name, (LONG)RING_PX);
+        FreeVec(f);
+        return FALSE;
+    }
+    pn->size = (ULONG)RING_PX * pn->h;
+    if (!(m = AllocMem(pn->size, MEMF_ANY))) {
+        FreeVec(f);
+        return FALSE;
+    }
+    CopyMem(f + 8, m, pn->size);
+    for (p = 0; p < 8; p++)
+        pn->plane[p] = m;
+    FreeVec(f);
+    return TRUE;
+}
+#else
 static BOOL load_panel(const char *dir, const char *name, Panel *pn)
 {
     ULONG len, plane_bytes;
@@ -627,6 +766,7 @@ static BOOL load_panel(const char *dir, const char *name, Panel *pn)
     FreeVec(f);
     return TRUE;
 }
+#endif
 
 /* The whole map in the panel's radar box: each tile's ground colour. */
 static Fog fog;
@@ -643,6 +783,40 @@ enum { RX = 64 + 16, RY = 16, RW = 144, RH = 144 };
  * tiles (each tile once), 16 pixels turned to plane words at a time (one chip RAM write per
  * plane and word); a row that shows the same map row as the one before (maps smaller than
  * the radar) writes the same words again. */
+#ifdef H2_RTG
+static void draw_radar_area(Panel *pn, LONG tx0, LONG ty0, LONG tx1, LONG ty1)
+{
+    static UWORD col[RW];
+    static LONG col_w;
+    int u, v, u0, u1, v0, v1;
+    if (tx0 < 0) tx0 = 0;
+    if (ty0 < 0) ty0 = 0;
+    if (tx1 >= map_w) tx1 = map_w - 1;
+    if (ty1 >= map_h) ty1 = map_h - 1;
+    u0 = (int)(tx0 * RW / map_w);
+    u1 = (int)(((tx1 + 1) * RW + map_w - 1) / map_w);
+    v0 = (int)(ty0 * RH / map_h);
+    v1 = (int)(((ty1 + 1) * RH + map_h - 1) / map_h);
+    if (u1 > RW) u1 = RW;
+    if (v1 > RH) v1 = RH;
+    if (col_w != map_w) {
+        for (u = 0; u < RW; u++)
+            col[u] = (UWORD)(u * map_w / RW);
+        col_w = map_w;
+    }
+    for (v = v0; v < v1; v++) {
+        LONG row = (LONG)(v * map_h / RH) * map_w;
+        const UBYTE *fb = fog.bits ? fog.bits + row : NULL;
+        const SceneTile *sc = scene + row;
+        UBYTE fbit = (UBYTE)FOG_BIT(world.human), *d = pn->plane[0] + (ULONG)(RY + v) * RING_PX + RX;
+        for (u = u0; u < u1; u++) {
+            LONG t = col[u];
+            d[u] = hide_map || (fb && (fb[t] & fbit)) ? 0 : ground_colour[sc[t].variant & TILE_INDEX];
+        }
+    }
+    panel_changed(pn->plane[0], (WORD)(RX + u0), (WORD)(RY + v0), (WORD)(u1 - u0), (WORD)(v1 - v0));
+}
+#else
 static void draw_radar_area(Panel *pn, LONG tx0, LONG ty0, LONG tx1, LONG ty1)
 {
     static UWORD col[RW];
@@ -710,6 +884,7 @@ static void draw_radar_area(Panel *pn, LONG tx0, LONG ty0, LONG tx1, LONG ty1)
         }
     }
 }
+#endif
 
 static void draw_radar(Panel *pn)
 {
@@ -2603,9 +2778,16 @@ static void dd_panel(BOOL on)
     }
     for (p = 0; p < 8; p++)
         cv.plane[p] = panel.plane[p];
+#ifdef H2_RTG
+    cv.bpr = RING_PX, cv.w = RING_PX, cv.h = panel.h, cv.mem = NULL;
+#else
     cv.bpr = RING_W, cv.w = RING_W * 8, cv.h = panel.h, cv.mem = NULL;
+#endif
     canvas_sprite(&cv, BANK_VIEWDDOR, 0, RX, RY, FALSE);
     canvas_sprite(&cv, BANK_LGNDXTRA, 4, RX + 32, RY + RH - 37, FALSE);
+#ifdef H2_RTG
+    panel_changed(panel.plane[0], RX, RY, RW, RH);
+#endif
 }
 
 static void dd_quick_info(WORD px, WORD py);
@@ -2869,8 +3051,19 @@ static void qi_window(const QInfo *q, WORD sx, WORD sy, BOOL on_panel)
     my = view_y + y;
     off = (WORD)(view_x + x - mx);
     cv.w = (UWORD)((off + ww + 15) & ~15);
-    cv.bpr = (UWORD)(cv.w / 8);
     cv.h = (UWORD)wh;
+#ifdef H2_RTG /* chunky: what was there, then the window, w bytes per row each */
+    cv.bpr = cv.w;
+    pb = (ULONG)cv.bpr * cv.h;
+    if (!(mem = AllocVec(2 * pb, MEMF_ANY)))
+        return;
+    for (p = 0; p < 8; p++)
+        under[p] = mem, cv.plane[p] = mem + pb;
+    cv.mem = NULL;
+    ring_copy_rect(&ring, mx, my, cv.bpr, cv.h, under, cv.bpr, FALSE);
+    CopyMem(mem, mem + pb, pb);
+#else
+    cv.bpr = (UWORD)(cv.w / 8);
     pb = (ULONG)cv.bpr * cv.h;
     if (!(mem = AllocVec(16 * pb, MEMF_ANY)))
         return;
@@ -2879,6 +3072,7 @@ static void qi_window(const QInfo *q, WORD sx, WORD sy, BOOL on_panel)
     cv.mem = NULL;
     ring_copy_rect(&ring, mx, my, cv.bpr, cv.h, under, cv.bpr, FALSE);
     CopyMem(mem, mem + 8 * pb, 8 * pb);
+#endif
     quickinfo_draw(&cv, off, 0, &world, world.human, q);
     ring_copy_rect(&ring, mx, my, cv.bpr, cv.h, cv.plane, cv.bpr, TRUE);
     if (qi_shot) {
@@ -6053,6 +6247,17 @@ static void map_snapshot(void)
     UBYTE *pl[8];
     UWORD band = band_px[view_mode], y;
     int p;
+#ifdef H2_RTG /* chunky */
+    for (p = 0; p < 8; p++)
+        pl[p] = b->base;
+    fs_fill(b, 0, 0, FS_W, FS_H, 0);
+    ring_copy_rect(&ring, view_x, view_y, FS_W, band, pl, (UWORD)(b->prow * 8), FALSE);
+    if (view_mode == M_PANEL || view_mode == M_MINI) {
+        const Panel *pn = view_mode == M_PANEL ? &panel : &mini;
+        for (y = (UWORD)(band + 1); y < FS_H && y - band < pn->h; y++)
+            CopyMem(pn->plane[0] + (ULONG)(y - band) * RING_PX + UI_PANEL_PLANE_X, b->base + (ULONG)y * b->prow * 8, FS_W);
+    }
+#else
     for (p = 0; p < 8; p++)
         pl[p] = b->base + p * b->prow;
     fs_fill(b, 0, 0, FS_W, FS_H, 0);
@@ -6064,6 +6269,7 @@ static void map_snapshot(void)
             for (p = 0; p < 8; p++)
                 CopyMem(pn->plane[p] + (ULONG)(y - band) * RING_W + UI_PANEL_PLANE_X / 8, pl[p] + (ULONG)y * b->prow * 8, FS_W / 8);
     }
+#endif
 }
 
 /* ---------------------------------------------------------------- the menu test (MENUTEST) */
@@ -8277,12 +8483,13 @@ int main(void)
     /* The chip pools only feed the blitter strips; the composites need none, and the battle
      * screen needs the chip RAM. The ring (576 KB in one piece) before the effect cache: the
      * cache then takes what is left, up to the Amiga settings' effects memory. */
-#ifndef H2_RTG /* (RTG: the adventure map's display is still to come, docs/rtg.md) */
+#ifdef H2_RTG
+    blit_strips = FALSE; /* (no blitter strips: the ring is in fast RAM) */
+#endif
     if ((blit_strips && !pools_init(512 * 1024, 192 * 1024)) || !ring_alloc(&ring)) {
         PutStr("scroll: not enough chip memory\n");
         goto out;
     }
-#endif
     audio_set_sfx_budget((ULONG)settings_get(SET_SFX_CACHE) * SFX_CACHE_STEP); /* the Amiga settings' effects memory */
     audio_set_music_source(settings_get(SET_MUSIC_SOURCE));
     audio_open(data_dir); /* no sound if it fails */
@@ -8302,9 +8509,12 @@ int main(void)
         FreeVec(mb);
     }
     trace("assets");
-#ifndef H2_RTG
     if (!load_panel(data_dir, "panel.bin", &panel) || !load_panel(data_dir, "mini.bin", &mini))
         goto out;
+#ifdef H2_RTG /* (chunky panels: a byte per pixel) */
+    if (!panellist_init(panel.plane, RING_PX, panel.h) || !fogdraw_load(data_dir) || !panelinfo_init(panel.plane, RING_PX, mini.plane, RING_PX))
+        goto out;
+#else
     if (!panellist_init(panel.plane, RING_W, panel.h) || !fogdraw_load(data_dir) || !panelinfo_init(panel.plane, RING_W, mini.plane, RING_W))
         goto out;
 

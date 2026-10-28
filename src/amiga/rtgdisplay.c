@@ -227,6 +227,10 @@ ULONG display_late_frames(UWORD *worst_line)
 
 struct RastPort *display_rp(void) { return scr ? &scr->RastPort : NULL; }
 
+static ULONG epoch = 1;
+ULONG display_claim(void) { return ++epoch; }
+ULONG display_epoch(void) { return epoch; }
+
 /* ---------------------------------------------------------------- the pointer */
 
 #define PTR_MAX 64

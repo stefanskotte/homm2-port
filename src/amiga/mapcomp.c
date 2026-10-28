@@ -8,6 +8,7 @@
 #include "../game/fogtile.h"
 #include "../game/pass.h"
 #include "assets.h"
+#include "chunky.h"
 #include "cpumerge.h"
 #include "fogdraw.h"
 
@@ -225,10 +226,15 @@ BOOL comp_init(void)
     comp_anim_map = animated = AllocVec(n * 5, MEMF_ANY | MEMF_CLEAR); /* + anim_box (n is a multiple of 4) */
     made_tick = AllocVec(SLOTS * sizeof(ULONG), MEMF_ANY | MEMF_CLEAR);
     slot_dirty = AllocVec(SLOTS, MEMF_ANY | MEMF_CLEAR);
+#ifdef H2_RTG /* chunky: the sprites' runs are drawn as they are; no mover-free layers (yet) */
+    padded[0] = padded[1] = NULL;
+    layer_mem = NULL;
+#else
     padded[0] = AllocVec(MAX_SPRITES * sizeof(UBYTE *), MEMF_ANY | MEMF_CLEAR); /* none: the slow way */
     padded[1] = AllocVec(MAX_SPRITES * sizeof(UBYTE *), MEMF_ANY | MEMF_CLEAR);
-    prep_mem = AllocVec(NPREP * COMP_LONGS * 4, MEMF_ANY); /* none: nothing is prepared */
     layer_mem = AllocVec(NLAYER * (ULONG)LAYER_LONGS * 4, MEMF_ANY); /* none: no layers */
+#endif
+    prep_mem = AllocVec(NPREP * COMP_LONGS * 4, MEMF_ANY); /* none: nothing is prepared */
     memset(layer_tile, 0, sizeof layer_tile);
     memset(anim_rect_ok, 0, sizeof anim_rect_ok); /* (another map's sprites) */
     memset(prep_tile, 0, sizeof prep_tile); /* (an earlier map's: no counts to keep) */
@@ -309,7 +315,9 @@ BOOL comp_unpark(void)
     if (nslots < SLOTS)
         Printf("map: room for %ld of the %ld composites after the screen\n", (LONG)nslots, (LONG)SLOTS);
     prep_mem = AllocVec(NPREP * COMP_LONGS * 4, MEMF_ANY);
+#ifndef H2_RTG
     layer_mem = AllocVec(NLAYER * (ULONG)LAYER_LONGS * 4, MEMF_ANY);
+#endif
     for (i = 0; i < SLOTS; i++) {
         slot_buf[i] = i < nslots ? store + i * (ULONG)COMP_LONGS : NULL;
         made_tick[i] = 0;
@@ -406,6 +414,23 @@ static inline ULONG row32(const UBYTE *p, UWORD srow)
     return srow >= 4 ? *(const ULONG *)p : (ULONG) * (const UWORD *)p << 16;
 }
 
+#ifdef H2_RTG
+/* The composite as a chunky surface (32 rows of 32 bytes), clipped to the rows being made. */
+static Chunky comp_chunky(ULONG *c)
+{
+    Chunky k;
+    k.base = (UBYTE *)c, k.pitch = TILE, k.w = TILE, k.h = TILE;
+    return k;
+}
+
+static void compose_part(ULONG *c, UWORD id, WORD ox, WORD oy)
+{
+    Chunky k = comp_chunky(c);
+    CkClip cl;
+    cl.x0 = 0, cl.y0 = clip_y0, cl.x1 = TILE, cl.y1 = clip_y1;
+    ck_sprite(&k, &cl, &sprites[id], ox, oy, FALSE);
+}
+#else
 /* Draw sprite id with its top left at (ox, oy) relative to the composite, clipped to it.
  * Rows the mask leaves out are skipped, rows it covers whole are plain stores. */
 static void compose_part(ULONG *c, UWORD id, WORD ox, WORD oy)
@@ -442,6 +467,8 @@ static void compose_part(ULONG *c, UWORD id, WORD ox, WORD oy)
             c[7 * TILE + oy + y] |= row32(sh + (ULONG)y * srow, srow) >> ox;
     }
 }
+
+#endif
 
 /* 32 bits of a bit row of nbytes, starting at bit off (any value; outside reads as 0). */
 static ULONG window(const UBYTE *row, LONG nbytes, LONG off)
@@ -511,6 +538,15 @@ static const UBYTE *pad_data(UWORD id, BOOL flip)
 /* 32 bits from a padded row at byte b (-4 <= b < srow), bit sh (0..7). */
 #define PWIN(row, b, sh) ((*(const ULONG *)((row) + (b)) << (sh)) | ((ULONG)(row)[(b) + 4] >> (8 - (sh))))
 
+#ifdef H2_RTG
+static void compose_sprite(ULONG *c, UWORD id, WORD x, WORD y, BOOL flip, UWORD what)
+{
+    Chunky k = comp_chunky(c);
+    CkClip cl;
+    cl.x0 = 0, cl.y0 = clip_y0, cl.x1 = TILE, cl.y1 = clip_y1;
+    ck_sprite_part(&k, &cl, &sprites[id], x, y, flip, (UBYTE)((what & CS_IMAGE ? CK_IMAGE : 0) | (what & CS_SHADOW ? CK_XFORM : 0)));
+}
+#else
 static void compose_sprite(ULONG *c, UWORD id, WORD x, WORD y, BOOL flip, UWORD what)
 {
     const SpriteRec *r = &sprites[id];
@@ -578,6 +614,8 @@ static void compose_sprite(ULONG *c, UWORD id, WORD x, WORD y, BOOL flip, UWORD 
         }
     }
 }
+
+#endif
 
 /* Where the pieces of a mover go among the passes (fheroes2 populateHeroObjectInfo). */
 enum { MP_BOTTOM_BACK, MP_SHADOW, MP_HERO_BACK, MP_LOW, MP_BOTTOM, MP_HIGH, MP_TOP, MP_SKIP };
@@ -1584,6 +1622,36 @@ ULONG ring_check_comp(const Ring *r, LONG tx, LONG ty, const ULONG *comp, const 
 }
 #endif
 
+#ifdef H2_RTG
+void ring_put_comp(Ring *r, LONG tx, LONG ty, const ULONG *comp, const RClip *c)
+{
+    LONG x = tx * TILE, y = ty * TILE, xa = x, xb = x + TILE, ya = y, yb = y + TILE, yy;
+    const UBYTE *s = (const UBYTE *)comp;
+    if (xa < c->x0) xa = c->x0;
+    if (xb > c->x1) xb = c->x1;
+    if (ya < c->y0) ya = c->y0;
+    if (yb > c->y1) yb = c->y1;
+    if (xa >= xb || ya >= yb)
+        return;
+    for (yy = ya; yy < yb; yy++) {
+        ULONG a = ring_addr(xa, yy), n = (ULONG)(xb - xa);
+        const UBYTE *sr = s + (yy - y) * TILE + (xa - x);
+        if (a + n <= RING_N) {
+            if (n == TILE) { /* (whole rows: longwords, the ring row is longword aligned here) */
+                ULONG *d = (ULONG *)(r->mem + a);
+                const ULONG *q = (const ULONG *)sr;
+                d[0] = q[0], d[1] = q[1], d[2] = q[2], d[3] = q[3], d[4] = q[4], d[5] = q[5], d[6] = q[6], d[7] = q[7];
+            } else
+                CopyMem((APTR)sr, r->mem + a, n);
+        } else {
+            CopyMem((APTR)sr, r->mem + a, RING_N - a);
+            CopyMem((APTR)(sr + (RING_N - a)), r->mem, n - (RING_N - a));
+        }
+    }
+    r->chip_writes += (ULONG)(yb - ya);
+    ring_dirty(r, xa, ya, xb, yb);
+}
+#else
 void ring_put_comp(Ring *r, LONG tx, LONG ty, const ULONG *comp, const RClip *c)
 {
     LONG x = tx * TILE, y = ty * TILE, ya = y, yb = y + TILE, w0 = 0, w1 = 2;
@@ -1639,8 +1707,30 @@ void ring_put_comp(Ring *r, LONG tx, LONG ty, const ULONG *comp, const RClip *c)
     }
 }
 
+#endif
+
 /* ---------------------------------------------------------------- plain tiles (comp_plain) */
 
+#ifdef H2_RTG
+/* compose_part for the rows in rows only (each run of rows clipped on its own) */
+static void compose_part_rows(ULONG *c, UWORD id, WORD ox, WORD oy, ULONG rows)
+{
+    WORD y0 = clip_y0, y1 = clip_y1, y = 0;
+    while (y < TILE) {
+        WORD e;
+        if (!(rows >> y & 1)) {
+            y++;
+            continue;
+        }
+        for (e = y; e < TILE && (rows >> e & 1); e++)
+            ;
+        clip_y0 = y, clip_y1 = e;
+        compose_part(c, id, ox, oy);
+        y = e;
+    }
+    clip_y0 = y0, clip_y1 = y1;
+}
+#else
 /* compose_part for the rows in rows only */
 static void compose_part_rows(ULONG *c, UWORD id, WORD ox, WORD oy, ULONG rows)
 {
@@ -1673,6 +1763,8 @@ static void compose_part_rows(ULONG *c, UWORD id, WORD ox, WORD oy, ULONG rows)
     }
 }
 
+#endif
+
 void comp_plain(ULONG *c, LONG tx, LONG ty, ULONG rows, UWORD flags, BOOL (*skip)(UWORD id, LONG tx, LONG ty))
 {
     const SceneTile *t;
@@ -1692,8 +1784,13 @@ void comp_plain(ULONG *c, LONG tx, LONG ty, ULONG rows, UWORD flags, BOOL (*skip
     ground_tile(t->variant, g);
     for (y = 0; y < TILE; y++)
         if (rows >> y & 1)
+#ifdef H2_RTG
+            for (p = 0; p < TILE / 4; p++)
+                c[y * (TILE / 4) + p] = g[y * (TILE / 4) + p];
+#else
             for (p = 0; p < 8; p++)
                 c[p * TILE + y] = g[p * TILE + y];
+#endif
     for (pass = 0; pass < 4; pass++)
         for (k = (ty > 0 ? -1 : 0); k <= 0; k++) {
             const SceneTile *s = &scene[(ty + k) * map_w + tx];

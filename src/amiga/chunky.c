@@ -32,8 +32,10 @@ static const UBYTE *skip_row(const UBYTE *p)
     }
 }
 
-/* colour < 0: the sprite's own pixels; else every opaque pixel that colour. */
-static void sprite(const Chunky *s, const CkClip *c, const SpriteRec *r, WORD x, WORD y, BOOL mirror, WORD colour)
+/* colour < 0: the sprite's own pixels; else every opaque pixel that colour. what: CK_IMAGE and/or
+ * CK_XFORM, the runs drawn. */
+static void sprite(const Chunky *s, const CkClip *c, const SpriteRec *r, WORD x, WORD y, BOOL mirror, WORD colour,
+                   UBYTE what)
 {
     const UBYTE *p;
     WORD cx0 = 0, cy0 = 0, cx1 = s->w, cy1 = s->h, row, h;
@@ -66,7 +68,9 @@ static void sprite(const Chunky *s, const CkClip *c, const SpriteRec *r, WORD x,
                 break;
             u = (WORD)(u + sk);
             n = *p++;
-            if (n < 0x80) {
+            if (n < 0x80 && !(what & CK_IMAGE)) {
+                p += n;
+            } else if (n < 0x80) {
                 /* pixels u .. u + n - 1 at x + u (mirrored: x + w - 1 - u, going left) */
                 if (!mirror) {
                     a = (WORD)(x + u), b = (WORD)(a + n);
@@ -91,7 +95,7 @@ static void sprite(const Chunky *s, const CkClip *c, const SpriteRec *r, WORD x,
                 const UBYTE *t;
                 UBYTE ty = *p++;
                 n = (UBYTE)(n - 0x80);
-                if (ty >= XFORM_FIRST && ty < XFORM_FIRST + XFORM_TABLES && colour < 0) {
+                if (ty >= XFORM_FIRST && ty < XFORM_FIRST + XFORM_TABLES && colour < 0 && (what & CK_XFORM)) {
                     t = h2_xform[ty - XFORM_FIRST];
                     if (!mirror) {
                         a = (WORD)(x + u), b = (WORD)(a + n);
@@ -119,12 +123,17 @@ static void sprite(const Chunky *s, const CkClip *c, const SpriteRec *r, WORD x,
 
 void ck_sprite(const Chunky *s, const CkClip *c, const SpriteRec *r, WORD x, WORD y, BOOL mirror)
 {
-    sprite(s, c, r, x, y, mirror, -1);
+    sprite(s, c, r, x, y, mirror, -1, CK_IMAGE | CK_XFORM);
+}
+
+void ck_sprite_part(const Chunky *s, const CkClip *c, const SpriteRec *r, WORD x, WORD y, BOOL mirror, UBYTE what)
+{
+    sprite(s, c, r, x, y, mirror, -1, what);
 }
 
 void ck_sprite_colour(const Chunky *s, const CkClip *c, const SpriteRec *r, WORD x, WORD y, BOOL mirror, UBYTE colour)
 {
-    sprite(s, c, r, x, y, mirror, colour);
+    sprite(s, c, r, x, y, mirror, colour, CK_IMAGE);
 }
 
 BOOL ck_sprite_hit(const SpriteRec *r, WORD u, WORD v)

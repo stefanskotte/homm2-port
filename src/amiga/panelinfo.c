@@ -8,6 +8,7 @@
 #include "../common/layout.h"
 #include "assets.h"
 #include "dialog.h"
+#include "display.h"
 #include "text.h"
 
 #define TEXT_MAX 48
@@ -159,6 +160,49 @@ static void pre_blit(Canvas *cv, const SpriteRec *r, UWORD bank, UWORD i, WORD x
  * the text's chunky conversion reads and writes every plane byte, slow in chip RAM. */
 static UBYTE *scratch;
 
+#ifdef H2_RTG
+/* RTG: the panels are chunky (planes[k][0], plane_bpr pixels per row) in fast RAM: a field's
+ * background (bg[0], f->bpr pixels per row) is kept, its text drawn on a copy of it straight into
+ * the panel, and the change told to scroll.c (panel_changed). */
+BOOL panelinfo_init(UBYTE *const panel[8], UWORD panel_bpr, UBYTE *const mini[8], UWORD mini_bpr)
+{
+    ULONG total = 0, biggest = 0;
+    UBYTE *m;
+    int i, p;
+    panelinfo_free();
+    for (p = 0; p < 8; p++) {
+        planes[0][p] = panel[0];
+        planes[1][p] = mini ? mini[0] : NULL;
+    }
+    plane_bpr[0] = panel_bpr;
+    plane_bpr[1] = mini_bpr;
+    for (i = 0; i < NFIELDS; i++)
+        if (!defs[i].mini || mini) {
+            total += (ULONG)defs[i].w * defs[i].h;
+            if ((ULONG)defs[i].w * defs[i].h > biggest)
+                biggest = (ULONG)defs[i].w * defs[i].h;
+        }
+    if (!(mem = AllocVec(total + biggest, MEMF_ANY)))
+        return FALSE;
+    scratch = mem + total;
+    for (i = 0, m = mem; i < NFIELDS; i++) {
+        const FieldDef *d = &defs[i];
+        Field *f = &fields[i];
+        if (d->mini && !mini)
+            continue;
+        f->bpr = (UWORD)d->w;
+        f->sx = 0;
+        f->valid = FALSE;
+        f->shown[0] = 0;
+        for (p = 0; p < 8; p++)
+            f->bg[p] = m;
+        f->last = NULL;
+        rect_copy(f->bg, f->bpr, 0, 0, planes[d->mini], plane_bpr[d->mini], d->x, d->y, d->w, d->h);
+        m += (ULONG)d->w * d->h;
+    }
+    return TRUE;
+}
+#else
 BOOL panelinfo_init(UBYTE *const panel[8], UWORD panel_bpr, UBYTE *const mini[8], UWORD mini_bpr)
 {
     ULONG total = 0, biggest = 0;
@@ -204,6 +248,8 @@ BOOL panelinfo_init(UBYTE *const panel[8], UWORD panel_bpr, UBYTE *const mini[8]
     return TRUE;
 }
 
+#endif
+
 void panelinfo_free(void)
 {
     if (mem)
@@ -232,6 +278,32 @@ void panelinfo_invalidate(void)
 
 static int field_budget; /* fields set_field may still draw in this panelinfo_draw_some call */
 
+#ifdef H2_RTG
+static void set_field(int i, const char *s)
+{
+    const FieldDef *d = &defs[i];
+    Field *f = &fields[i];
+    UBYTE *sp[8];
+    int p;
+    if (!mem || !f->bg[0] || (f->valid && !strcmp(f->shown, s)))
+        return;
+    if (field_budget <= 0) {
+        last_ok = FALSE; /* the rest at the next call */
+        return;
+    }
+    field_budget--;
+    for (p = 0; p < 8; p++)
+        sp[p] = scratch;
+    CopyMem(f->bg[0], scratch, (ULONG)f->bpr * d->h);
+    if (*s)
+        text_draw_box(sp, f->bpr, 0, 0, d->w, d->h, s, d->font, d->colour, d->align);
+    rect_copy(planes[d->mini], plane_bpr[d->mini], d->x, d->y, sp, f->bpr, 0, 0, d->w, d->h);
+    panel_changed(planes[d->mini][0], d->x, d->y, d->w, d->h);
+    strncpy(f->shown, s, TEXT_MAX - 1);
+    f->shown[TEXT_MAX - 1] = 0;
+    f->valid = TRUE;
+}
+#else
 static void set_field(int i, const char *s)
 {
     const FieldDef *d = &defs[i];
@@ -277,6 +349,8 @@ static void set_field(int i, const char *s)
     f->shown[TEXT_MAX - 1] = 0;
     f->valid = TRUE;
 }
+
+#endif
 
 /* ---------------------------------------------------------------- formatting */
 
@@ -439,6 +513,67 @@ static void glass_damage(WORD bx, WORD by, WORD w, WORD h)
         dmg_y1 = (WORD)(by + h);
 }
 
+#ifdef H2_RTG
+/* RTG: the status box kept (status_save, chunky), the hourglass drawn over it each frame straight
+ * into the panel: the glass, the crest of the player whose turn it is, the grains. */
+void panelinfo_ai_turn(int colour, unsigned progress, ULONG grains)
+{
+    static Canvas cv;
+    UBYTE *sv[8], *pl[8];
+    const SpriteRec *glass, *cr, *r1, *r2;
+    WORD x, y, gx, gy;
+    UWORD i1, i2;
+    int p;
+    if (!planes[0][0])
+        return;
+    for (p = 0; p < 8; p++)
+        pl[p] = planes[0][0];
+    if (!status_save && !(status_save = AllocVec((ULONG)STATUS_W * STATUS_H, MEMF_ANY)))
+        return;
+    for (p = 0; p < 8; p++)
+        sv[p] = status_save;
+    if (colour < 0) {
+        if (ai_turn) {
+            rect_copy(pl, plane_bpr[0], STATUS_X, STATUS_Y, sv, STATUS_W, 0, 0, STATUS_W, STATUS_H);
+            panel_changed(planes[0][0], STATUS_X, STATUS_Y, STATUS_W, STATUS_H);
+        }
+        ai_turn = FALSE;
+        fields[PF_DATE].valid = fields[PF_DAY].valid = FALSE;
+        last_ok = FALSE;
+        return;
+    }
+    if (!ai_turn) {
+        rect_copy(sv, STATUS_W, 0, 0, pl, plane_bpr[0], STATUS_X, STATUS_Y, STATUS_W, STATUS_H);
+        ai_turn = TRUE;
+    }
+    if (!(glass = rec(BANK_HOURGLAS, 0)))
+        return;
+    for (p = 0; p < 8; p++)
+        cv.plane[p] = planes[0][0];
+    cv.bpr = plane_bpr[0];
+    cv.w = plane_bpr[0];
+    cv.h = STATUS_Y + STATUS_H;
+    x = (WORD)(STATUS_X + (STATUS_W - (WORD)glass->w) / 2);
+    y = (WORD)(STATUS_Y + (STATUS_H - (WORD)glass->h) / 2);
+    rect_copy(pl, plane_bpr[0], STATUS_X, STATUS_Y, sv, STATUS_W, 0, 0, STATUS_W, STATUS_H);
+    canvas_sprite(&cv, BANK_STONBACK, 0, STATUS_X, STATUS_Y, FALSE); /* _drawBackground */
+    canvas_sprite(&cv, BANK_HOURGLAS, 0, x, y, FALSE);
+    if ((cr = rec(BANK_BRCREST, (UWORD)(colour < 6 ? colour : 0))))
+        canvas_blit(&cv, cr, (WORD)(x + 2), (WORD)(y + 2));
+    gx = (WORD)(x + 2 + glass->w - 3), gy = (WORD)(y + 2);
+    /* the grains: 11..20 as they start falling, then 21..30 over and over; then the progress */
+    i1 = (UWORD)(grains < 10 ? 11 + grains % 10 : 21 + grains % 10), i2 = (UWORD)(1 + progress % 10);
+    if ((r1 = rec(BANK_HOURGLAS, i1)))
+        canvas_blit(&cv, r1, (WORD)(gx - (WORD)r1->w - r1->ox), (WORD)(gy + r1->oy));
+    if ((r2 = rec(BANK_HOURGLAS, i2)))
+        canvas_blit(&cv, r2, (WORD)(gx - (WORD)r2->w - r2->ox), (WORD)(gy + r2->oy));
+    panel_changed(planes[0][0], STATUS_X, STATUS_Y, STATUS_W, STATUS_H);
+    (void)glass_damage;
+    (void)glass_grains;
+    (void)glass_planes;
+    (void)status_planes;
+}
+#else
 void panelinfo_ai_turn(int colour, unsigned progress, ULONG grains)
 {
     static Canvas cv;
@@ -556,6 +691,8 @@ void panelinfo_ai_turn(int colour, unsigned progress, ULONG grains)
                   (WORD)(y1 - y0));
     }
 }
+
+#endif
 
 void panelinfo_selftest(int variant)
 {

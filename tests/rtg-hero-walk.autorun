@@ -1,0 +1,5 @@
+FailAt 1000
+CD HOMM2:
+Stack 65536
+scroll-rtg data-rtg MAP=maps/BROKENA.MP2 HEROTEST >HOMM2:out/bench.txt
+Echo >HOMM2:out/done "ok"

@@ -164,9 +164,9 @@ void banks_write_objects_part(Agg *const *aggs, int naggs, const Quant *q, const
 static void put_fog_cell(OutBuf *o, const uint8_t *pix, const uint8_t *kind)
 {
     int y, x, p;
-    if (conv_rtg) { /* chunky: 1024 palette indices, then 1024 PX_* */
+    if (conv_rtg) { /* chunky: 1024 palette indices (a shadow's: its transform), then 1024 PX_* */
         for (x = 0; x < 1024; x++)
-            ob_u8(o, kind[x] == PX_OPAQUE ? pix[x] : 0);
+            ob_u8(o, kind[x] != PX_CLEAR ? pix[x] : 0);
         ob_bytes(o, kind, 1024);
         return;
     }

@@ -116,7 +116,8 @@ UWORD sprite_source(UWORD id);
 BOOL pools_init(ULONG sprite_bytes, ULONG tile_bytes);
 void assets_free(void);
 
-/* Ground tile variant v as 8 planes x 32 rows, one longword per plane row. */
+/* Ground tile variant v as 8 planes x 32 rows, one longword per plane row (RTG: 32 rows of 32
+ * bytes, chunky). */
 void ground_tile(UWORD v, ULONG *out);
 /* The sprite with its data in chip RAM. */
 SpriteRec *sprite_chip(UWORD id);
@@ -141,13 +142,20 @@ extern BOOL load_log;
 /* Called with TRUE as load_data starts reading (the game shows the wait cursor). */
 extern void (*load_wait_hook)(BOOL on);
 
-/* Rows y0..y1 (excluded) of a composite (8 planes of TILE rows) copied. */
+/* Rows y0..y1 (excluded) of a composite (8 planes of TILE rows; RTG: TILE rows of TILE bytes,
+ * chunky) copied. */
 static inline void comp_copy_rows(ULONG *d, const ULONG *s, int y0, int y1)
 {
+#ifdef H2_RTG
+    int k;
+    for (k = y0 * (TILE / 4); k < y1 * (TILE / 4); k++)
+        d[k] = s[k];
+#else
     int p, y;
     for (p = 0; p < 8; p++, d += TILE, s += TILE)
         for (y = y0; y < y1; y++)
             d[y] = s[y];
+#endif
 }
 
 /* A composite's 256 longwords (1 KB) copied: 8 per pass of a small loop (no CopyMemQuick call,

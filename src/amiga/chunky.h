@@ -22,6 +22,11 @@ typedef struct {
 /* Sprite r with its top left at (x, y) (offsets not added), clipped to c (NULL: the surface);
  * mirror: drawn left-right reversed (its top left still at x). */
 void ck_sprite(const Chunky *s, const CkClip *c, const SpriteRec *r, WORD x, WORD y, BOOL mirror);
+/* The same, only its opaque pixels (CK_IMAGE), only its transform pixels (CK_XFORM: shadows,
+ * light), or both. */
+#define CK_IMAGE 1
+#define CK_XFORM 2
+void ck_sprite_part(const Chunky *s, const CkClip *c, const SpriteRec *r, WORD x, WORD y, BOOL mirror, UBYTE what);
 /* The same with every opaque pixel turned into colour (a silhouette). */
 void ck_sprite_colour(const Chunky *s, const CkClip *c, const SpriteRec *r, WORD x, WORD y, BOOL mirror, UBYTE colour);
 /* Whether pixel (u, v) of sprite r is drawn (opaque or a transform), unmirrored. */

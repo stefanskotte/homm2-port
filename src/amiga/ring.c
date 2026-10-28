@@ -9,6 +9,154 @@
 
 #define CUSTOM ((volatile struct Custom *)0xdff000)
 
+#ifdef H2_RTG
+/* ---------------------------------------------------------------- RTG: chunky, in fast RAM */
+#include <string.h>
+
+#include "display.h"
+
+BOOL ring_alloc(Ring *r)
+{
+    memset(r, 0, sizeof *r);
+    if (!(r->mem = AllocVec(RING_N, MEMF_ANY | MEMF_CLEAR)))
+        return FALSE;
+    r->memsize = RING_N;
+    r->plane[0] = r->mem;
+    return TRUE;
+}
+
+void ring_free(Ring *r)
+{
+    FreeVec(r->mem);
+    r->mem = r->plane[0] = NULL;
+}
+
+void ring_dirty(Ring *r, LONG x0, LONG y0, LONG x1, LONG y1)
+{
+    RClip n;
+    int i;
+    if (x0 >= x1 || y0 >= y1)
+        return;
+    n.x0 = (WORD)x0, n.y0 = (WORD)y0, n.x1 = (WORD)x1, n.y1 = (WORD)y1;
+    for (;;) { /* joined with any it touches */
+        BOOL merged = FALSE;
+        for (i = 0; i < r->ndirty; i++) {
+            RClip *d = &r->dirty[i];
+            if (d->x0 <= n.x1 && n.x0 <= d->x1 && d->y0 <= n.y1 && n.y0 <= d->y1) {
+                if (d->x0 < n.x0) n.x0 = d->x0;
+                if (d->y0 < n.y0) n.y0 = d->y0;
+                if (d->x1 > n.x1) n.x1 = d->x1;
+                if (d->y1 > n.y1) n.y1 = d->y1;
+                r->dirty[i] = r->dirty[--r->ndirty];
+                merged = TRUE;
+                break;
+            }
+        }
+        if (!merged)
+            break;
+    }
+    if (r->ndirty == RING_DIRTY_MAX) { /* full: all in one */
+        for (i = 1; i < r->ndirty; i++) {
+            RClip *d = &r->dirty[i];
+            if (d->x0 < r->dirty[0].x0) r->dirty[0].x0 = d->x0;
+            if (d->y0 < r->dirty[0].y0) r->dirty[0].y0 = d->y0;
+            if (d->x1 > r->dirty[0].x1) r->dirty[0].x1 = d->x1;
+            if (d->y1 > r->dirty[0].y1) r->dirty[0].y1 = d->y1;
+        }
+        r->ndirty = 1;
+        if (n.x0 < r->dirty[0].x0) r->dirty[0].x0 = n.x0;
+        if (n.y0 < r->dirty[0].y0) r->dirty[0].y0 = n.y0;
+        if (n.x1 > r->dirty[0].x1) r->dirty[0].x1 = n.x1;
+        if (n.y1 > r->dirty[0].y1) r->dirty[0].y1 = n.y1;
+        return;
+    }
+    r->dirty[r->ndirty++] = n;
+}
+
+void ring_to_screen(Ring *r, LONG mx, LONG my, WORD sx, WORD sy, WORD w, WORD h)
+{
+    while (h > 0) {
+        ULONG a = ring_addr(mx, my);
+        WORD n;
+        if (a + (ULONG)w <= RING_N) {
+            /* rows that fit before the end of the ring, in one write */
+            n = (WORD)((RING_N - a - (ULONG)w) / RING_PX + 1);
+            if (n > h)
+                n = h;
+            display_write(r->mem + a, RING_PX, sx, sy, w, n);
+        } else { /* the row that crosses the end: in two */
+            WORD k = (WORD)(RING_N - a);
+            display_write(r->mem + a, RING_PX, sx, sy, k, 1);
+            display_write(r->mem, RING_PX, (WORD)(sx + k), sy, (WORD)(w - k), 1);
+            n = 1;
+        }
+        my += n, sy = (WORD)(sy + n), h = (WORD)(h - n);
+    }
+}
+
+void ring_flush(Ring *r, LONG vx, LONG vy, WORD w, WORD h)
+{
+    int i;
+    for (i = 0; i < r->ndirty; i++) {
+        const RClip *d = &r->dirty[i];
+        LONG x0 = d->x0 > vx ? d->x0 : vx, y0 = d->y0 > vy ? d->y0 : vy;
+        LONG x1 = d->x1 < vx + w ? d->x1 : vx + w, y1 = d->y1 < vy + h ? d->y1 : vy + h;
+        if (x0 < x1 && y0 < y1)
+            ring_to_screen(r, x0, y0, (WORD)(x0 - vx), (WORD)(y0 - vy), (WORD)(x1 - x0), (WORD)(y1 - y0));
+    }
+    r->ndirty = 0;
+}
+
+/* Rows of w pixels between the ring (map pixel (x, y) on) and lin (bpr bytes apart). */
+void ring_copy_rect(Ring *r, LONG x, LONG y, UWORD wbytes, UWORD h, UBYTE *const lin[8], UWORD bpr, BOOL to_ring)
+{
+    UWORD row;
+    for (row = 0; row < h; row++) {
+        ULONG a = ring_addr(x, y + row), k = wbytes;
+        UBYTE *l = lin[0] + (ULONG)row * bpr;
+        if (a + k > RING_N)
+            k = RING_N - a;
+        if (to_ring) {
+            CopyMem(l, r->mem + a, k);
+            if (k < wbytes)
+                CopyMem(l + k, r->mem, wbytes - k);
+        } else {
+            CopyMem(r->mem + a, l, k);
+            if (k < wbytes)
+                CopyMem(r->mem, l + k, wbytes - k);
+        }
+    }
+    if (to_ring)
+        ring_dirty(r, x, y, x + wbytes, y + h);
+}
+
+void ring_clear(Ring *r, const RClip *c)
+{
+    LONG y;
+    for (y = c->y0; y < c->y1; y++) {
+        ULONG a = ring_addr(c->x0, y), k = (ULONG)(c->x1 - c->x0);
+        if (a + k > RING_N) {
+            memset(r->mem + a, 0, RING_N - a);
+            memset(r->mem, 0, k - (RING_N - a));
+        } else
+            memset(r->mem + a, 0, k);
+    }
+    ring_dirty(r, c->x0, c->y0, c->x1, c->y1);
+}
+
+/* (The blitter's strips: not on RTG.) */
+void ring_tile(Ring *r, WORD x, WORD y, const UWORD *tile, const RClip *c) { (void)r, (void)x, (void)y, (void)tile, (void)c; }
+void ring_sprite(Ring *r, WORD x, WORD y, UWORD w, UWORD h, const UWORD *img, const UWORD *mask, const RClip *c)
+{
+    (void)r, (void)x, (void)y, (void)w, (void)h, (void)img, (void)mask, (void)c;
+}
+void ring_shadow(Ring *r, WORD x, WORD y, UWORD w, UWORD h, const UWORD *mask, const RClip *c)
+{
+    (void)r, (void)x, (void)y, (void)w, (void)h, (void)mask, (void)c;
+}
+
+#else
+
 #define USE_A 0x0800
 #define USE_B 0x0400
 #define USE_C 0x0200
@@ -362,3 +510,4 @@ void ring_copy_rect(Ring *r, LONG x, LONG y, UWORD wbytes, UWORD h, UBYTE *const
         }
     }
 }
+#endif

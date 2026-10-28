@@ -1133,6 +1133,7 @@ BOOL fs_open(const char *dir, const UBYTE *pal_rgb, BOOL pointer)
     use_pointer = pointer;
 #ifdef H2_RTG
     display_pointer_show(pointer);
+    display_claim();
 #endif
     npend[0] = npend[1] = 0;
     q_head = q_tail = 0;

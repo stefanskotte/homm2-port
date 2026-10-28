@@ -38,7 +38,8 @@ per row:  { u8 skip, u8 n, then n pixel bytes }...  ending with u8 0xFF
           skip 0xFE, then n: n shadow pixels (darkened through the shadow table)
 ```
 
-`mask` and `shadow` are `NO_DATA`. Mirrored drawing walks each run backwards.
+`mask` holds the runs' length in bytes, `shadow` is `NO_DATA`. Mirrored drawing walks each run
+backwards.
 
 ## Order of work
 
@@ -46,7 +47,11 @@ per row:  { u8 skip, u8 n, then n pixel bytes }...  ending with u8 0xFF
 2. Converter `-t rtg`; the RTG display; the full-screen layer (fscreen), text, dialogs,
    pointer: the main menu on RTG. Done (`make convert-rtg build/hd/scroll-rtg`,
    tests/rtg-start.autorun on emu/a1200-040-rtg.uae).
-3. Adventure map: composer, card-blitter scrolling, panel, radar, movers, fog.
+3. Adventure map: composer, card-blitter scrolling, panel, radar, movers, fog. Done: the ring
+   is chunky in fast RAM and notes what changes (ring_dirty); each frame the card scrolls the map
+   band by the view's move and gets the strips that came into view and the changed rectangles
+   (tests/rtg-scroll.autorun, rtg-hero-walk.autorun, rtg-menu.autorun). Not yet: the mover-free
+   layers (mapcomp.c compose_layered; tiles near movers are composed the long way).
 4. Hero, castle, kingdom and the other full screens.
 5. Battle.
 6. Videos (Smacker straight from the CD data, or chunky CDXL), the installer's target choice,

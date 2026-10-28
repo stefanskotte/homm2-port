@@ -7,6 +7,7 @@
 #include "../common/layout.h"
 #include "assets.h"
 #include "dialog.h"
+#include "display.h"
 #include "text.h"
 
 #define LIST_X 176 /* panel picture coordinates of the hero column (src/conv/ui.c icons()) */
@@ -41,6 +42,40 @@ void panellist_invalidate(void)
     shown_ok = FALSE;
 }
 
+#ifdef H2_RTG
+/* RTG: the panel is chunky in fast RAM (planes[0], bpr pixels per row). save: the two columns as
+ * the converter left them, then fcv's pixels (save_bpr pixels per row); restore() and flush()
+ * take byte columns of 8 pixels as on AGA, flush() copies to the panel and tells scroll.c. */
+BOOL panellist_init(UBYTE *const planes[8], UWORD bpr, UWORD height)
+{
+    int p;
+    UWORD y;
+    for (p = 0; p < 8; p++)
+        cv.plane[p] = planes[0];
+    cv.bpr = bpr;
+    cv.w = bpr;
+    cv.h = height;
+    save_bpr = (CASTLE_DX + COL_W) + 8;
+    save_h = LIST_SLOTS * SLOT_H;
+    if (!(save = AllocVec((ULONG)save_bpr * save_h * 2 + (ULONG)BASE_BYTES * LIST_SLOTS, MEMF_ANY)))
+        return FALSE;
+    base = save + (ULONG)save_bpr * save_h * 2;
+    for (p = 0; p < LIST_SLOTS; p++)
+        base_port[p] = -1;
+    for (y = 0; y < save_h; y++)
+        CopyMem(planes[0] + (ULONG)(LIST_Y + y) * bpr + LX, save + (ULONG)y * save_bpr, save_bpr);
+    shown = save + (ULONG)save_bpr * save_h;
+    CopyMem(save, shown, (ULONG)save_bpr * save_h);
+    for (p = 0; p < 8; p++)
+        fcv.plane[p] = shown;
+    fcv.bpr = save_bpr;
+    fcv.w = save_bpr;
+    fcv.h = save_h;
+    fcv.mem = NULL;
+    shown_ok = FALSE;
+    return TRUE;
+}
+#else
 BOOL panellist_init(UBYTE *const planes[8], UWORD bpr, UWORD height)
 {
     int p;
@@ -72,6 +107,8 @@ BOOL panellist_init(UBYTE *const planes[8], UWORD bpr, UWORD height)
     return TRUE;
 }
 
+#endif
+
 void panellist_free(void)
 {
     FreeVec(save);
@@ -88,8 +125,15 @@ static UBYTE marker_colour(void)
     UBYTE c = 0;
     if (have && !memcmp(known, pal + 18 * 3, 3)) /* (the palette does not change: once) */
         return kc;
+#ifdef H2_RTG /* the original palette, but its cycling entries */
+    for (i = 0; i < 256; i++) {
+        LONG r = pal[i * 3] - 0xA0, g = pal[i * 3 + 1] - 0xE0, b = pal[i * 3 + 2] - 0xE0;
+        if ((i >= 214 && i < 222) || (i >= 231 && i < 236) || (i >= 238 && i < 242))
+            continue;
+#else
     for (i = 18; i < 120; i++) {
         LONG r = pal[i * 3] - 0xA0, g = pal[i * 3 + 1] - 0xE0, b = pal[i * 3 + 2] - 0xE0;
+#endif
         ULONG d = (ULONG)(r * r + g * g + b * b);
         if (d < best)
             best = d, c = (UBYTE)i;
@@ -111,6 +155,35 @@ static void marker(WORD x, WORD y)
     rect_fill(fcv.plane, fcv.bpr, (WORD)(x + MARK_W - 1), y, 1, MARK_H, c);
 }
 
+#ifdef H2_RTG
+static void restore(UWORD b0, UWORD nb, UWORD y0, UWORD h)
+{
+    UWORD y;
+    for (y = y0; y < y0 + h; y++)
+        CopyMem(save + (ULONG)y * save_bpr + b0 * 8, fcv.plane[0] + (ULONG)y * save_bpr + b0 * 8, (ULONG)nb * 8);
+}
+
+static void flush(UWORD b0, UWORD nb, UWORD y0, UWORD h)
+{
+    UWORD y;
+    for (y = y0; y < y0 + h; y++)
+        CopyMem(fcv.plane[0] + (ULONG)y * save_bpr + b0 * 8, cv.plane[0] + (ULONG)(LIST_Y + y) * cv.bpr + LX + b0 * 8, (ULONG)nb * 8);
+    panel_changed(cv.plane[0], (WORD)(LX + b0 * 8), (WORD)(LIST_Y + y0), (WORD)(nb * 8), (WORD)h);
+}
+
+static void keep_base(int i, BOOL save_it)
+{
+    UBYTE *b = base + (ULONG)i * BASE_BYTES;
+    UWORD y;
+    for (y = (UWORD)(i * SLOT_H); y < (UWORD)(i * SLOT_H + SLOT_H); y++, b += COL_W) {
+        UBYTE *t = fcv.plane[0] + (ULONG)y * save_bpr;
+        if (save_it)
+            CopyMem(t, b, COL_W);
+        else
+            CopyMem(b, t, COL_W);
+    }
+}
+#else
 /* Bytes b0..b0+nb of rows y0..y0+h of fcv: as the converter left them, and to the panel
  * where they changed (all when !shown_ok). */
 static void restore(UWORD b0, UWORD nb, UWORD y0, UWORD h)
@@ -185,6 +258,8 @@ static void keep_base(int i, BOOL save_it)
                 t[0] = ((ULONG *)b)[0], t[1] = ((ULONG *)b)[1];
         }
 }
+
+#endif
 
 static void draw_hero(const ListHero *h, WORD x, WORD y, int slot)
 {

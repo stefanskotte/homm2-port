@@ -135,6 +135,10 @@ struct Window *display_window(void);
 /* The RTG build (rtgdisplay.c, docs/rtg.md): a graphics card's 640x480x8 screen. The copper
  * functions above do nothing there; the game writes chunky rectangles instead. */
 struct RastPort *display_rp(void);
+/* Who draws the whole screen: each screen that takes it over claims it (a new number); one that
+ * finds display_epoch() changed since its claim draws everything again (the map after a castle). */
+ULONG display_claim(void);
+ULONG display_epoch(void);
 /* Rows of w pixels (pitch bytes apart) from src to (x, y) of the screen. */
 void display_write(const UBYTE *src, ULONG pitch, WORD x, WORD y, WORD w, WORD h);
 /* The screen's [x0, x1) x [y0, y1) moved by (-dx, -dy) on the card (ScrollRaster's sense); the
@@ -149,6 +153,10 @@ void display_pointer_set(const UBYTE *pix, const UBYTE *opaque, UWORD w, UWORD h
 void display_pointer_move(WORD x, WORD y);
 void display_pointer_show(BOOL on);
 void display_pointer_update(void);
+/* The adventure map's panel picture whose plane 0 is plane0 changed in (x, y, w, h), plane
+ * pixels: scroll.c writes that to the screen with its next frame (panelinfo.c, panellist.c
+ * call it). */
+void panel_changed(const UBYTE *plane0, WORD x, WORD y, WORD w, WORD h);
 #endif
 
 #endif
