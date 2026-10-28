@@ -5937,8 +5937,27 @@ static BOOL game_open(BOOL fresh, LONG *vx, LONG *vy, int mode)
         PutStr("scroll: not enough fast memory for the map composites\n");
         return FALSE;
     }
-    Printf("map memory: %ld KB fast free with the world loaded; the scene %ld KB, the composites %ld KB, the heroes and monsters %ld KB\n",
+    {
+        /* the banks cut down to what the map uses: the monsters' idle frames (asked for as
+         * they show) first, for every kind on the map */
+        static UBYTE seen[256];
+        ULONG k, saved;
+        memset(seen, 0, sizeof seen);
+        for (k = 0; mon_tile && k < (ULONG)(nmovers - HERO_MOVERS); k++)
+            if (mon_id[k] != 0xFF && !seen[mon_id[k]]) {
+                UWORD f;
+                seen[mon_id[k]] = 1;
+                for (f = 0; f < 7; f++)
+                    sprite_id(ICN_MINIMON, (unsigned)mon_id[k] * 9 + f);
+            }
+        saved = banks_pack();
+        if (load_log)
+            Printf("map: the graphics banks cut down to the sprites in use, %ld KB of fast RAM saved\n", saved / 1024);
+    }
+    Printf("map memory: %ld KB fast free with the world loaded; the scene %ld KB, the composites %ld KB, the heroes and monsters %ld KB (less what the banks' cut saved)\n",
            f_open / 1024, (LONG)(f_open - f_scene) / 1024, (LONG)(f_scene - f_comp) / 1024, (LONG)(f_comp - AvailMem(MEMF_FAST)) / 1024);
+    if (load_log)
+        bank_usage_log();
     Printf("map %ldx%ld; chip free %ld KB after allocation (ring at $%08lx, panel $%08lx, mini $%08lx), fast free %ld KB (largest %ld KB)\n",
            (LONG)map_w, (LONG)map_h, AvailMem(MEMF_CHIP) / 1024, (ULONG)ring.plane[0], (ULONG)panel.plane[0], (ULONG)mini.plane[0],
            AvailMem(MEMF_FAST) / 1024, AvailMem(MEMF_FAST | MEMF_LARGEST) / 1024);

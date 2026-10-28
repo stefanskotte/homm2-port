@@ -80,6 +80,11 @@ void file_cache_room(ULONG size);
 void log_sync(void);
 /* exec's free memory lists checked; the first damage found logged (with where). */
 BOOL mem_check(const char *where);
+/* The log: the loaded graphics banks' sizes and the parts of them in use. */
+void bank_usage_log(void);
+/* The map's graphics banks cut down to the sprites asked for so far (the rest loads the bank
+ * again if it is asked for later); the movers' banks are left. The bytes saved. */
+ULONG banks_pack(void);
 /* Called by mem_check's report with the damaged chunk's address (the battle: where in its
  * buffers the bytes found there come from). */
 extern void (*mem_damage_hook)(ULONG at);

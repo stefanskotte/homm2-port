@@ -38,6 +38,9 @@ static UBYTE *bank[BANK_COUNT]; /* graphics banks (<ICN>.obj) by bank number, lo
  * only when more memory is free (not on every sprite asked for: a dialog asks for its pieces
  * many times a frame, and each failure was a read attempt and a log line written to disk). */
 static ULONG bank_failed[BANK_COUNT];
+/* bank_pack: a bank's sprites in use, copied out of it into a block of their own (the bank
+ * freed). A sprite asked for later loads the bank again; both are freed with the scene. */
+static UBYTE *packed[BANK_COUNT];
 static UWORD *id_of;            /* [BANK_COUNT][256]: sprite id + 1 */
 static UWORD *src_of;           /* per sprite id: bank << 8 | image index */
 static char bank_dir[128];
@@ -670,6 +673,69 @@ static LONG sprite_for(const char *dir, unsigned t, unsigned i)
     return nsprites - 1;
 }
 
+/* Bank t's sprites asked for so far into a block of their own, the bank freed, if that saves at
+ * least 15% of it. Each sprite's data keeps its place within a longword and 4 bytes after it
+ * (the drawing reads up to 4 bytes past a row's last column). */
+static ULONG bank_pack(unsigned t)
+{
+    ULONG k, size = 4, len = ((ULONG *)bank[t])[-1] - 4, at;
+    UBYTE *blk;
+    for (k = 0; k < nsprites; k++)
+        if (src_of[k] >> 8 == t && sprites[k].len)
+            size += 3 + sprites[k].len + 4;
+    if (size > len - len / 7 || !(blk = AllocVec(size, MEMF_ANY)))
+        return 0;
+    for (k = 0, at = 0; k < nsprites; k++)
+        if (src_of[k] >> 8 == t) {
+            SpriteRec *r = &sprites[k];
+            if (!r->len) {
+                r->fast = blk;
+                continue;
+            }
+            at += ((ULONG)r->fast - (ULONG)(blk + at)) & 3;
+            CopyMem(r->fast, blk + at, r->len);
+            r->fast = blk + at;
+            at += r->len + 4;
+        }
+    FreeVec(bank[t]);
+    bank[t] = NULL;
+    packed[t] = blk;
+    sprite_pool.gen++; /* (the chip copies are of the same data, but by address) */
+    return len - size;
+}
+
+/* All loaded banks packed (bank_pack) but the movers' (heroes, boats, flags, shadows: their
+ * frames are asked for as they show). The bytes saved. */
+ULONG banks_pack(void)
+{
+    ULONG saved = 0;
+    unsigned t;
+    for (t = 0; t < BANK_COUNT; t++)
+        if (bank[t] && !packed[t] && bank_icn_name(t) && !strstr(bank_icn_name(t), "32") &&
+            strcmp(bank_icn_name(t), "BOATSHAD"))
+            saved += bank_pack(t);
+    return saved;
+}
+
+/* The log: each loaded bank's size and how much of it the sprites asked for so far use. */
+void bank_usage_log(void)
+{
+    static ULONG used[BANK_COUNT];
+    ULONG k, all = 0, all_used = 0;
+    unsigned t;
+    memset(used, 0, sizeof used);
+    for (k = 0; k < nsprites; k++)
+        used[src_of[k] >> 8] += sprites[k].len + 24;
+    for (t = 0; t < BANK_COUNT; t++)
+        if (bank[t]) {
+            ULONG len = ((ULONG *)bank[t])[-1] - 4; /* AllocVec's size */
+            all += len, all_used += used[t];
+            Printf("bank %s: %ld KB, %ld KB used (%ld%%)\n", (ULONG)bank_icn_name(t), len / 1024, used[t] / 1024,
+                   len ? (LONG)(used[t] * 100 / len) : 0L);
+        }
+    Printf("banks: %ld KB loaded, %ld KB used\n", all / 1024, all_used / 1024);
+}
+
 UWORD sprite_source(UWORD id)
 {
     return id < nsprites ? src_of[id] : 0;
@@ -759,7 +825,8 @@ void scene_free(void)
     map_w = map_h = 0;
     for (t = 0; t < BANK_COUNT; t++) {
         FreeVec(bank[t]);
-        bank[t] = NULL;
+        FreeVec(packed[t]);
+        bank[t] = packed[t] = NULL;
         bank_failed[t] = 0;
     }
     if (sprites)
@@ -778,7 +845,8 @@ void assets_free(void)
     int t;
     for (t = 0; t < BANK_COUNT; t++) {
         FreeVec(bank[t]);
-        bank[t] = NULL;
+        FreeVec(packed[t]);
+        bank[t] = packed[t] = NULL;
         bank_failed[t] = 0;
     }
     if (ground_hflip) {
