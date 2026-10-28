@@ -16,7 +16,8 @@ typedef struct {
     int16_t ox, oy;
     uint16_t w, h;
     uint8_t flags;
-    uint8_t *pix;  /* w*h original palette indices (valid where kind == PX_OPAQUE) */
+    uint8_t *pix;  /* w*h original palette indices where kind == PX_OPAQUE; where PX_SHADOW the
+                    * transform: darkening 2 (strong) .. 5 (light); RTG target also lightening 6..9 */
     uint8_t *kind; /* w*h PX_* classes */
 } Sprite;
 

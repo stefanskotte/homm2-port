@@ -21,14 +21,19 @@
 
 #define FS_W 640
 #define FS_H 480
+#ifdef H2_RTG
+#define FS_PROW 80 /* RTG: chunky, FS_LINE = 640 bytes per row (one per pixel) */
+#else
 #define FS_PROW 88 /* bytes per plane row: the 704 pixels the display fetches */
+#endif
 #define FS_LINE (8 * FS_PROW)
 
 typedef struct {
     WORD x0, y0, x1, y1; /* half open */
 } FsRect;
 
-/* An interleaved bitmap in fast RAM: row y of plane p at base + y * 8 * prow + p * prow. */
+/* An interleaved bitmap in fast RAM: row y of plane p at base + y * 8 * prow + p * prow.
+ * RTG: chunky, pixel (x, y) at base + y * 8 * prow + x. */
 typedef struct {
     UBYTE *mem, *base;
     UWORD prow, w, h;

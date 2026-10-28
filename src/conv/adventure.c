@@ -29,7 +29,9 @@ static void write_tan(const uint8_t *pal6, const Quant *q, const char *(*outpath
 {
     uint8_t out[256];
     int c, o;
-    for (c = 0; c < 256; c++) {
+    for (c = 0; c < 256 && conv_rtg; c++) /* the original palette: the table as it is */
+        out[c] = tan_table[c];
+    for (c = 0; c < 256 && !conv_rtg; c++) {
         int best = -1;
         long bd = 0;
         for (o = 0; o < 256; o++) {
@@ -58,6 +60,8 @@ void adventure_write(Agg *const *aggs, int naggs, const uint8_t *pal6, const Qua
                                         "MISC12",   "LETTER4",  "LETTER6",  "LETTER12", "VWFLAG4",  "VWFLAG6",  "VWFLAG12",
                                         "APANBKG",  "APANEL" };
     unsigned long bytes = 0;
+    if (conv_rtg) /* the mouse pointers: the RTG game draws them (the AGA one has pointer.bin) */
+        bytes += icn_write_obj(aggs, naggs, q, "ADVMCO", outpath);
     unsigned i;
     for (i = 0; i < sizeof icns / sizeof *icns; i++)
         bytes += icn_write_obj(aggs, naggs, q, icns[i], outpath);

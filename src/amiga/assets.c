@@ -604,6 +604,25 @@ BOOL load_install(const char *dir)
     return TRUE;
 }
 
+void sprite_rec(SpriteRec *r, const UBYTE *rec, UBYTE *blob)
+{
+    r->ox = (WORD)be16(rec);
+    r->oy = (WORD)be16(rec + 2);
+    r->w = be16(rec + 4);
+    r->h = be16(rec + 6);
+    r->frames = rec[8] & 0x1F;
+    r->srow = (UWORD)(((r->w + 15) >> 4) * 2);
+    r->fast = blob;
+    r->img = be32(rec + 12);
+#ifdef H2_RTG
+    r->len = r->img != NO_DATA ? be32(rec + 16) : 0;
+    r->mask = r->shadow = NO_DATA;
+#else
+    r->mask = r->img != NO_DATA ? be32(rec + 16) : NO_DATA;
+    r->shadow = be32(rec + 20);
+#endif
+}
+
 /* The sprite id for ICN type t, image index i, loading its bank on first use; -1 if none. */
 static LONG sprite_for(const char *dir, unsigned t, unsigned i)
 {
@@ -651,6 +670,13 @@ static LONG sprite_for(const char *dir, unsigned t, unsigned i)
     img = be32(rec + 12);
     mask = be32(rec + 16);
     shadow = be32(rec + 20);
+#ifdef H2_RTG
+    /* the RTG bank: one run stream (img), its length in the mask field */
+    (void)srow, (void)h;
+    if (img != NO_DATA)
+        start = img, end = img + mask;
+    shadow = NO_DATA;
+#else
     /* Image, mask and shadow are stored back to back: find the span holding them. */
     if (img != NO_DATA) {
         start = img;
@@ -661,11 +687,16 @@ static LONG sprite_for(const char *dir, unsigned t, unsigned i)
             start = shadow;
         end = shadow + srow * h;
     }
+#endif
     if (start == NO_DATA)
         start = end = 0; /* fully transparent, or only lightening, which is dropped */
     r->fast = (UBYTE *)b + 8 + be16(b + 4) * 24UL + 4 + start;
     r->img = img != NO_DATA ? img - start : NO_DATA;
+#ifdef H2_RTG
+    r->mask = NO_DATA;
+#else
     r->mask = img != NO_DATA ? mask - start : NO_DATA;
+#endif
     r->shadow = shadow != NO_DATA ? shadow - start : NO_DATA;
     r->len = end - start;
     id_of[t * 256 + i] = (UWORD)(++nsprites);

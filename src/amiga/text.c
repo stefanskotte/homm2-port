@@ -22,7 +22,9 @@ static ULONG bank_len;
 static UWORD nfonts, ncolours, nshades;
 static const UBYTE *shadow_tab, *colour_tab;
 static Font fonts[MAX_FONTS];
+#ifndef H2_RTG
 static UBYTE row[MAX_ROW_PX] __attribute__((aligned(4))); /* longword access in p2c, c2p */
+#endif
 
 static UWORD be16(const UBYTE *p) { return (UWORD)((p[0] << 8) | p[1]); }
 static ULONG be32(const UBYTE *p) { return ((ULONG)be16(p) << 16) | be16(p + 2); }
@@ -97,6 +99,7 @@ UWORD text_width(const char *s, int font)
 
 UWORD text_height(int font) { return font < nfonts ? fonts[font].height : 0; }
 
+#ifndef H2_RTG
 /* Plane bytes [off, off + nb) of one row as chunky pixels in row[], and back: per 8 pixels
  * one transpose, planes 7..0 as the rows. */
 static void p2c(UBYTE *const plane[8], ULONG off, UWORD nb)
@@ -123,7 +126,87 @@ static void c2p(UBYTE *const plane[8], ULONG off, UWORD nb)
         plane[3][off] = (UBYTE)(y >> 24), plane[2][off] = (UBYTE)(y >> 16), plane[1][off] = (UBYTE)(y >> 8), plane[0][off] = (UBYTE)y;
     }
 }
+#endif
 
+#ifdef H2_RTG
+/* RTG: plane[0] is a chunky surface, bpr its bytes (pixels) per row. */
+void text_draw_clip(UBYTE *const plane[8], UWORD bpr, const TextClip *c, WORD x, WORD y, const char *s, int font,
+                    int colour)
+{
+    const UBYTE *map;
+    const Font *f;
+    WORD x0, x1;
+    if (font >= nfonts || colour >= ncolours)
+        return;
+    f = &fonts[font];
+    map = colour_tab + (ULONG)colour * nshades;
+    x0 = c->x0 > 0 ? c->x0 : 0;
+    x1 = c->x1 < (WORD)bpr ? c->x1 : (WORD)bpr;
+    for (; *s; s++) {
+        const UBYTE *g = glyph(f, (UBYTE)*s), *pix;
+        WORD gx = (WORD)(x + (BYTE)g[2]), gy = (WORD)(y + (BYTE)g[3]), w = g[0], h = g[1], u, v, u0, u1;
+        x += g[4];
+        if (!w || !h || gx >= x1 || gx + w <= x0)
+            continue;
+        u0 = x0 - gx > 0 ? (WORD)(x0 - gx) : 0;
+        u1 = x1 - gx < w ? (WORD)(x1 - gx) : w;
+        pix = bank + be32(g + 8);
+        for (v = 0; v < h; v++) {
+            WORD yy = (WORD)(gy + v);
+            const UBYTE *sp = pix + (ULONG)v * w;
+            UBYTE *d;
+            if (yy < c->y0 || yy >= c->y1 || yy < 0)
+                continue;
+            d = plane[0] + (ULONG)yy * bpr + gx;
+            for (u = u0; u < u1; u++) {
+                UBYTE k = sp[u];
+                if (k)
+                    d[u] = k == 1 ? shadow_tab[d[u]] : map[k];
+            }
+        }
+    }
+}
+
+void text_draw(UBYTE *const plane[8], UWORD bpr, WORD x, WORD y, const char *s, int font, int colour)
+{
+    TextClip c = { 0, 0, (WORD)bpr, 0x7FFF };
+    text_draw_clip(plane, bpr, &c, x, y, s, font, colour);
+}
+
+void rect_fill(UBYTE *const plane[8], UWORD bpr, WORD x, WORD y, WORD w, WORD h, UBYTE colour)
+{
+    UBYTE *d;
+    if (x < 0)
+        w = (WORD)(w + x), x = 0;
+    if (y < 0)
+        h = (WORD)(h + y), y = 0;
+    if (x + w > (WORD)bpr)
+        w = (WORD)(bpr - x);
+    if (w <= 0 || h <= 0)
+        return;
+    for (d = plane[0] + (ULONG)y * bpr + x; h > 0; h--, d += bpr)
+        memset(d, colour, (ULONG)w);
+}
+
+void rect_copy(UBYTE *const dst[8], UWORD dbpr, WORD dx, WORD dy, UBYTE *const src[8], UWORD sbpr, WORD sx, WORD sy,
+               WORD w, WORD h)
+{
+    const UBYTE *s;
+    UBYTE *d;
+    if (dx < 0) w += dx, sx -= dx, dx = 0;
+    if (sx < 0) w += sx, dx -= sx, sx = 0;
+    if (dy < 0) h += dy, sy -= dy, dy = 0;
+    if (sy < 0) h += sy, dy -= sy, sy = 0;
+    if (dx + w > (WORD)dbpr) w = (WORD)(dbpr - dx);
+    if (sx + w > (WORD)sbpr) w = (WORD)(sbpr - sx);
+    if (w <= 0 || h <= 0)
+        return;
+    s = src[0] + (ULONG)sy * sbpr + sx;
+    d = dst[0] + (ULONG)dy * dbpr + dx;
+    for (; h > 0; h--, s += sbpr, d += dbpr)
+        memmove(d, s, (ULONG)w);
+}
+#else
 void text_draw_clip(UBYTE *const plane[8], UWORD bpr, const TextClip *c, WORD x, WORD y, const char *s, int font,
                     int colour)
 {
@@ -203,6 +286,7 @@ void text_draw(UBYTE *const plane[8], UWORD bpr, WORD x, WORD y, const char *s, 
     TextClip c = { 0, 0, (WORD)(bpr * 8), 0x7FFF };
     text_draw_clip(plane, bpr, &c, x, y, s, font, colour);
 }
+#endif
 
 void text_draw_box(UBYTE *const plane[8], UWORD bpr, WORD x, WORD y, WORD w, WORD h, const char *s, int font,
                    int colour, int align)
@@ -213,6 +297,7 @@ void text_draw_box(UBYTE *const plane[8], UWORD bpr, WORD x, WORD y, WORD w, WOR
 }
 
 /* ---------------------------------------------------------------- rectangles */
+#ifndef H2_RTG
 
 /* Clip a span to [0, limit): FALSE if nothing is left. */
 static BOOL clip_span(WORD *a, WORD *len, WORD limit)
@@ -312,3 +397,4 @@ void rect_copy(UBYTE *const dst[8], UWORD dbpr, WORD dx, WORD dy, UBYTE *const s
             }
         }
 }
+#endif

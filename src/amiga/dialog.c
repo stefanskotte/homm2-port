@@ -6,6 +6,7 @@
 
 #include "../common/layout.h"
 #include "assets.h"
+#include "chunky.h"
 #include "text.h"
 
 #define BOX_W 244       /* fheroes2 boxAreaWidthPx */
@@ -42,6 +43,20 @@ static WORD max3(WORD a, WORD b, WORD c)
     return a > b ? (a > c ? a : c) : (b > c ? b : c);
 }
 
+#ifdef H2_RTG
+/* Rows sy0..sy1 of a sprite with its top left at (x, y) of the canvas (chunky: plane[0], bpr
+ * bytes per row), its own offsets ignored; clipped. */
+static void blit_rows(Canvas *cv, const SpriteRec *r, WORD x, WORD y, WORD sy0, WORD sy1)
+{
+    Chunky c;
+    CkClip k;
+    if (!r)
+        return;
+    c.base = cv->plane[0], c.pitch = cv->bpr, c.w = (WORD)cv->w, c.h = (WORD)cv->h;
+    k.x0 = 0, k.y0 = y, k.x1 = (WORD)cv->w, k.y1 = (WORD)(y + sy1 - sy0);
+    ck_sprite(&c, &k, r, x, (WORD)(y - sy0), FALSE);
+}
+#else
 /* 8 bits of a bit row of n bytes from bit off (any value; outside reads as 0). */
 static inline UBYTE bits8(const UBYTE *row, LONG n, LONG off)
 {
@@ -202,6 +217,8 @@ static void blit_rows(Canvas *cv, const SpriteRec *r, WORD x, WORD y, WORD sy0, 
     }
 }
 
+#endif
+
 static void blit(Canvas *cv, const SpriteRec *r, WORD x, WORD y)
 {
     if (r)
@@ -280,7 +297,11 @@ BOOL dialog_layout(Dialog *d, const DlgSpec *s, WORD screen_h)
 
     d->cv.w = (UWORD)(((lw + rw) + 8 + 15) & ~15); /* room to align x to a byte */
     d->cv.h = (UWORD)(top + middle + bottom);
+#ifdef H2_RTG
+    d->cv.bpr = d->cv.w; /* chunky: a byte per pixel */
+#else
     d->cv.bpr = (UWORD)(d->cv.w / 8);
+#endif
     d->x = (WORD)(((640 - WINDOW_W) / 2 - (lw - WINDOW_W / 2)) & ~7);
     d->y = (WORD)((screen_h - (WORD)d->cv.h) / 2);
     if (d->y < 0)
@@ -307,11 +328,18 @@ BOOL dialog_layout(Dialog *d, const DlgSpec *s, WORD screen_h)
         d->button_x[1] = (WORD)(d->area_x + BOX_W - 10 - d->button_w);
     }
 
+#ifdef H2_RTG
+    d->cv.mem = AllocVec((ULONG)d->cv.bpr * d->cv.h, MEMF_ANY | MEMF_CLEAR);
+    if (!d->cv.mem)
+        return FALSE;
+    d->cv.plane[0] = d->cv.mem;
+#else
     d->cv.mem = AllocVec((ULONG)d->cv.bpr * d->cv.h * 8, MEMF_ANY | MEMF_CLEAR);
     if (!d->cv.mem)
         return FALSE;
     for (i = 0; i < 8; i++)
         d->cv.plane[i] = d->cv.mem + (ULONG)i * d->cv.bpr * d->cv.h;
+#endif
     return TRUE;
 }
 

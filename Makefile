@@ -95,6 +95,19 @@ build/hd/scroll: $(call prof_objs,$(SCROLL_SRC)) $(AMIGA_H) $(PROF_STAMP)
 	@mkdir -p $(dir $@)
 	$(CC68) $(CFLAGS68) $(call prof_map,$@) -o $@ $(call prof_objs,$(SCROLL_SRC))
 
+# The RTG build (docs/rtg.md): the same sources with -DH2_RTG, rtgdisplay.c instead of display.c,
+# and the chunky drawing. Data: h2conv -t rtg (make convert-rtg).
+SCROLL_RTG_SRC := $(filter-out src/amiga/display.c,$(SCROLL_SRC)) src/amiga/rtgdisplay.c src/amiga/chunky.c
+build/hd/scroll-rtg: $(SCROLL_RTG_SRC) $(AMIGA_H) src/common/xform.h
+	@mkdir -p $(dir $@)
+	$(CC68) $(CFLAGS68) -DH2_RTG -o $@ $(SCROLL_RTG_SRC)
+
+# The RTG data from orig/gog, with the AGA install's sound and music next to it.
+convert-rtg: build/host/h2conv
+	mkdir -p build/hd/data-rtg
+	build/host/h2conv -t rtg orig/gog build/hd/data-rtg
+	cp build/hd/data/sfx.bin build/hd/data-rtg/ && rm -rf build/hd/data-rtg/music && cp -R build/hd/data/music build/hd/data-rtg/
+
 # The launcher, the installed "Heroes2": the loading picture at once, then Heroes2.game (scroll).
 build/hd/Heroes2: src/amiga/launch.c src/common/version.h
 	@mkdir -p $(dir $@)

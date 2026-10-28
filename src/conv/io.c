@@ -125,3 +125,5 @@ uint8_t *load_file(const char *path, size_t *len)
     *len = (size_t)n;
     return p;
 }
+
+int conv_rtg;

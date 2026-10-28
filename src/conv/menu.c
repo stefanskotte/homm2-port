@@ -42,9 +42,11 @@ static int ivy_quant(const Quant *q, Quant *out)
     *out = *q;
     for (i = 0; i < 256; i++) {
         int best = Q_FIRST_FREE, bd = 1 << 30;
-        for (j = Q_FIRST_FREE; j < Q_BASE; j++) {
+        for (j = conv_rtg ? 0 : Q_FIRST_FREE; j < (conv_rtg ? 256 : Q_BASE); j++) {
             int dr = q->rgb[j][0] - s.pal[i * 3], dg = q->rgb[j][1] - s.pal[i * 3 + 1], db = q->rgb[j][2] - s.pal[i * 3 + 2];
             int d = 3 * dr * dr + 4 * dg * dg + 2 * db * db;
+            if (conv_rtg && quant_is_cycle(j))
+                continue;
             if (d < bd)
                 bd = d, best = j;
         }

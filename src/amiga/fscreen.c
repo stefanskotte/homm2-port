@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "../common/layout.h"
+#include "chunky.h"
 #include "display.h"
 #include "pointer.h"
 #include "text.h"
@@ -44,7 +45,9 @@ static UBYTE *null_sprite;
 static UWORD *blank_mem;
 static FsSurf comp, back_surf;
 static int back;
+#ifndef H2_RTG
 static UWORD cycle_hi[18], cycle_lo[18], color0_hi, color0_lo;
+#endif
 static int fade_level = 256; /* fs_fade */
 static ULONG frame0;
 
@@ -158,8 +161,21 @@ static void surf_planes(const FsSurf *s, UBYTE *pl[8])
 {
     int p;
     for (p = 0; p < 8; p++)
+#ifdef H2_RTG
+        pl[p] = s->base; /* chunky: text.c and its rectangles use pl[0] */
+#else
         pl[p] = s->base + p * s->prow;
+#endif
 }
+
+#ifdef H2_RTG
+static Chunky surf_chunky(const FsSurf *s)
+{
+    Chunky c;
+    c.base = s->base, c.pitch = (ULONG)s->prow * 8, c.w = (WORD)s->w, c.h = (WORD)s->h;
+    return c;
+}
+#endif
 
 FsSurf *fs_comp(void) { return &comp; }
 FsSurf *fs_back(void) { return &back_surf; }
@@ -209,20 +225,8 @@ static Bank *bk(const char *name)
     blob = b->file + 8 + b->n * 24UL + 4;
     if (!(b->img = AllocVec(b->n * (ULONG)sizeof(SpriteRec) + 4, MEMF_ANY | MEMF_CLEAR)))
         goto bad;
-    for (i = 0; i < b->n; i++) {
-        const UBYTE *r = b->file + 8 + i * 24UL;
-        SpriteRec *s = &b->img[i];
-        s->ox = (WORD)be16(r);
-        s->oy = (WORD)be16(r + 2);
-        s->w = be16(r + 4);
-        s->h = be16(r + 6);
-        s->frames = r[8] & 0x1F;
-        s->srow = (UWORD)(((s->w + 15) >> 4) * 2);
-        s->fast = blob;
-        s->img = be32(r + 12);
-        s->mask = s->img != NO_DATA ? be32(r + 16) : NO_DATA;
-        s->shadow = be32(r + 20);
-    }
+    for (i = 0; i < b->n; i++)
+        sprite_rec(&b->img[i], b->file + 8 + i * 24UL, blob);
     return b;
 bad:
     Printf("menu: %s is not an H2OB bank\n", (ULONG)fn);
@@ -264,6 +268,13 @@ static void banks_free(void)
 /* Sprite r with its top left at (x, y) of s, clipped to the surface (castlescreen.c put_img).
  * Image through its mask, shadow pixels darkened (plane 7 set). Each source word covers two
  * destination words, written as one longword at a word address. */
+#ifdef H2_RTG
+static void put_img(const FsSurf *s, const SpriteRec *sr, WORD x, WORD y)
+{
+    Chunky c = surf_chunky(s);
+    ck_sprite(&c, NULL, sr, x, y, sr && sr->flip);
+}
+#else
 static void put_img(const FsSurf *s, const SpriteRec *sr, WORD x, WORD y)
 {
     const UBYTE *img, *mask, *shadow;
@@ -338,6 +349,8 @@ static void put_img(const FsSurf *s, const SpriteRec *sr, WORD x, WORD y)
     }
 }
 
+#endif
+
 void fs_put(const FsSurf *s, const SpriteRec *r, WORD x, WORD y, BOOL offsets)
 {
     if (r)
@@ -351,6 +364,10 @@ void fs_draw(const FsSurf *s, const char *bank, unsigned index, WORD x, WORD y, 
 
 void fs_blit_opaque(const FsSurf *s, const SpriteRec *r, WORD x, WORD y)
 {
+#ifdef H2_RTG
+    put_img(s, r, x, y);
+}
+#else
     UWORD row, n;
     int p;
     if (!r || r->img == NO_DATA || (x & 7))
@@ -368,6 +385,9 @@ void fs_blit_opaque(const FsSurf *s, const SpriteRec *r, WORD x, WORD y)
     }
 }
 
+#endif
+
+#ifndef H2_RTG
 /* a row of srow bytes holding w pixels, mirrored (battlebook.c's) */
 static void mirror_row(const UBYTE *s, UBYTE *d, UWORD srow, UWORD w)
 {
@@ -384,8 +404,19 @@ static void mirror_row(const UBYTE *s, UBYTE *d, UWORD srow, UWORD w)
     }
 }
 
+#endif
+
 BOOL fs_mirror(const SpriteRec *s, SpriteRec *out, UBYTE **mem)
 {
+#ifdef H2_RTG
+    (void)mem; /* RTG: drawn mirrored from the same runs */
+    if (!s || s->img == NO_DATA)
+        return FALSE;
+    *out = *s;
+    out->flip = (UBYTE)!s->flip;
+    out->ox = (WORD)-s->ox;
+    return TRUE;
+#else
     ULONG ps, r;
     if (!s || s->img == NO_DATA || s->srow > 96)
         return FALSE;
@@ -408,6 +439,7 @@ BOOL fs_mirror(const SpriteRec *s, SpriteRec *out, UBYTE **mem)
     out->shadow = s->shadow != NO_DATA ? ps * 9 : NO_DATA;
     out->ox = (WORD)-s->ox;
     return TRUE;
+#endif
 }
 
 /* Always clipped to the surface's width: text.c converts whole clip rows, and in an
@@ -452,6 +484,17 @@ UBYTE fs_nearest(UBYTE r, UBYTE g, UBYTE b)
 {
     ULONG best = 0xFFFFFFFFUL;
     int i, k = 18;
+#ifdef H2_RTG
+    for (i = 0; i < 256; i++) {
+        LONG dr = palette[i * 3] - r, dg = palette[i * 3 + 1] - g, db = palette[i * 3 + 2] - b;
+        ULONG d = (ULONG)(dr * dr * 3 + dg * dg * 6 + db * db);
+        if ((i >= 214 && i < 222) || (i >= 231 && i < 236) || (i >= 238 && i < 242))
+            continue; /* the original palette's cycling entries */
+        if (d < best)
+            best = d, k = i;
+    }
+    return (UBYTE)k;
+#endif
     for (i = 18; i < 128; i++) {
         LONG dr = palette[i * 3] - r, dg = palette[i * 3 + 1] - g, db = palette[i * 3 + 2] - b;
         ULONG d = (ULONG)(dr * dr * 3 + dg * dg * 6 + db * db);
@@ -472,6 +515,11 @@ void fs_fill(const FsSurf *s, WORD x, WORD y, WORD w, WORD h, UBYTE colour)
 
 void fs_darken(const FsSurf *s, WORD x, WORD y, WORD w, WORD h)
 {
+#ifdef H2_RTG
+    Chunky c = surf_chunky(s);
+    ck_transform(&c, x, y, w, h, 2); /* the original's strong darkening, as the AGA shadow half */
+}
+#else
     WORD row, b;
     if (!clip(s, &x, &y, &w, &h))
         return;
@@ -481,6 +529,8 @@ void fs_darken(const FsSurf *s, WORD x, WORD y, WORD w, WORD h)
             p7[b >> 3] |= (UBYTE)(0x80 >> (b & 7));
     }
 }
+
+#endif
 
 void fs_copy(const FsSurf *dst, const FsSurf *src, WORD x, WORD y, WORD w, WORD h)
 {
@@ -494,6 +544,28 @@ void fs_copy(const FsSurf *dst, const FsSurf *src, WORD x, WORD y, WORD w, WORD 
 
 /* ---------------------------------------------------------------- display */
 
+#ifdef H2_RTG
+/* The composite's rectangle r to the card's screen. */
+static void write_rect(const FsRect *r)
+{
+    display_write(comp.base + (ULONG)r->y0 * FS_LINE + r->x0, FS_LINE, r->x0, r->y0, (WORD)(r->x1 - r->x0),
+                  (WORD)(r->y1 - r->y0));
+}
+
+void fs_fade(int level)
+{
+    static UBYTE p[768];
+    int i;
+    if (level < 0)
+        level = 0;
+    if (level > 256)
+        level = 256;
+    fade_level = level;
+    for (i = 0; i < 768; i++)
+        p[i] = (UBYTE)((palette[i] * (UWORD)level) >> 8);
+    display_palette(p);
+}
+#else
 /* Copy rectangle r (x 32-aligned) between two interleaved full-screen buffers. */
 static void copy_rect(UBYTE *dst, const UBYTE *src, const FsRect *r)
 {
@@ -579,6 +651,8 @@ void fs_fade(int level)
     display_palette(p);
 }
 
+#endif
+
 int fs_fade_level(void) { return fade_level; }
 
 void fs_fade_to(int level, int frames)
@@ -592,6 +666,7 @@ void fs_fade_to(int level, int frames)
     fs_fade(level);
 }
 
+#ifndef H2_RTG
 static void show_buffer(int b)
 {
     build_list(lists[b][0], chip_mem[b], 0);
@@ -599,6 +674,7 @@ static void show_buffer(int b)
         build_list(lists[b][1], chip_mem[b], 1);
     display_show(lists[b][0], lists[b][1]);
 }
+#endif
 
 /* ---------------------------------------------------------------- input */
 
@@ -692,12 +768,22 @@ void fs_frame(void)
 {
     FsInput in;
     int i;
+#ifdef H2_RTG
+    /* one screen on the card: what changed goes there now (both lists hold the same) */
+    for (i = 0; i < npend[0]; i++)
+        write_rect(&pend[0][i]);
+    npend[0] = npend[1] = 0;
+    display_pointer_show(use_pointer);
+    display_pointer_update();
+    display_wait_frame();
+#else
     for (i = 0; i < npend[back]; i++)
         copy_rect(chip_mem[back], comp.base, &pend[back][i]);
     npend[back] = 0;
     show_buffer(back);
     back ^= 1;
     display_wait_frame();
+#endif
     if (strip && ++strip_frames >= 2) { /* its lists are no longer shown */
         FreeMem(strip, strip_size);
         FreeVec(strip_list[0]);
@@ -726,6 +812,55 @@ void fs_frame(void)
 
 /* ---------------------------------------------------------------- dialogs */
 
+/* Rows of the dialog's place (x, y), bpr canvas bytes per row (RTG: pixels) and h rows: the
+ * composite into the canvas (and into save, if any: the canvas' layout), the canvas or save into
+ * the composite. */
+#ifdef H2_RTG
+#define CV_PX(bpr) (bpr)
+static void cv_get(UBYTE *save, WORD x, WORD y, UWORD bpr, UWORD h)
+{
+    UWORD row;
+    for (row = 0; row < h; row++) {
+        UBYTE *c = comp.base + (ULONG)(y + row) * FS_LINE + x;
+        CopyMem(c, dlg.cv.plane[0] + (ULONG)row * dlg.cv.bpr, bpr);
+        if (save)
+            CopyMem(c, save + (ULONG)row * dlg.cv.bpr, bpr);
+    }
+}
+static void cv_put(const UBYTE *from, WORD x, WORD y, UWORD bpr, UWORD h)
+{
+    UWORD row;
+    for (row = 0; row < h; row++)
+        CopyMem((APTR)(from + (ULONG)row * dlg.cv.bpr), comp.base + (ULONG)(y + row) * FS_LINE + x, bpr);
+}
+#define CV_SAVE_BYTES ((ULONG)dlg.cv.bpr * dlg.cv.h)
+#else
+#define CV_PX(bpr) ((bpr) * 8)
+static void cv_get(UBYTE *save, WORD x, WORD y, UWORD bpr, UWORD h)
+{
+    UWORD row;
+    int p;
+    for (row = 0; row < h; row++)
+        for (p = 0; p < 8; p++) {
+            UBYTE *c = comp.base + (ULONG)(y + row) * FS_LINE + p * FS_PROW + (x >> 3);
+            CopyMem(c, dlg.cv.plane[p] + (ULONG)row * dlg.cv.bpr, bpr);
+            if (save)
+                CopyMem(c, save + ((ULONG)p * dlg.cv.h + row) * dlg.cv.bpr, bpr);
+        }
+}
+/* from: the canvas (NULL) or a save buffer */
+static void cv_put(const UBYTE *from, WORD x, WORD y, UWORD bpr, UWORD h)
+{
+    UWORD row;
+    int p;
+    for (row = 0; row < h; row++)
+        for (p = 0; p < 8; p++)
+            CopyMem((APTR)(from ? from + ((ULONG)p * dlg.cv.h + row) * dlg.cv.bpr : dlg.cv.plane[p] + (ULONG)row * dlg.cv.bpr),
+                    comp.base + (ULONG)(y + row) * FS_LINE + p * FS_PROW + (x >> 3), bpr);
+}
+#define CV_SAVE_BYTES ((ULONG)dlg.cv.bpr * dlg.cv.h * 8)
+#endif
+
 /* The dialog's rectangle of the composite saved before, put back after (castlescreen.c
  * run_dialog, with the composite as the overlay). */
 int fs_dialog(const DlgSpec *spec, int ph)
@@ -737,26 +872,20 @@ int fs_dialog_ex(const DlgSpec *spec, int ph, void (*picture)(Dialog *d, void *u
                  int (*input)(Dialog *d, const FsInput *in, void *user), void *user)
 {
     FsInput in;
-    int result = DLG_NONE, was = phase, p;
+    int result = DLG_NONE, was = phase;
     BOOL held = rmb; /* opened by a right-click that is still held */
     UBYTE *save = NULL;
-    UWORD row, bpr, h;
+    UWORD bpr, h;
     WORD x, y;
     if (!dialog_layout(&dlg, spec, FS_H))
         return spec->buttons == DLG_OK ? DLG_BUTTON_OK : DLG_BUTTON_CANCEL;
     x = dlg.x, y = dlg.y, bpr = dlg.cv.bpr, h = dlg.cv.h;
-    if (x + bpr * 8 > FS_W)
-        bpr = (UWORD)((FS_W - x) >> 3);
+    if (x + CV_PX(bpr) > FS_W)
+        bpr = (UWORD)(CV_PX(1) == 1 ? FS_W - x : (FS_W - x) >> 3);
     if (y + h > FS_H)
         h = (UWORD)(FS_H - y);
-    save = AllocVec((ULONG)dlg.cv.bpr * dlg.cv.h * 8, MEMF_ANY);
-    for (row = 0; row < h; row++)
-        for (p = 0; p < 8; p++) {
-            UBYTE *c = comp.base + (ULONG)(y + row) * FS_LINE + p * FS_PROW + (x >> 3);
-            CopyMem(c, dlg.cv.plane[p] + (ULONG)row * dlg.cv.bpr, bpr);
-            if (save)
-                CopyMem(c, save + ((ULONG)p * dlg.cv.h + row) * dlg.cv.bpr, bpr);
-        }
+    save = AllocVec(CV_SAVE_BYTES, MEMF_ANY);
+    cv_get(save, x, y, bpr, h);
     dialog_render(&dlg);
     if (picture)
         picture(&dlg, user);
@@ -764,10 +893,8 @@ int fs_dialog_ex(const DlgSpec *spec, int ph, void (*picture)(Dialog *d, void *u
     phase = ph;
     fs_flush_input();
     for (;;) {
-        for (row = 0; row < h; row++)
-            for (p = 0; p < 8; p++)
-                CopyMem(dlg.cv.plane[p] + (ULONG)row * dlg.cv.bpr, comp.base + (ULONG)(y + row) * FS_LINE + p * FS_PROW + (x >> 3), bpr);
-        fs_mark(x, y, (WORD)(bpr * 8), (WORD)h);
+        cv_put(CV_PX(1) == 1 ? dlg.cv.plane[0] : NULL, x, y, bpr, h);
+        fs_mark(x, y, (WORD)CV_PX(bpr), (WORD)h);
         if (result != DLG_NONE)
             break;
         fs_frame();
@@ -811,11 +938,8 @@ int fs_dialog_ex(const DlgSpec *spec, int ph, void (*picture)(Dialog *d, void *u
     }
     /* The screen below comes back. */
     if (save)
-        for (row = 0; row < h; row++)
-            for (p = 0; p < 8; p++)
-                CopyMem(save + ((ULONG)p * dlg.cv.h + row) * dlg.cv.bpr,
-                        comp.base + (ULONG)(y + row) * FS_LINE + p * FS_PROW + (x >> 3), bpr);
-    fs_mark(x, y, (WORD)(bpr * 8), (WORD)h);
+        cv_put(save, x, y, bpr, h);
+    fs_mark(x, y, (WORD)CV_PX(bpr), (WORD)h);
     FreeVec(save);
     dlg_open = FALSE;
     dialog_free(&dlg);
@@ -826,25 +950,20 @@ int fs_dialog_ex(const DlgSpec *spec, int ph, void (*picture)(Dialog *d, void *u
 
 void fs_message(const DlgSpec *spec)
 {
-    UWORD row, bpr, h;
+    UWORD bpr, h;
     WORD x, y;
-    int p;
     if (!opened || !dialog_layout(&dlg, spec, FS_H))
         return;
     x = dlg.x, y = dlg.y, bpr = dlg.cv.bpr, h = dlg.cv.h;
-    if (x + bpr * 8 > FS_W)
-        bpr = (UWORD)((FS_W - x) >> 3);
+    if (x + CV_PX(bpr) > FS_W)
+        bpr = (UWORD)(CV_PX(1) == 1 ? FS_W - x : (FS_W - x) >> 3);
     if (y + h > FS_H)
         h = (UWORD)(FS_H - y);
-    for (row = 0; row < h; row++)
-        for (p = 0; p < 8; p++)
-            CopyMem(comp.base + (ULONG)(y + row) * FS_LINE + p * FS_PROW + (x >> 3), dlg.cv.plane[p] + (ULONG)row * dlg.cv.bpr, bpr);
+    cv_get(NULL, x, y, bpr, h);
     dialog_render(&dlg);
-    for (row = 0; row < h; row++)
-        for (p = 0; p < 8; p++)
-            CopyMem(dlg.cv.plane[p] + (ULONG)row * dlg.cv.bpr, comp.base + (ULONG)(y + row) * FS_LINE + p * FS_PROW + (x >> 3), bpr);
+    cv_put(CV_PX(1) == 1 ? dlg.cv.plane[0] : NULL, x, y, bpr, h);
     dialog_free(&dlg);
-    fs_mark(x, y, (WORD)(bpr * 8), (WORD)h);
+    fs_mark(x, y, (WORD)CV_PX(bpr), (WORD)h);
     /* into both buffers: shown now and after the next swap */
     {
         FsHookFn hk = hook;
@@ -857,9 +976,34 @@ void fs_message(const DlgSpec *spec)
 
 BOOL fs_is_open(void) { return opened; }
 
-void fs_set_pointer(BOOL on) { use_pointer = on; }
+void fs_set_pointer(BOOL on)
+{
+    use_pointer = on;
+#ifdef H2_RTG
+    display_pointer_show(on);
+#endif
+}
 BOOL fs_pointer(void) { return use_pointer; }
 
+#ifdef H2_RTG
+void fs_present_rows(WORD y0, WORD h)
+{
+    static const FsRect all = { 0, 0, FS_W, FS_H };
+    FsRect r = all;
+    if (y0 < 0 || h <= 0 || y0 + h > FS_H)
+        return;
+    display_blank();
+    r.y0 = y0, r.y1 = (WORD)(y0 + h);
+    write_rect(&r);
+}
+
+void fs_present(void)
+{
+    static const FsRect all = { 0, 0, FS_W, FS_H };
+    write_rect(&all);
+    npend[0] = npend[1] = 0;
+}
+#else
 /* Rows y0 .. y0 + h of the composite shown at once, the rest of the screen black: a small
  * chip buffer and a copper list that turns the planes on for those lines only (a loading
  * picture before display_open costs tens of KB of chip writes, not two screens). */
@@ -927,6 +1071,7 @@ void fs_present(void)
     display_show(lists[0][0], lists[0][1]);
     back = 1;
 }
+#endif
 
 const Dialog *fs_dialog_open(void) { return dlg_open ? &dlg : NULL; }
 
@@ -943,6 +1088,9 @@ BOOL fs_dialog_button_pos(int b, WORD *x, WORD *y)
 
 BOOL fs_chip_ok(void)
 {
+#ifdef H2_RTG
+    return TRUE; /* no chip RAM: the screen is on the card */
+#endif
     return AvailMem(MEMF_CHIP | MEMF_LARGEST) >= BUF_BYTES + 16 && AvailMem(MEMF_CHIP) >= NEED_CHIP + 4096;
 }
 
@@ -983,6 +1131,9 @@ BOOL fs_open(const char *dir, const UBYTE *pal_rgb, BOOL pointer)
         return TRUE;
     data_dir = dir;
     use_pointer = pointer;
+#ifdef H2_RTG
+    display_pointer_show(pointer);
+#endif
     npend[0] = npend[1] = 0;
     q_head = q_tail = 0;
     lmb = rmb = FALSE;
@@ -990,6 +1141,11 @@ BOOL fs_open(const char *dir, const UBYTE *pal_rgb, BOOL pointer)
     phase = 0;
     if (!fs_chip_ok())
         return FALSE;
+#ifdef H2_RTG
+    (void)b, (void)k;
+    if (!surf_alloc(&comp) || !surf_alloc(&back_surf))
+        goto fail;
+#else
     for (b = 0; b < 2; b++) {
         /* AllocMem: the 64-bit fetch needs 8-byte aligned bitplanes. From the top of chip
          * RAM: the small allocations made while the screen is up (effects, modules) go to the
@@ -1002,10 +1158,13 @@ BOOL fs_open(const char *dir, const UBYTE *pal_rgb, BOOL pointer)
     }
     if (!(null_sprite = AllocMem(64, MEMF_CHIP | MEMF_CLEAR)) || !surf_alloc(&comp) || !surf_alloc(&back_surf))
         goto fail;
+#endif
     KeymapBase = OpenLibrary("keymap.library", 37);
     opened = TRUE;
     CopyMem((APTR)pal_rgb, palette, 768);
+#ifndef H2_RTG
     copper_colours(palette);
+#endif
     fade_level = 256;
     display_palette(palette);
     back = 0;
@@ -1030,6 +1189,10 @@ fail:
 
 static void show_blank(void)
 {
+#ifdef H2_RTG
+    display_blank();
+    return;
+#endif
     if (!blank_mem && (blank_mem = AllocMem(256, MEMF_CHIP | MEMF_CLEAR))) {
         Cop c;
         int n;

@@ -23,4 +23,11 @@ uint32_t planar_put_image(OutBuf *o, const uint8_t *pix, const uint8_t *keep, un
  * when interleaved != 0, else a single plane. */
 uint32_t planar_put_mask(OutBuf *o, const uint8_t *sel, uint8_t value, unsigned w, unsigned h, int interleaved);
 
+/* The RTG target's sprite (docs/rtg.md): per row, runs of { u8 skip, u8 n, ... } up to a skip
+ * byte of 0xFF: skip transparent pixels, then n < 0x80: n pixel bytes follow; n >= 0x80: n - 0x80
+ * pixels transformed through table t - 2 of xform.h, one byte t follows. kind[] is PX_*, pix[]
+ * the palette index where opaque and the transform where PX_SHADOW (icn.h). Returns the offset
+ * in o where it starts. (An RTG bank record's mask field holds the runs' length in bytes.) */
+uint32_t chunky_put_sprite(OutBuf *o, const uint8_t *pix, const uint8_t *kind, unsigned w, unsigned h);
+
 #endif

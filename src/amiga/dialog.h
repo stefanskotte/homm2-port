@@ -12,7 +12,7 @@
 
 typedef struct {
     UBYTE *plane[8];
-    UWORD w, h, bpr; /* w a multiple of 16 */
+    UWORD w, h, bpr; /* w a multiple of 16; RTG: chunky in plane[0], bpr = w bytes per row */
     UBYTE *mem;
 } Canvas;
 

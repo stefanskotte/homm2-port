@@ -6107,7 +6107,7 @@ static ULONG loading_len, t_launch; /* t_launch: the launcher's start (E-clock),
 static BOOL fonts_loaded;
 
 /* The message box as dialog.c draws it over black, to data/loading.bin: "H2LD", u16 x, y,
- * w (a multiple of 8), h, then 8 planes of w / 8 x h bytes. The launcher shows the same file
+ * w (a multiple of 8), h, then 8 planes of w / 8 x h bytes (RTG: h rows of w bytes, chunky). The launcher shows the same file
  * before this program is even loaded, and the startup shows it before anything else. Needs
  * load_install_early and text_load. */
 static BOOL write_loading_pic(void)
@@ -6132,8 +6132,13 @@ static BOOL write_loading_pic(void)
     ok = (fh = Open(fn, MODE_NEWFILE)) != 0;
     if (ok) {
         ok = Write(fh, hdr, 12) == 12;
+#ifdef H2_RTG /* chunky: w bytes per row */
+        (void)p;
+        ok = ok && Write(fh, d.cv.plane[0], (LONG)d.cv.bpr * d.cv.h) == (LONG)d.cv.bpr * d.cv.h;
+#else
         for (p = 0; p < 8 && ok; p++)
             ok = Write(fh, d.cv.plane[p], (LONG)d.cv.bpr * d.cv.h) == (LONG)d.cv.bpr * d.cv.h;
+#endif
         Close(fh);
     }
     dialog_free(&d);
@@ -6152,6 +6157,15 @@ static BOOL present_loading_pic(void)
     if (!f || loading_len < 12 || memcmp(f, "H2LD", 4))
         return FALSE;
     x = (UWORD)(f[4] << 8 | f[5]), y = (UWORD)(f[6] << 8 | f[7]), w = (UWORD)(f[8] << 8 | f[9]), h = (UWORD)(f[10] << 8 | f[11]);
+#ifdef H2_RTG /* chunky: w bytes per row */
+    (void)p;
+    bpr = w;
+    if (loading_len < 12UL + (ULONG)bpr * h || !fs_open(data_dir, pal, FALSE))
+        return FALSE;
+    c = fs_comp();
+    for (row = 0; row < h && y + row < FS_H; row++)
+        CopyMem((APTR)(f + 12 + (ULONG)row * bpr), c->base + (ULONG)(y + row) * FS_LINE + x, x + bpr > FS_W ? FS_W - x : bpr);
+#else
     bpr = (UWORD)(w / 8);
     if ((x & 7) || loading_len < 12 + 8UL * bpr * h || !fs_open(data_dir, pal, FALSE))
         return FALSE;
@@ -6160,6 +6174,7 @@ static BOOL present_loading_pic(void)
         for (p = 0; p < 8; p++)
             CopyMem((APTR)(f + 12 + ((ULONG)p * h + row) * bpr), c->base + (ULONG)(y + row) * FS_LINE + p * FS_PROW + x / 8,
                     x / 8 + bpr > FS_W / 8 ? FS_W / 8 - x / 8 : bpr);
+#endif
     fs_present_rows((WORD)y, (WORD)(y + h > FS_H ? FS_H - y : h));
     return TRUE;
 }
@@ -8243,6 +8258,10 @@ int main(void)
     }
     trace("display");
     display_palette(pal);
+#ifdef H2_RTG
+    if (fs_is_open()) /* the loading picture, composed before the screen was there */
+        fs_present();
+#endif
     launch_times("display open");
     display_wait_frame();
     signal_launcher();
@@ -8258,18 +8277,22 @@ int main(void)
     /* The chip pools only feed the blitter strips; the composites need none, and the battle
      * screen needs the chip RAM. The ring (576 KB in one piece) before the effect cache: the
      * cache then takes what is left, up to the Amiga settings' effects memory. */
+#ifndef H2_RTG /* (RTG: the adventure map's display is still to come, docs/rtg.md) */
     if ((blit_strips && !pools_init(512 * 1024, 192 * 1024)) || !ring_alloc(&ring)) {
         PutStr("scroll: not enough chip memory\n");
         goto out;
     }
+#endif
     audio_set_sfx_budget((ULONG)settings_get(SET_SFX_CACHE) * SFX_CACHE_STEP); /* the Amiga settings' effects memory */
     audio_set_music_source(settings_get(SET_MUSIC_SOURCE));
     audio_open(data_dir); /* no sound if it fails */
     if (audio_stats()->chip_cache < (ULONG)settings_get(SET_SFX_CACHE) * SFX_CACHE_STEP)
         Printf("audio: effects memory %ld KB of the %ld KB set (the chip RAM left)\n", audio_stats()->chip_cache / 1024,
                (LONG)settings_get(SET_SFX_CACHE) * SFX_CACHE_STEP / 1024);
+#ifndef H2_RTG
     if (fps_init(pal))
         fps_enable(settings_get(SET_FPS));
+#endif
     {
         ULONG len;
         UBYTE *mb = load_data(data_dir, "menu.bin", &len, MEMF_ANY);
@@ -8279,6 +8302,7 @@ int main(void)
         FreeVec(mb);
     }
     trace("assets");
+#ifndef H2_RTG
     if (!load_panel(data_dir, "panel.bin", &panel) || !load_panel(data_dir, "mini.bin", &mini))
         goto out;
     if (!panellist_init(panel.plane, RING_W, panel.h) || !fogdraw_load(data_dir) || !panelinfo_init(panel.plane, RING_W, mini.plane, RING_W))
@@ -8293,6 +8317,7 @@ int main(void)
     if (!(null_sprite_mem = AllocVec(64, MEMF_CHIP | MEMF_CLEAR)))
         goto out;
     null_sprite = (UWORD *)(((ULONG)null_sprite_mem + 7) & ~7UL); /* 64-bit sprite fetch: 8-byte aligned */
+#endif
     trace("memory");
     color0_hi = (UWORD)(((pal[0] & 0xF0) << 4) | (pal[1] & 0xF0) | (pal[2] >> 4));
     color0_lo = (UWORD)(((pal[0] & 0x0F) << 8) | ((pal[1] & 0x0F) << 4) | (pal[2] & 0x0F));

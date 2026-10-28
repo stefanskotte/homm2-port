@@ -588,6 +588,15 @@ int main(int argc, char **argv)
     const char *step = "all";
     unsigned part = 0, parts = 1;
 
+    /* -t aga | rtg: the display target (io.h conv_rtg; docs/rtg.md) */
+    if (argc > 2 && !strcmp(argv[1], "-t")) {
+        if (!strcmp(argv[2], "rtg"))
+            conv_rtg = 1;
+        else if (strcmp(argv[2], "aga"))
+            die("unknown target %s (aga, rtg)", argv[2]);
+        argc -= 2;
+        argv += 2;
+    }
     if (argc > 1 && !strcmp(argv[1], "-s")) {
         sprite_panel = 1;
         argc--;
@@ -615,7 +624,7 @@ int main(int argc, char **argv)
         argv += 2;
     }
     if (argc < 3) {
-        fprintf(stderr, "usage: h2conv [-s] [-anim drawer] [-vfps n] [-step palette|ground|objectsK/N|fog|battle|town|menu|hero|adventure|ui|video[:NAME]] <game dir> <out dir> [map file]\n");
+        fprintf(stderr, "usage: h2conv [-t aga|rtg] [-s] [-anim drawer] [-vfps n] [-step palette|ground|objectsK/N|fog|battle|town|menu|hero|adventure|ui|video[:NAME]] <game dir> <out dir> [map file]\n");
         return 10;
     }
     snprintf(outdir, sizeof outdir, "%s", argv[2]);
@@ -677,29 +686,34 @@ int main(int argc, char **argv)
         return 0;
     }
 
-    join(path, sizeof path, argv[1], "HEROES2.EXE");
-    {
-        FILE *f = fopen(path, "rb");
-        if (f) {
-            fclose(f);
-            exe = load_file(path, &len);
-            off = find_dark_table(exe, len);
-            have_dark = off >= 0;
-            if (have_dark)
-                printf("shadow table: found in HEROES2.EXE at 0x%x\n", off);
-            else
-                printf("shadow table: not found in HEROES2.EXE, approximating\n");
-            free(exe);
-        } else {
-            printf("shadow table: no HEROES2.EXE, approximating\n");
+    if (conv_rtg) { /* the original palette as it is: nothing to search or reduce */
+        quant_identity(pal6, &q);
+        printf("palette: the original 256 colours (RTG)\n");
+    } else {
+        join(path, sizeof path, argv[1], "HEROES2.EXE");
+        {
+            FILE *f = fopen(path, "rb");
+            if (f) {
+                fclose(f);
+                exe = load_file(path, &len);
+                off = find_dark_table(exe, len);
+                have_dark = off >= 0;
+                if (have_dark)
+                    printf("shadow table: found in HEROES2.EXE at 0x%x\n", off);
+                else
+                    printf("shadow table: not found in HEROES2.EXE, approximating\n");
+                free(exe);
+            } else {
+                printf("shadow table: no HEROES2.EXE, approximating\n");
+            }
         }
-    }
 
-    histogram(hist);
-    quant_build(pal6, hist, have_dark ? dark : NULL, sprite_panel ? UI_SPRITE_COLOURS : UI_RESERVED_COLOURS, &q);
-    printf("palette: 236 -> %d colours (+%d shadow), mean error %.2f, worst %.1f (of 255)\n",
-           Q_BASE - (sprite_panel ? UI_SPRITE_COLOURS : UI_RESERVED_COLOURS), Q_BASE - (sprite_panel ? UI_SPRITE_COLOURS : UI_RESERVED_COLOURS), q.mean_err,
-           q.max_err);
+        histogram(hist);
+        quant_build(pal6, hist, have_dark ? dark : NULL, sprite_panel ? UI_SPRITE_COLOURS : UI_RESERVED_COLOURS, &q);
+        printf("palette: 236 -> %d colours (+%d shadow), mean error %.2f, worst %.1f (of 255)\n",
+               Q_BASE - (sprite_panel ? UI_SPRITE_COLOURS : UI_RESERVED_COLOURS), Q_BASE - (sprite_panel ? UI_SPRITE_COLOURS : UI_RESERVED_COLOURS), q.mean_err,
+               q.max_err);
+    }
 
     ob_init(&o);
     for (i = 0; i < 256; i++)
@@ -732,7 +746,7 @@ int main(int argc, char **argv)
     else
         ui_build(aggs, naggs, &q, NULL, NULL, 0, 0, sprite_panel, outpath);
     free(til);
-    if (argc <= 3 && !sprite_panel && convert_videos(argv[1], NULL)) /* -s: the sprite panel variant only */
+    if (argc <= 3 && !sprite_panel && !conv_rtg && convert_videos(argv[1], NULL)) /* -s: the sprite panel variant only; RTG: later */
         return 10;
 
     for (i = 0; i < 64; i++)

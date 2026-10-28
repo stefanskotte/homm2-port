@@ -159,7 +159,7 @@ static int nearest(const uint8_t *rgb)
     for (i = 0; i < 256; i++) {
         long dr = rgb[0] - g_q->rgb[i][0], dg = rgb[1] - g_q->rgb[i][1], db = rgb[2] - g_q->rgb[i][2];
         long dd = dr * dr * 3 + dg * dg * 4 + db * db * 2;
-        if ((i & (Q_BASE - 1)) >= Q_BASE - g_reserved)
+        if (conv_rtg ? quant_is_cycle(i) : (i & (Q_BASE - 1)) >= Q_BASE - g_reserved)
             continue;
         if (dd < bd)
             bd = dd, best = i;
@@ -198,7 +198,9 @@ static void save_panel(const Img *im, const char *name, const char *preview, con
     ob_bytes(&o, "H2PN", 4);
     ob_be16(&o, PANEL_W);
     ob_be16(&o, (unsigned)im->h);
-    for (p = 0; p < 8; p++)
+    if (conv_rtg) /* chunky: PANEL_W bytes per row */
+        ob_bytes(&o, idx, (size_t)PANEL_W * im->h);
+    for (p = 0; p < 8 && !conv_rtg; p++)
         for (y = 0; y < im->h; y++)
             for (x = 0; x < bpr; x++) {
                 unsigned b = 0;
@@ -473,7 +475,8 @@ void ui_build(Agg *const *aggs, int naggs, const Quant *q, const uint8_t *fb, co
     put(&mini, "SCROLL.ICN", 0, UI_TOGGLE_X, UI_TOGGLE_MINI_Y); /* up: back to the full panel */
     /* Texts: UI_MINI_FIELDS, drawn by the engine. */
     save_panel(&mini, "mini.bin", "mini.ppm", font, mini_fields, mini_sample, UI_NUM_MINI_FIELDS, outpath);
-    pointer_build(outpath);
+    if (!conv_rtg) /* (RTG: the game draws ADVMCO.ICN's pointers itself) */
+        pointer_build(outpath);
     printf("  panel.bin, mini.bin, pointer.bin, font.bin: interface panels, the mouse pointer, the fonts\n");
     if (sprite_panel) {
         sprite_panel_build(&bord, fb, sh, fw, fh, outpath);

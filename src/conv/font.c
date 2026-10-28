@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "../common/layout.h"
+#include "../common/xform.h"
 #include "icn.h"
 #include "io.h"
 
@@ -64,8 +65,8 @@ uint8_t *font_build(Agg *const *aggs, int naggs, const Quant *q, int reserved, c
     ob_be16(&o, NFONTS);
     ob_be16(&o, NCOLOURS);
     ob_be16(&o, FONT_SHADES);
-    for (i = 0; i < 256; i++)
-        ob_u8(&o, (unsigned)nearest(q, reserved, q->rgb[i][0] / 2, q->rgb[i][1] / 2, q->rgb[i][2] / 2));
+    for (i = 0; i < 256; i++) /* RTG: the original's strong darkening */
+        ob_u8(&o, conv_rtg ? h2_xform[0][i] : (unsigned)nearest(q, reserved, q->rgb[i][0] / 2, q->rgb[i][1] / 2, q->rgb[i][2] / 2));
     for (c = 0; c < NCOLOURS; c++)
         for (i = 0; i < FONT_SHADES; i++) {
             int k = i - 2;

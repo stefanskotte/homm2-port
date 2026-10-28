@@ -117,10 +117,11 @@ int icn_decode(const uint8_t *icn, size_t len, int i, Sprite *s)
             }
             if (t & 0x40) {
                 unsigned type = ((t & 0x3C) >> 2) + 2;
-                /* Only darkening becomes a shadow; lightening is dropped (combat/UI only). */
+                /* Darkening becomes a shadow; lightening (combat/UI only) is dropped, but for the
+                 * RTG target (6..9: its tables in xform.h). */
                 for (k = 0; k < cnt; k++) {
-                    if (type <= 5)
-                        PUT(PX_SHADOW, 0);
+                    if (type <= 5 || (conv_rtg && type <= 9))
+                        PUT(PX_SHADOW, type); /* (pix: the transform, 2 strong .. 5 light darkening) */
                     else
                         x++;
                 }

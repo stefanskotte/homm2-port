@@ -23,7 +23,10 @@ void banks_write_ground(const uint8_t *til, size_t len, const Quant *q, int rese
         int k;
         for (k = 0; k < 1024; k++)
             px[k] = q->map[til[6 + i * 1024 + k]];
-        planar_put_image(&o, px, NULL, 32, 32);
+        if (conv_rtg) /* chunky, 32 rows of 32 bytes */
+            ob_bytes(&o, px, 1024);
+        else
+            planar_put_image(&o, px, NULL, 32, 32);
     }
     for (i = 0; i < n; i++) {
         double s[3] = { 0, 0, 0 }, bd = 1e30;
@@ -31,8 +34,10 @@ void banks_write_ground(const uint8_t *til, size_t len, const Quant *q, int rese
         for (k = 0; k < 1024; k++)
             for (c = 0; c < 3; c++)
                 s[c] += q->rgb[q->map[til[6 + i * 1024 + k]]][c];
-        for (k = 0; k < Q_BASE - reserved; k++) {
+        for (k = 0; k < (conv_rtg ? 256 : Q_BASE - reserved); k++) {
             double d = 0;
+            if (conv_rtg && quant_is_cycle(k))
+                continue;
             for (c = 0; c < 3; c++)
                 d += (s[c] / 1024 - q->rgb[k][c]) * (s[c] / 1024 - q->rgb[k][c]);
             if (d < bd)
@@ -106,14 +111,19 @@ void banks_write_objects_part(Agg *const *aggs, int naggs, const Quant *q, const
                 for (k = 0; k < np; k++) {
                     opaque += s.kind[k] == PX_OPAQUE;
                     shade += s.kind[k] == PX_SHADOW;
-                    pix[k] = q->map[t == BANK_ROUTERED ? red_table[s.pix[k]] : s.pix[k]];
+                    pix[k] = s.kind[k] != PX_OPAQUE ? s.pix[k] : q->map[t == BANK_ROUTERED ? red_table[s.pix[k]] : s.pix[k]];
                     keep[k] = s.kind[k] == PX_OPAQUE;
                 }
-                if (opaque) {
+                if (conv_rtg) {
+                    if (opaque || shade) { /* no separate shadow: all in the runs; mask: their length */
+                        img = chunky_put_sprite(&blob, pix, s.kind, s.w, s.h);
+                        mask = (uint32_t)blob.len - img;
+                    }
+                } else if (opaque) {
                     img = planar_put_image(&blob, pix, keep, s.w, s.h);
                     mask = planar_put_mask(&blob, s.kind, PX_OPAQUE, s.w, s.h, 0);
                 }
-                if (shade)
+                if (shade && !conv_rtg)
                     shadow = planar_put_mask(&blob, s.kind, PX_SHADOW, s.w, s.h, 0);
                 ob_be16(&hdr, (unsigned)(uint16_t)s.ox);
                 ob_be16(&hdr, (unsigned)(uint16_t)s.oy);
@@ -154,6 +164,12 @@ void banks_write_objects_part(Agg *const *aggs, int naggs, const Quant *q, const
 static void put_fog_cell(OutBuf *o, const uint8_t *pix, const uint8_t *kind)
 {
     int y, x, p;
+    if (conv_rtg) { /* chunky: 1024 palette indices, then 1024 PX_* */
+        for (x = 0; x < 1024; x++)
+            ob_u8(o, kind[x] == PX_OPAQUE ? pix[x] : 0);
+        ob_bytes(o, kind, 1024);
+        return;
+    }
     for (y = 0; y < 32; y++)
         for (p = 0; p < 8; p++) {
             uint32_t v = 0;

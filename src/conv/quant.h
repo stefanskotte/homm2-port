@@ -34,4 +34,9 @@ extern const uint8_t q_cycle_sets[4][3];
  *       their shadows (256 - reserve .. 255): the sprite panel's colours go there. */
 void quant_build(const uint8_t *pal6, const uint32_t hist[256], const uint8_t *dark, int reserve, Quant *q);
 
+/* The RTG target's "quantisation": the original palette as it is (map the identity). */
+void quant_identity(const uint8_t *pal6, Quant *q);
+/* Original palette entry i is one of the colour-cycling entries (q_cycle_sets). */
+int quant_is_cycle(int i);
+
 #endif

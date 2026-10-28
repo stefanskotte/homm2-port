@@ -1,0 +1,53 @@
+# The RTG target
+
+An 8-bit chunky build of the game for graphics cards (P96, or PrismRTG through the same
+graphics.library calls), next to the AGA build. Decided 2026-10-28: native chunky drawing on
+the original art, developed on an 040/25 with a Zorro III card (WinUAE's uaegfx), tuned for an
+030/25 at the end.
+
+## What stays, what changes
+
+- **Game logic (src/game) and the screens' logic:** shared. The RTG build is the same sources
+  compiled with `-DH2_RTG`; the drawing code that knows bitplanes has a chunky branch.
+- **Art:** the original pixels, the original 256-colour palette (KB.PAL) and the original
+  shadow (darkening) table from HEROES2.EXE. No colour reduction.
+- **Install:** `h2conv -t rtg` writes the same files as for AGA (banks, tables, maps' scene
+  data) but with chunky pixels and no quantisation: seconds instead of the 27 minutes the
+  palette step takes on an 030. The bank and table layouts stay, so the engine's asset
+  handling (banks loaded on demand, sprite ids, packing) is one code path.
+- **Display:** an Intuition screen on the card's 640x480x8 mode. The game composes in fast
+  RAM and writes the changed rectangles with `WriteChunkyPixels`; the adventure map scrolls
+  with the card's blitter (`ScrollRaster`/`BltBitMap` inside the card's memory) and draws only
+  the strip that comes into view. The mouse pointer is drawn by the game (full colour).
+- **Colour cycling:** palette entries changed with `LoadRGB32`, as on AGA.
+
+## Measured (rtgprobe, WinUAE 040, uaegfx on Zorro III)
+
+| Operation | Time |
+|---|---|
+| WriteChunkyPixels, 640x480 | 5-11 ms |
+| WriteChunkyPixels, 128x64 | 0.4 ms |
+| ScrollRaster, whole screen | 0.1 ms |
+
+## Chunky sprite format (RTG banks)
+
+A sprite's `img` offset points to a run stream per row, drawn straight from the bank:
+
+```
+per row:  { u8 skip, u8 n, then n pixel bytes }...  ending with u8 0xFF
+          skip 0xFE, then n: n shadow pixels (darkened through the shadow table)
+```
+
+`mask` and `shadow` are `NO_DATA`. Mirrored drawing walks each run backwards.
+
+## Order of work
+
+1. Rig: P96 on emu/dh0-rtg (`tools/mk-rtg-sysdisk.sh`), `emu/a1200-040-rtg.uae`, rtgprobe. Done.
+2. Converter `-t rtg`; the RTG display; the full-screen layer (fscreen), text, dialogs,
+   pointer: the main menu on RTG. Done (`make convert-rtg build/hd/scroll-rtg`,
+   tests/rtg-start.autorun on emu/a1200-040-rtg.uae).
+3. Adventure map: composer, card-blitter scrolling, panel, radar, movers, fog.
+4. Hero, castle, kingdom and the other full screens.
+5. Battle.
+6. Videos (Smacker straight from the CD data, or chunky CDXL), the installer's target choice,
+   larger screen modes, 030/25 tuning.

@@ -35,4 +35,8 @@ void ob_save(const OutBuf *o, const char *path);
 
 uint8_t *load_file(const char *path, size_t *len);
 
+/* The target the converter writes for (h2conv -t): 0 AGA (planar, the 128 + 128 palette), 1 RTG
+ * (chunky, the original palette; see docs/rtg.md). */
+extern int conv_rtg;
+
 #endif

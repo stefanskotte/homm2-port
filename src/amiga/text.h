@@ -2,7 +2,9 @@
  * bitmaps), with the game fonts of font.bin (format: src/conv/font.h). Fonts and colours
  * are the layout.h UI_FONT_* and UI_TEXT_* numbers. Glyph shadow pixels darken what is
  * below them through the bank's shadow table, as the converter's preview does.
- * Coordinates are plane pixels (a panel picture's x + UI_PANEL_PLANE_X). */
+ * Coordinates are plane pixels (a panel picture's x + UI_PANEL_PLANE_X).
+ * The RTG build (H2_RTG): plane[0] is a chunky surface (one byte per pixel) and bytes_per_row
+ * its row length; the other planes are not used. */
 #ifndef H2_TEXT_H
 #define H2_TEXT_H
 

@@ -131,4 +131,24 @@ ULONG display_late_frames(UWORD *worst_line);
 /* The window that receives the input while the display is taken over. */
 struct Window *display_window(void);
 
+#ifdef H2_RTG
+/* The RTG build (rtgdisplay.c, docs/rtg.md): a graphics card's 640x480x8 screen. The copper
+ * functions above do nothing there; the game writes chunky rectangles instead. */
+struct RastPort *display_rp(void);
+/* Rows of w pixels (pitch bytes apart) from src to (x, y) of the screen. */
+void display_write(const UBYTE *src, ULONG pitch, WORD x, WORD y, WORD w, WORD h);
+/* The screen's [x0, x1) x [y0, y1) moved by (-dx, -dy) on the card (ScrollRaster's sense); the
+ * strip it leaves is the caller's to write. */
+void display_scroll(WORD dx, WORD dy, WORD x0, WORD y0, WORD x1, WORD y1);
+/* Palette entries first .. first + n - 1 from rgb (256 x RGB8, indexed from 0). */
+void display_palette_range(const UBYTE *rgb, UWORD first, UWORD n);
+/* The mouse pointer, drawn by the game: w x h palette indices where opaque[] is nonzero (pix
+ * NULL: none), its hot spot at (hot_x, hot_y); moved; drawn again where it moved or was written
+ * over (once per frame, after the frame's writes). */
+void display_pointer_set(const UBYTE *pix, const UBYTE *opaque, UWORD w, UWORD h, WORD hot_x, WORD hot_y);
+void display_pointer_move(WORD x, WORD y);
+void display_pointer_show(BOOL on);
+void display_pointer_update(void);
+#endif
+
 #endif

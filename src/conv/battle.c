@@ -39,14 +39,19 @@ static void put_obj(OutBuf *o, const uint8_t *d, size_t len, const Quant *q)
             for (k = 0; k < np; k++) {
                 opaque += s.kind[k] == PX_OPAQUE;
                 shade += s.kind[k] == PX_SHADOW;
-                pix[k] = q->map[s.pix[k]];
+                pix[k] = s.kind[k] == PX_OPAQUE ? q->map[s.pix[k]] : s.pix[k];
                 keep[k] = s.kind[k] == PX_OPAQUE;
             }
-            if (opaque) {
+            if (conv_rtg) {
+                if (opaque || shade) { /* no separate shadow: all in the runs; mask: their length */
+                    img = chunky_put_sprite(&blob, pix, s.kind, s.w, s.h);
+                    mask = (uint32_t)blob.len - img;
+                }
+            } else if (opaque) {
                 img = planar_put_image(&blob, pix, keep, s.w, s.h);
                 mask = planar_put_mask(&blob, s.kind, PX_OPAQUE, s.w, s.h, 0);
             }
-            if (shade)
+            if (shade && !conv_rtg)
                 shadow = planar_put_mask(&blob, s.kind, PX_SHADOW, s.w, s.h, 0);
             ob_be16(o, (unsigned)(uint16_t)s.ox);
             ob_be16(o, (unsigned)(uint16_t)s.oy);

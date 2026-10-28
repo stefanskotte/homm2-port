@@ -9,6 +9,96 @@
 #include "assets.h"
 #include "display.h"
 
+#ifdef H2_RTG
+/* The RTG build: the game's own pointers (ADVMCO.ICN: 0 the arrow, 1 the hourglass) in their
+ * colours, drawn by rtgdisplay.c. */
+#include "chunky.h"
+
+#define PTR_SIDE 64
+
+static UBYTE *bank_file;
+static UBYTE pix[2][PTR_SIDE * PTR_SIDE], opq[2][PTR_SIDE * PTR_SIDE];
+static UWORD pw[2], ph[2];
+static BOOL loaded, busy;
+
+static UWORD be16p(const UBYTE *p) { return (UWORD)((p[0] << 8) | p[1]); }
+
+/* Image i of the bank into pix[k], opq[k]: drawn over 0, and its silhouette over 0. */
+static BOOL take(int k, unsigned i)
+{
+    SpriteRec r;
+    Chunky c;
+    UWORD n = be16p(bank_file + 4);
+    if (i >= n)
+        return FALSE;
+    memset(&r, 0, sizeof r);
+    sprite_rec(&r, bank_file + 8 + i * 24UL, bank_file + 8 + n * 24UL + 4);
+    if (r.img == NO_DATA)
+        return FALSE;
+    pw[k] = r.w > PTR_SIDE ? PTR_SIDE : r.w;
+    ph[k] = r.h > PTR_SIDE ? PTR_SIDE : r.h;
+    c.pitch = pw[k], c.w = (WORD)pw[k], c.h = (WORD)ph[k];
+    c.base = pix[k];
+    memset(pix[k], 0, sizeof pix[k]);
+    ck_sprite(&c, NULL, &r, 0, 0, FALSE);
+    c.base = opq[k];
+    memset(opq[k], 0, sizeof opq[k]);
+    ck_sprite_colour(&c, NULL, &r, 0, 0, FALSE, 1);
+    return TRUE;
+}
+
+static void show(int k) { display_pointer_set(pix[k], opq[k], pw[k], ph[k], 0, 0); }
+
+BOOL pointer_load(const char *dir, UBYTE *pal)
+{
+    ULONG len;
+    (void)pal; /* (the pointer is in the palette's own colours) */
+    if (!(bank_file = load_data(dir, "ADVMCO.obj", &len, MEMF_ANY)))
+        return FALSE;
+    if (len < 12 || memcmp(bank_file, "H2OB", 4) || !take(0, 0)) {
+        PutStr("ADVMCO.obj: not an RTG bank with the pointer\n");
+        FreeVec(bank_file);
+        bank_file = NULL;
+        return FALSE;
+    }
+    if (!take(1, 1))
+        pw[1] = 0;
+    FreeVec(bank_file); /* (drawn into pix[] and opq[]: the bank is not needed any more) */
+    bank_file = NULL;
+    loaded = TRUE;
+    busy = FALSE;
+    show(0);
+    pointer_move(320, 240);
+    return TRUE;
+}
+
+void pointer_free(void)
+{
+    if (loaded)
+        display_pointer_set(NULL, NULL, 0, 0, 0, 0);
+    loaded = FALSE;
+}
+
+void pointer_move(WORD x, WORD y) { display_pointer_move(x, y); }
+
+void pointer_busy(BOOL on)
+{
+    if (!loaded || on == busy || (on && !pw[1]))
+        return;
+    busy = on;
+    show(on ? 1 : 0);
+    display_pointer_update(); /* at once: a load holds the frames up */
+}
+
+void pointer_idle(void) { pointer_busy(FALSE); }
+
+const UWORD *pointer_sprite(int n, int field)
+{
+    (void)n, (void)field;
+    return NULL;
+}
+
+#else
 #define MAX_H 32
 #define FIELD_ROWS MAX_H /* interlaced: MAX_H / 2 + 1 */
 #define SPR_BYTES (16 + FIELD_ROWS * 16 + 16)
@@ -139,3 +229,4 @@ const UWORD *pointer_sprite(int n, int field)
         return spr_odd;
     return NULL;
 }
+#endif

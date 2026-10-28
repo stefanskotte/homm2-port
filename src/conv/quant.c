@@ -139,3 +139,16 @@ void quant_build(const uint8_t *pal6, const uint32_t hist[256], const uint8_t *d
             q->rgb[Q_BASE + j][s] = (uint8_t)(a[3] > 0 ? a[s] / a[3] + 0.5 : (uint8_t)(q->rgb[j][s] >> 1));
     }
 }
+
+int quant_is_cycle(int i) { return is_cycle(i); }
+
+void quant_identity(const uint8_t *pal6, Quant *q)
+{
+    int i, c;
+    memset(q, 0, sizeof *q);
+    for (i = 0; i < 256; i++) {
+        for (c = 0; c < 3; c++)
+            q->rgb[i][c] = (uint8_t)(pal6[i * 3 + c] * 255 / 63);
+        q->map[i] = (uint8_t)i;
+    }
+}

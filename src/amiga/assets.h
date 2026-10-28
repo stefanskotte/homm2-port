@@ -17,6 +17,7 @@ typedef struct {
     UWORD w, h;
     UWORD srow;              /* bytes per plane row: ((w + 15) / 16) * 2 */
     UBYTE frames;            /* animation frames that follow it in its ICN */
+    UBYTE flip;              /* RTG: drawn mirrored (fs_mirror's copies); the AGA build mirrors the data */
     UBYTE *fast;             /* its data in fast RAM: image, mask, shadow back to back */
     ULONG img, mask, shadow; /* offsets from fast (and from chip), NO_DATA if absent */
     ULONG len;
@@ -104,6 +105,10 @@ BOOL load_scene(const Map *m); /* the static scene of the map, and the banks it 
 void scene_free(void);
 /* Map tile i changed (an object went or got a flag): take its parts again. */
 void scene_update_tile(const Map *m, ULONG i);
+/* An H2OB bank record (24 bytes, src/conv/banks.h) into r, its data in blob (the bank's data
+ * after the records); RTG banks (docs/rtg.md): img the run stream, len its length, no mask and
+ * no shadow. The fields the caller keeps for itself (chip, gen) are left alone. */
+void sprite_rec(SpriteRec *r, const UBYTE *rec, UBYTE *blob);
 /* Sprite id of image index of a bank (BANK_* or a map ObjectIcnType), -1 if none. */
 LONG sprite_id(unsigned bank, unsigned index);
 /* Where sprite id came from: bank << 8 | image index. */
