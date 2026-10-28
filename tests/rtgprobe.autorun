@@ -1,0 +1,4 @@
+FailAt 1000
+CD HOMM2:
+rtgprobe SHOT >HOMM2:out/rtgprobe.txt
+Echo >HOMM2:out/done "ok"

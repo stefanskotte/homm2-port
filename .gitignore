@@ -5,6 +5,7 @@
 *.agg
 build/
 emu/dh0/
+emu/dh0-rtg/
 emu/bin/
 emu/out/
 emu/shots/
@@ -38,3 +39,4 @@ tools/.venv/
 *.jpg
 *.JPG
 *.pdf
+*.adf

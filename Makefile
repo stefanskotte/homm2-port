@@ -473,3 +473,8 @@ build/host/campaigntest: src/game/tools/campaigntest.c $(wildcard src/game/*.c) 
 .PHONY: campaigntest
 
 .PHONY: cf-update release dblpaltest creditstest loadbenchtest profile membenchtest $(PHONY_CDA) qinfotest advtest hotseattest optionstest fpstest battleopts heroscreentest battletest battleplay battlespells battlesiege soundtest all convert scrolltest herotest castletest menutest launchtest package installtest clean
+
+# RTG display probe (src/probe/rtgprobe.c): UAE_CONFIG=a1200-040-rtg.uae emu/run.sh tests/rtgprobe.autorun 120 rtgprobe
+build/hd/rtgprobe: src/probe/rtgprobe.c
+	@mkdir -p $(dir $@)
+	$(CC68) $(CFLAGS68) -o $@ $<

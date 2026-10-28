@@ -1,0 +1,33 @@
+; A1200 + 68040/25 + 16 MB Z3 fast + a Zorro III RTG card (uaegfx, P96 on emu/dh0-rtg), AGA, Kickstart 3.2 -- the CPU
+; (cpu_frequency makes this WinUAE ignore the 25 MHz): quick functional runs only, no timings
+use_gui=no
+kickstart_rom_file=/Users/sfs/Devel/webadf/docs/kickstart3.2.rom
+chipset=aga
+chipset_compatible=A1200
+ntsc=false
+cpu_model=68040
+mmu_model=0
+fpu_model=68040
+cpu_24bit_addressing=false
+cpu_compatible=true
+cpu_cycle_exact=true
+cpu_memory_cycle_exact=true
+cpu_frequency=25000000
+cpu_data_cache=true
+cachesize=0
+chipmem_size=4
+fastmem_size=0
+z3mem_size=16
+nr_floppies=0
+floppy0type=-1
+filesystem2=rw,DH0:System:/Users/sfs/Devel/homm2/emu/dh0-rtg,1
+filesystem2=rw,HOMM2:HOMM2:/Users/sfs/Devel/homm2/build/hd,0
+gfx_width=720
+gfx_height=568
+gfx_linemode=double
+gfx_lores=false
+gfx_resolution=hires
+gfx_center_horizontal=smart
+gfx_center_vertical=smart
+gfxcard_type=ZorroIII
+gfxcard_size=4
