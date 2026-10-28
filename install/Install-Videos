@@ -63,6 +63,9 @@
 (set #failed 0)
 (complete 0)
 
+; an RTG install (data/RTG, Install-HoMM2): its videos in the RTG format (h2conv -t rtg)
+(set #conv-t (if (exists (tackon #data "RTG") (noreq)) "-t rtg " ""))
+
 (procedure P_VIDEO #name #what
     (set #vout (tackon #data (cat "video/" #name ".cdxl")))
     (set #vpart (tackon #data (cat "video/" #name ".part")))
@@ -72,7 +75,7 @@
         (
             (textfile (dest #vpart) (append "being converted\n"))
             (working "Converting the videos for the Amiga (" #vn " of " #total "): " #what)
-            (set #rc (run (cat "files/h2conv -anim \"" #anim "\" -step video:" #name " \"" #anim "\" \"" #data "\"") (safe)))
+            (set #rc (run (cat "files/h2conv " #conv-t "-anim \"" #anim "\" -step video:" #name " \"" #anim "\" \"" #data "\"") (safe)))
             (if (<> #rc 0)
                 (
                     (if (exists #vout) (delete #vout (safe)))

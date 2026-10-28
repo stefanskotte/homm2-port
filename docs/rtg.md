@@ -69,5 +69,9 @@ backwards.
    size, CDXL_INFO_CHUNKY in the info byte); the player loads each frame's palette and writes the
    frame doubled to 640 x 480 (tests/rtg-video.autorun: 15 fps, nothing late). The launcher shows
    an RTG install's loading picture ("H2LC", chunky) on the card's screen.
-7. Still to do: the installer's target choice, larger screen modes, the mover-free layers,
-   timings at real speed (040/25, then 030/25) and tuning.
+7. The installer: done. RTG is offered (and detected: Picasso96API or cybergraphics in LIBS:),
+   the RTG game (files/Heroes2-RTG.game, `make package`) is installed as Heroes2.game, the
+   converter runs with -t rtg, data/RTG marks the install for Install-Videos; no PAL/DblPAL
+   question (tests/rtg-install.autorun: installed and started through the launcher).
+8. Still to do: larger screen modes, the mover-free layers, timings at real speed (040/25,
+   then 030/25) and tuning.

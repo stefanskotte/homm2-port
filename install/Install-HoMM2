@@ -6,7 +6,7 @@
 ; points the installer to.
 ;
 ; Graphics: AGA, OCS/ECS or RTG, chosen at average or expert level; the default is what
-; this machine has (an RTG card, else the chipset). Only AGA exists yet.
+; this machine has (an RTG card, else the chipset). AGA and RTG exist; OCS/ECS is to come.
 
 (set @app-name "Heroes of Might and Magic II")
 
@@ -21,7 +21,7 @@
 
 (set #name-aga (cat "AGA (A1200, A4000)" (if (= #detected #aga) " - detected" "")))
 (set #name-ocs (cat "OCS/ECS, reduced colours (not available yet)" (if (= #detected #ocs) " - detected" "")))
-(set #name-rtg (cat "RTG graphics card (not available yet)" (if (= #detected #rtg) " - detected" "")))
+(set #name-rtg (cat "RTG graphics card, the original colours" (if (= #detected #rtg) " - detected" "")))
 
 (welcome "Welcome to the installation of Heroes of Might and Magic II for the Amiga.\n\nYou need your own copy of the game: its files are converted for the Amiga during the installation.")
 
@@ -30,14 +30,19 @@
         (prompt "Which graphics should the game use?")
         (help "AGA: the A1200/A4000 chipset, 256 colours with hardware scrolling.\n\n"
               "OCS/ECS: older chipsets, with fewer colours (later version).\n\n"
-              "RTG: a graphics card, with the original colours (later version).\n\n"
+              "RTG: a graphics card (Picasso96 or compatible, a 640 x 480 screen with 256 colours), "
+              "with the original colours.\n\n"
               "The default is what this Amiga has, but you may choose AGA on a machine "
               "with a graphics card too.")
         (choices #name-aga #name-ocs #name-rtg)
         (default #detected)))
 
-(if (<> #target #aga)
-    (message "This version of the game only has the AGA graphics yet: AGA will be installed."))
+(if (= #target #ocs)
+    (
+        (message "This version of the game does not have the OCS/ECS graphics yet: AGA will be installed.")
+        (set #target #aga)))
+; the converter's and the game's target (h2conv -t; files/Heroes2.game or files/Heroes2-RTG.game)
+(set #conv-t (if (= #target #rtg) "-t rtg " ""))
 
 ;; The AGA screen mode (the Amiga settings' Screen Mode, settings.txt's "screen"): PAL interlaced,
 ;; which any Amiga monitor or TV shows, or DblPAL, without the flicker, for a monitor that takes
@@ -45,22 +50,24 @@
 ;; DEVS:Monitors (OS 3.x Storage disk: Monitors/DblPAL); the installer offers to copy it from
 ;; SYS:Storage/Monitors. HOMM2SCREEN (pal | dblpal) names it for unattended installs.
 (set #has-dblpal (if (exists "DEVS:Monitors/DblPAL" (noreq)) 1 0))
-(set #screen
-    (askchoice
-        (prompt "Which screen mode should the game use?\n\n"
-                "You can change it later in the game (System Options, Amiga Settings, Screen Mode).")
-        (help "PAL interlaced: 640 x 480 on any Amiga monitor or TV, but it flickers, most of all thin "
-              "lines and small text.\n\n"
-              "DblPAL: the same picture without the flicker. It needs a monitor that takes 27 kHz "
-              "(a multisync monitor such as the 1940 or 1942, or many TFTs), or a scandoubler or flicker "
-              "fixer. A plain 31 kHz VGA monitor does not show it. The game is a little slower in DblPAL: "
-              "the display reads chip RAM twice as fast, which leaves the processor less of it.\n\n"
-              "DblPAL also needs the DblPAL monitor driver in DEVS:Monitors, from the Storage disk of "
-              "AmigaOS 3.x (Monitors/DblPAL).")
-        (choices "PAL interlaced (any monitor)"
-                 (cat "DblPAL, no flicker (27 kHz monitor)"
-                      (if #has-dblpal "" " - its driver is not installed")))
-        (default (if (= (getenv "HOMM2SCREEN") "dblpal") 1 0))))
+(set #screen 0)
+(if (= #target #aga) ; (an RTG install uses the card's mode)
+    (set #screen
+        (askchoice
+            (prompt "Which screen mode should the game use?\n\n"
+                    "You can change it later in the game (System Options, Amiga Settings, Screen Mode).")
+            (help "PAL interlaced: 640 x 480 on any Amiga monitor or TV, but it flickers, most of all thin "
+                  "lines and small text.\n\n"
+                  "DblPAL: the same picture without the flicker. It needs a monitor that takes 27 kHz "
+                  "(a multisync monitor such as the 1940 or 1942, or many TFTs), or a scandoubler or flicker "
+                  "fixer. A plain 31 kHz VGA monitor does not show it. The game is a little slower in DblPAL: "
+                  "the display reads chip RAM twice as fast, which leaves the processor less of it.\n\n"
+                  "DblPAL also needs the DblPAL monitor driver in DEVS:Monitors, from the Storage disk of "
+                  "AmigaOS 3.x (Monitors/DblPAL).")
+            (choices "PAL interlaced (any monitor)"
+                     (cat "DblPAL, no flicker (27 kHz monitor)"
+                          (if #has-dblpal "" " - its driver is not installed")))
+            (default (if (= (getenv "HOMM2SCREEN") "dblpal") 1 0)))))
 (if (and (= #screen 1) (not #has-dblpal))
     (if (exists "SYS:Storage/Monitors/DblPAL" (noreq))
         (if (askbool
@@ -234,7 +241,8 @@
 (copyfiles
     (prompt "Copying the game")
     (help @copyfiles-help)
-    (source "files/Heroes2.game")
+    (source (if (= #target #rtg) "files/Heroes2-RTG.game" "files/Heroes2.game"))
+    (newname "Heroes2.game")
     (dest #game))
 ; Its icon (files/Heroes2.info), with the stack the game needs.
 (copyfiles (source "files/Heroes2.info") (dest #game))
@@ -245,12 +253,17 @@
 (set #data (tackon #game "data"))
 (procedure P_STEP #step #what #done
     (working "Converting the game's graphics for the Amiga: " #what)
-    (set #rc (run (cat "files/h2conv -step " #step " \"" #src "\" \"" #data "\"") (safe)))
+    (set #rc (run (cat "files/h2conv " #conv-t "-step " #step " \"" #src "\" \"" #data "\"") (safe)))
     (if (<> #rc 0)
         (abort "The conversion of the game files failed at " #what " (error " #rc ")."))
     (complete #done)
 )
 (complete 0)
+(makedir #data)
+; the target, for Install-Videos (data/RTG: the RTG graphics)
+(if (= #target #rtg)
+    (textfile (dest (tackon #data "RTG")) (append "h2conv -t rtg\n"))
+    (if (exists (tackon #data "RTG") (noreq)) (delete (tackon #data "RTG") (safe))))
 (P_STEP "palette" "the palette" 12)
 (P_STEP "ground" "the terrain" 18)
 (P_STEP "objects1/8" "the map objects (1 of 8)" 24)
@@ -278,7 +291,7 @@
         (
             (textfile (dest #vpart) (append "being converted\n"))
             (working "Converting the game's videos for the Amiga: " #what)
-            (set #rc (run (cat "files/h2conv -anim \"" #anim "\" -step video:" #name " \"" #src "\" \"" #data "\"") (safe)))
+            (set #rc (run (cat "files/h2conv " #conv-t "-anim \"" #anim "\" -step video:" #name " \"" #src "\" \"" #data "\"") (safe)))
             (if (<> #rc 0)
                 (
                     (if (exists #vout) (delete #vout (safe)))

@@ -238,12 +238,13 @@ scrolltest: all convert
 	emu/run.sh tests/scroll-bench.autorun 600 scroll
 
 # The installer archive: the script, the game and the converter (no game data).
-package: build/hd/scroll build/hd/Heroes2 build/host/mkicon build/hd/h2conv build/hd/h2sound install/Install-HoMM2 install/Install-Videos
+package: build/hd/scroll build/hd/scroll-rtg build/hd/Heroes2 build/host/mkicon build/hd/h2conv build/hd/h2sound install/Install-HoMM2 install/Install-Videos
 	@mkdir -p build/hd/install/HoMM2-Install/files
 	cp install/Install-HoMM2 build/hd/install/HoMM2-Install/
 	cp install/Install-Videos build/hd/install/HoMM2-Install/
 	$(M68K) m68k-amigaos-strip -o build/hd/install/HoMM2-Install/files/Heroes2.game build/hd/scroll
-	chmod +x build/hd/install/HoMM2-Install/files/Heroes2.game
+	$(M68K) m68k-amigaos-strip -o build/hd/install/HoMM2-Install/files/Heroes2-RTG.game build/hd/scroll-rtg
+	chmod +x build/hd/install/HoMM2-Install/files/Heroes2.game build/hd/install/HoMM2-Install/files/Heroes2-RTG.game
 	cp build/hd/Heroes2 build/hd/install/HoMM2-Install/files/Heroes2
 	build/host/mkicon build/hd/install/HoMM2-Install/files/Heroes2.info
 	cp build/hd/h2conv build/hd/install/HoMM2-Install/files/h2conv
