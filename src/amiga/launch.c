@@ -30,6 +30,7 @@
 #include <proto/timer.h>
 #include <string.h>
 #include "../common/version.h"
+#include "rtgmode.h"
 
 H2_VERSTAG("Heroes2");
 
@@ -57,6 +58,7 @@ static ULONG pic_len;
 static UWORD *blank_pointer;
 static ULONG mode_id = PAL_MONITOR_ID | HIRESLACE_KEY;
 static BOOL rtg; /* an RTG install (loading.bin is "H2LC", chunky): a graphics card's screen */
+static UWORD scr_w = 640, scr_h = 480; /* the screen (an RTG mode may be bigger: the picture in its middle) */
 
 static ULONG now(void)
 {
@@ -98,7 +100,8 @@ static void draw_picture(struct Screen *s)
     if (rtg && pic && pic_len >= 12 && !memcmp(pic, "H2LC", 4)) { /* chunky, w bytes a row */
         x = (UWORD)(pic[4] << 8 | pic[5]), y = (UWORD)(pic[6] << 8 | pic[7]);
         w = (UWORD)(pic[8] << 8 | pic[9]), h = (UWORD)(pic[10] << 8 | pic[11]);
-        if (pic_len >= 12 + (ULONG)w * h && x + w <= 640 && y + h <= 480 && w && h)
+        x = (UWORD)(x + (scr_w - 640) / 2), y = (UWORD)(y + (scr_h - 480) / 2);
+        if (pic_len >= 12 + (ULONG)w * h && x + w <= scr_w && y + h <= scr_h && w && h)
             WriteChunkyPixels(&s->RastPort, x, y, x + w - 1, y + h - 1, pic + 12, w);
         return;
     }
@@ -130,35 +133,6 @@ static const UBYTE *setting(const UBYTE *f, ULONG len, const char *key)
     return v;
 }
 
-/* An RTG install: the graphics card's mode the game takes (rtgdisplay.c find_mode: HOMM2RTGMODE,
- * else the smallest RTG mode of at least 640 x 480 with 256 colours). */
-static ULONG rtg_mode(void)
-{
-    ULONG id = INVALID_ID, best = INVALID_ID, best_area = 0xFFFFFFFFUL;
-    char v[16];
-    if (GetVar((STRPTR) "HOMM2RTGMODE", (STRPTR)v, sizeof v, GVF_GLOBAL_ONLY) > 0) {
-        ULONG m = 0;
-        const char *p = v;
-        for (; *p; p++)
-            m = m << 4 | (ULONG)(*p <= '9' ? *p - '0' : (*p | 0x20) - 'a' + 10);
-        if (ModeNotAvailable(m) == 0)
-            return m;
-    }
-    while ((id = NextDisplayInfo(id)) != INVALID_ID) {
-        struct DimensionInfo dim;
-        ULONG w, h;
-        DisplayInfoHandle hd;
-        if (id < 0x00100000UL || ModeNotAvailable(id) || !(hd = FindDisplayInfo(id)) ||
-            !GetDisplayInfoData(hd, (UBYTE *)&dim, sizeof dim, DTAG_DIMS, 0))
-            continue;
-        w = dim.Nominal.MaxX - dim.Nominal.MinX + 1;
-        h = dim.Nominal.MaxY - dim.Nominal.MinY + 1;
-        if (w >= 640 && h >= 480 && dim.MaxDepth == 8 && w * h < best_area)
-            best = id, best_area = w * h;
-    }
-    return best;
-}
-
 /* The game's display mode: DblPAL when settings.txt's "screen = dblpal" (or HOMM2SCREEN=dblpal)
  * asks for it and the OS has the monitor, as the game decides (display.h display_select); an RTG
  * install's (loading.bin "H2LC") the card's. */
@@ -167,11 +141,24 @@ static void pick_mode(const UBYTE *set, ULONG set_len)
     char v[8];
     const UBYTE *s;
     BOOL dbl = FALSE;
-    if (pic && pic_len >= 4 && !memcmp(pic, "H2LC", 4)) {
-        ULONG m = rtg_mode();
-        if (m != INVALID_ID) {
+    if (pic && pic_len >= 4 && !memcmp(pic, "H2LC", 4)) { /* the mode the game takes (rtgmode.h) */
+        ULONG want = INVALID_ID, m;
+        if ((s = setting(set, set_len, "rtg_mode")) && s[0] == '0' && (s[1] | 0x20) == 'x') {
+            int k;
+            for (want = 0, k = 2; k < 10; k++) {
+                char c = (char)(s[k] | 0x20);
+                if (c >= '0' && c <= '9')
+                    want = want << 4 | (ULONG)(c - '0');
+                else if (c >= 'a' && c <= 'f')
+                    want = want << 4 | (ULONG)(c - 'a' + 10);
+                else
+                    break;
+            }
+        }
+        if ((m = rtg_mode_pick(want)) != INVALID_ID) {
             mode_id = m;
             rtg = TRUE;
+            rtg_mode_ok(m, &scr_w, &scr_h);
         }
         return;
     }
@@ -228,7 +215,7 @@ static void screen_proc(void)
     /* The game's display mode: PAL hires interlaced (or DblPAL) 640 x 480, 8 planes (display.h;
      * DblPAL's window starts 24 pixels right of the OS's default). Opened behind, drawn, then
      * brought to the front: it appears complete. */
-    s = OpenScreenTags(NULL, SA_DisplayID, mode_id, SA_Left, mode_id == DBLPALHIRESFF_KEY ? 24 : 0, SA_Width, 640, SA_Height, 480, SA_Depth, 8,
+    s = OpenScreenTags(NULL, SA_DisplayID, mode_id, SA_Left, mode_id == DBLPALHIRESFF_KEY ? 24 : 0, SA_Width, scr_w, SA_Height, scr_h, SA_Depth, 8,
                        SA_Behind, TRUE, SA_Quiet, TRUE, SA_ShowTitle, FALSE, SA_Type, CUSTOMSCREEN, SA_Exclusive, TRUE,
                        SA_Draggable, FALSE, TAG_END);
     t_open = now();

@@ -73,7 +73,7 @@ comma := ,
 prof_map = $(if $(filter 1,$(PROFILE)),-Wl$(comma)-Map=$(1).map)
 AMIGA_H  := $(wildcard src/amiga/*.h) $(wildcard src/game/*.h) src/common/layout.h src/common/h2ca.h src/conv/cdscsi.h src/common/version.h
 
-all: build/host/h2conv build/hd/scroll build/hd/h2conv build/host/h2sound build/hd/h2sound build/hd/Heroes2 build/hd/battleplay
+all: build/host/h2conv build/hd/scroll build/hd/h2conv build/host/h2sound build/hd/h2sound build/hd/Heroes2 build/hd/battleplay build/hd/HoMM2-Prefs
 
 build/host/h2conv: $(CONV_SRC) $(wildcard src/conv/*.h) src/common/layout.h src/common/version.h
 	@mkdir -p $(dir $@)
@@ -101,6 +101,11 @@ SCROLL_RTG_SRC := $(filter-out src/amiga/display.c,$(SCROLL_SRC)) src/amiga/rtgd
 build/hd/scroll-rtg: $(SCROLL_RTG_SRC) $(AMIGA_H) src/common/xform.h
 	@mkdir -p $(dir $@)
 	$(CC68) $(CFLAGS68) -DH2_RTG -o $@ $(SCROLL_RTG_SRC)
+
+# HoMM2-Prefs (src/amiga/prefs.c): the screen mode, with the system's screen mode requester.
+build/hd/HoMM2-Prefs: src/amiga/prefs.c src/amiga/settings.c src/amiga/settings.h src/amiga/rtgmode.h src/common/version.h
+	@mkdir -p $(dir $@)
+	$(CC68) $(CFLAGS68) -s -o $@ src/amiga/prefs.c src/amiga/settings.c
 
 # The RTG data from orig/gog, with the AGA install's sound and music next to it.
 convert-rtg: build/host/h2conv
@@ -165,7 +170,8 @@ battleplay: build/hd/battleplay
 	emu/run.sh tests/battleplay.autorun 900 bplay
 
 # The same for the RTG build (docs/rtg.md): UAE_CONFIG=a1200-040-rtg.uae emu/run.sh tests/rtg-battleplay.autorun ...
-BATTLEPLAY_RTG_SRC := $(filter-out src/amiga/display.c,$(BATTLEPLAY_SRC)) src/amiga/rtgdisplay.c src/amiga/chunky.c
+BATTLEPLAY_RTG_SRC := $(filter-out src/amiga/display.c,$(BATTLEPLAY_SRC)) src/amiga/rtgdisplay.c src/amiga/chunky.c \
+                      $(if $(filter src/amiga/settings.c,$(BATTLEPLAY_SRC)),,src/amiga/settings.c src/amiga/gamefiles.c)
 build/hd/battleplay-rtg: $(BATTLEPLAY_RTG_SRC) $(AMIGA_H) src/conv/battledef.h src/common/xform.h
 	@mkdir -p $(dir $@)
 	$(CC68) $(CFLAGS68) -DH2_RTG -o $@ $(BATTLEPLAY_RTG_SRC)
@@ -238,7 +244,7 @@ scrolltest: all convert
 	emu/run.sh tests/scroll-bench.autorun 600 scroll
 
 # The installer archive: the script, the game and the converter (no game data).
-package: build/hd/scroll build/hd/scroll-rtg build/hd/Heroes2 build/host/mkicon build/hd/h2conv build/hd/h2sound install/Install-HoMM2 install/Install-Videos
+package: build/hd/scroll build/hd/scroll-rtg build/hd/Heroes2 build/hd/HoMM2-Prefs build/host/mkicon build/hd/h2conv build/hd/h2sound install/Install-HoMM2 install/Install-Videos
 	@mkdir -p build/hd/install/HoMM2-Install/files
 	cp install/Install-HoMM2 build/hd/install/HoMM2-Install/
 	cp install/Install-Videos build/hd/install/HoMM2-Install/
@@ -247,6 +253,8 @@ package: build/hd/scroll build/hd/scroll-rtg build/hd/Heroes2 build/host/mkicon 
 	chmod +x build/hd/install/HoMM2-Install/files/Heroes2.game build/hd/install/HoMM2-Install/files/Heroes2-RTG.game
 	cp build/hd/Heroes2 build/hd/install/HoMM2-Install/files/Heroes2
 	build/host/mkicon build/hd/install/HoMM2-Install/files/Heroes2.info
+	cp build/hd/HoMM2-Prefs build/hd/install/HoMM2-Install/files/HoMM2-Prefs
+	build/host/mkicon -shape box -stack 16384 build/hd/install/HoMM2-Install/files/HoMM2-Prefs.info
 	cp build/hd/h2conv build/hd/install/HoMM2-Install/files/h2conv
 	cp build/hd/h2sound build/hd/install/HoMM2-Install/files/h2sound
 

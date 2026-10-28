@@ -1,11 +1,14 @@
 /* The RTG build's display (display.h with H2_RTG): an Intuition screen on a graphics card's
- * 640x480 8-bit mode, which the game writes changed rectangles to (display_write) from its
+ * 8-bit mode (rtgmode.h: the settings' rtg_mode from HoMM2-Prefs, else the smallest of 640 x 480 or
+ * more; the game's 640 x 480 in its middle), which the game writes changed rectangles to (display_write) from its
  * chunky surfaces in fast RAM. The mouse pointer is drawn here in software, in full colour, over
  * whatever is written (what lies under it is read back from the card and put back before a write
  * that touches it). Only graphics.library calls are used: P96 and PrismRTG both serve them.
  * A vertical-blank server counts the frames, as display.c's does (the chipset still makes them).
  * The copper-list functions are here too, doing nothing, for code shared with the AGA build. */
 #include "display.h"
+#include "rtgmode.h"
+#include "settings.h"
 
 #include <exec/interrupts.h>
 #include <exec/memory.h>
@@ -74,48 +77,29 @@ static ULONG vbl_code(register VblState *s __asm("a1"))
     return 0;
 }
 
-/* The smallest RTG mode of at least 640 x 480 with 8 bits (modes outside the chipset's
- * monitors: P96 does not set DIPF_IS_FOREIGN); HOMM2RTGMODE (hex) chooses one. */
-static ULONG find_mode(void)
-{
-    ULONG id = INVALID_ID, best = INVALID_ID, best_area = 0xFFFFFFFFUL;
-    char v[16];
-    if (GetVar((STRPTR)"HOMM2RTGMODE", (STRPTR)v, sizeof v, GVF_GLOBAL_ONLY) > 0) {
-        ULONG m = 0;
-        const char *p = v;
-        for (; *p; p++)
-            m = m << 4 | (ULONG)(*p <= '9' ? *p - '0' : (*p | 0x20) - 'a' + 10);
-        if (ModeNotAvailable(m) == 0)
-            return m;
-    }
-    while ((id = NextDisplayInfo(id)) != INVALID_ID) {
-        struct DimensionInfo dim;
-        ULONG w, h;
-        DisplayInfoHandle hd;
-        if (id < 0x00100000UL || ModeNotAvailable(id) || !(hd = FindDisplayInfo(id)) ||
-            !GetDisplayInfoData(hd, (UBYTE *)&dim, sizeof dim, DTAG_DIMS, 0))
-            continue;
-        w = dim.Nominal.MaxX - dim.Nominal.MinX + 1;
-        h = dim.Nominal.MaxY - dim.Nominal.MinY + 1;
-        if (w >= 640 && h >= 480 && dim.MaxDepth == 8 && w * h < best_area)
-            best = id, best_area = w * h;
-    }
-    return best;
-}
+/* Where the game's 640 x 480 lies on the screen (a bigger mode: in its middle). */
+static WORD ox, oy;
+static void ptr_shown_lost(void);
 
 BOOL display_open(void)
 {
-    if ((mode_id = find_mode()) == INVALID_ID) {
-        PutStr("display: no RTG screen mode of 640 x 480 with 256 colours\n");
+    UWORD sw = RTG_MIN_W, sh = RTG_MIN_H;
+    if ((mode_id = rtg_mode_pick(settings_rtg_mode())) == INVALID_ID) {
+        PutStr("display: no RTG screen mode of 640 x 480 or more with 256 colours\n");
         return FALSE;
     }
-    scr = OpenScreenTags(NULL, SA_DisplayID, mode_id, SA_Width, 640, SA_Height, 480, SA_Depth, 8, SA_Quiet, TRUE,
+    rtg_mode_ok(mode_id, &sw, &sh);
+    ox = (WORD)((sw - 640) / 2), oy = (WORD)((sh - 480) / 2);
+    Printf("display: RTG mode $%08lx, %ld x %ld\n", mode_id, (LONG)sw, (LONG)sh);
+    scr = OpenScreenTags(NULL, SA_DisplayID, mode_id, SA_Width, sw, SA_Height, sh, SA_Depth, 8, SA_Quiet, TRUE,
                          SA_ShowTitle, FALSE, SA_Type, CUSTOMSCREEN, SA_Exclusive, TRUE, SA_Draggable, FALSE,
                          SA_Interleaved, FALSE, TAG_END);
     if (!scr)
         return FALSE;
     SetRast(&scr->RastPort, 0);
-    win = OpenWindowTags(NULL, WA_CustomScreen, (ULONG)scr, WA_Backdrop, TRUE, WA_Borderless, TRUE, WA_Activate, TRUE,
+    /* the game's 640 x 480: the mouse comes in its coordinates */
+    win = OpenWindowTags(NULL, WA_CustomScreen, (ULONG)scr, WA_Left, ox, WA_Top, oy, WA_Width, 640, WA_Height, 480,
+                         WA_Borderless, TRUE, WA_Activate, TRUE,
                          WA_RMBTrap, TRUE, WA_SimpleRefresh, TRUE, WA_NoCareRefresh, TRUE, WA_ReportMouse, TRUE,
                          WA_IDCMP, IDCMP_MOUSEBUTTONS | IDCMP_RAWKEY | IDCMP_MOUSEMOVE, TAG_END);
     if (!win)
@@ -158,6 +142,7 @@ void display_blank(void)
 {
     if (scr)
         SetRast(&scr->RastPort, 0);
+    ptr_shown_lost();
 }
 
 static void ptr_release(void);
@@ -259,9 +244,12 @@ static void ptr_release(void)
 static void pointer_remove(void)
 {
     if (ptr_shown && scr)
-        WriteChunkyPixels(&scr->RastPort, sx, sy, sx + sw - 1, sy + sh - 1, under, sw);
+        WriteChunkyPixels(&scr->RastPort, ox + sx, oy + sy, ox + sx + sw - 1, oy + sy + sh - 1, under, sw);
     ptr_shown = FALSE;
 }
+
+/* The screen was cleared: what the pointer covered is gone with it. */
+static void ptr_shown_lost(void) { ptr_shown = FALSE; }
 
 void display_pointer_set(const UBYTE *pix, const UBYTE *opaque, UWORD w, UWORD h, WORD hot_x, WORD hot_y)
 {
@@ -319,7 +307,7 @@ void display_pointer_update(void)
     }
     sx = x0, sy = y0, sw = (WORD)(x1 - x0), sh = (WORD)(y1 - y0);
     /* ReadPixelArray8 rounds the width up to 16: room for that in under[] */
-    ReadPixelArray8(&scr->RastPort, sx, sy, sx + sw - 1, sy + sh - 1, under, &tmp_rp);
+    ReadPixelArray8(&scr->RastPort, ox + sx, oy + sy, ox + sx + sw - 1, oy + sy + sh - 1, under, &tmp_rp);
     {
         UWORD pitch = (UWORD)((sw + 15) & ~15);
         WORD dx = (WORD)(sx - (ptr_x - ptr_hx)), dy = (WORD)(sy - (ptr_y - ptr_hy));
@@ -334,7 +322,7 @@ void display_pointer_update(void)
                 o[x] = pk[x] ? pp[x] : u[x];
         }
     }
-    WriteChunkyPixels(&scr->RastPort, sx, sy, sx + sw - 1, sy + sh - 1, out, sw);
+    WriteChunkyPixels(&scr->RastPort, ox + sx, oy + sy, ox + sx + sw - 1, oy + sy + sh - 1, out, sw);
     shown_x = (WORD)(ptr_x - ptr_hx), shown_y = (WORD)(ptr_y - ptr_hy);
     ptr_shown = TRUE;
 }
@@ -347,7 +335,7 @@ void display_write(const UBYTE *src, ULONG pitch, WORD x, WORD y, WORD w, WORD h
         return;
     if (ptr_shown && x < sx + sw && sx < x + w && y < sy + sh && sy < y + h)
         pointer_remove(); /* (drawn again by display_pointer_update) */
-    WriteChunkyPixels(&scr->RastPort, x, y, x + w - 1, y + h - 1, (UBYTE *)src, pitch);
+    WriteChunkyPixels(&scr->RastPort, ox + x, oy + y, ox + x + w - 1, oy + y + h - 1, (UBYTE *)src, pitch);
 }
 
 void display_scroll(WORD dx, WORD dy, WORD x0, WORD y0, WORD x1, WORD y1)
@@ -356,5 +344,5 @@ void display_scroll(WORD dx, WORD dy, WORD x0, WORD y0, WORD x1, WORD y1)
         return;
     if (ptr_shown && x0 < sx + sw && sx < x1 && y0 < sy + sh && sy < y1)
         pointer_remove();
-    ScrollRaster(&scr->RastPort, dx, dy, x0, y0, x1 - 1, y1 - 1);
+    ScrollRaster(&scr->RastPort, dx, dy, ox + x0, oy + y0, ox + x1 - 1, oy + y1 - 1);
 }

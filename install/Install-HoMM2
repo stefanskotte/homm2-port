@@ -246,6 +246,13 @@
     (dest #game))
 ; Its icon (files/Heroes2.info), with the stack the game needs.
 (copyfiles (source "files/Heroes2.info") (dest #game))
+; HoMM2-Prefs: the screen mode (an RTG install: the graphics card's mode; AGA: PAL or DblPAL)
+(copyfiles
+    (prompt "Copying the game")
+    (help @copyfiles-help)
+    (source "files/HoMM2-Prefs")
+    (dest #game))
+(copyfiles (source "files/HoMM2-Prefs.info") (dest #game))
 (tooltype (dest (tackon #game "Heroes2")) (setstack 65536))
 
 ; The conversion runs in steps so the progress bar moves: the palette first (the other steps

@@ -21,6 +21,15 @@ the original art, developed on an 040/25 with a Zorro III card (WinUAE's uaegfx)
   the strip that comes into view. The mouse pointer is drawn by the game (full colour).
 - **Colour cycling:** palette entries changed with `LoadRGB32`, as on AGA.
 
+## The screen mode
+
+HoMM2-Prefs, in the game's drawer, chooses it with the system's screen mode requester: the
+card's modes with 256 colours and at least 640 x 480, as its driver names them (the user's own
+modes too). It goes to settings.txt (`[amiga] rtg_mode = 0x50031000`, or `auto`); the game and
+the launcher take it at their next start (src/amiga/rtgmode.h: HOMM2RTGMODE first, then the
+setting, then the smallest such mode). A bigger mode shows the game's 640 x 480 in its middle.
+On an AGA install HoMM2-Prefs offers PAL interlaced and DblPAL (`screen`).
+
 ## Measured (rtgprobe, WinUAE 040, uaegfx on Zorro III)
 
 | Operation | Time |
@@ -73,5 +82,6 @@ backwards.
    the RTG game (files/Heroes2-RTG.game, `make package`) is installed as Heroes2.game, the
    converter runs with -t rtg, data/RTG marks the install for Install-Videos; no PAL/DblPAL
    question (tests/rtg-install.autorun: installed and started through the launcher).
-8. Still to do: larger screen modes, the mover-free layers, timings at real speed (040/25,
-   then 030/25) and tuning.
+8. HoMM2-Prefs: done (the screen mode above).
+9. Still to do: using a bigger screen for more of the map, the mover-free layers, timings at real
+   speed (040/25, then 030/25) and tuning.

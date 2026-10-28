@@ -33,6 +33,8 @@
  *   intro = on          # the videos at the start (the logos and the intro): on | off
  *   log = off           # the game's messages to log.txt in its drawer, for reports: off | on
  *                       # (at the next start)
+ *   rtg_mode = auto     # RTG: the graphics card's screen mode, a display ID (0x50031000) from
+ *                       # HoMM2-Prefs, or auto
  *
  * New entries are one line in the table of settings.c (section, key, comment, range or names,
  * default, the field); System Options and the Amiga settings screen (optionscreen.h) show a
@@ -57,6 +59,12 @@ enum {
     SET_MUSIC_SOURCE, SET_PANEL, SET_SCREEN, SET_FPS, SET_ANIMATION, SET_SFX_CACHE, SET_INTRO, SET_LOG,
     SET_COUNT
 };
+
+/* [amiga] rtg_mode: the RTG build's screen mode (a display ID, chosen with HoMM2-Prefs; "auto" or
+ * absent: RTG_MODE_AUTO, the smallest RTG mode of at least 640 x 480 with 256 colours). */
+#define RTG_MODE_AUTO 0xFFFFFFFFUL /* (graphics/displayinfo.h INVALID_ID) */
+ULONG settings_rtg_mode(void);
+void settings_set_rtg_mode(ULONG id);
 
 /* Load path (defaults first; a missing file keeps them). TRUE if the file was read. */
 BOOL settings_load(const char *path);

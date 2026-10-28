@@ -3,6 +3,11 @@
  * (36, 47) of the window, 92 and 110 pixels apart, the Okay button at (113, 362). */
 #include "optionscreen.h"
 
+#ifdef H2_RTG /* (the screen mode's name) */
+#include <graphics/displayinfo.h>
+#include <intuition/intuition.h>
+#include <proto/graphics.h>
+#endif
 #include <stdio.h>
 #include <string.h>
 
@@ -276,10 +281,19 @@ static const struct {
       "Where the music comes from: the Protracker modules of the music pack (MOD); the game CD's music copied to the hard "
       "disk by the installer (CD Copy, played by Paula); or the game CD in the drive (CD Drive: the drive plays it through "
       "its own audio output, which must be connected). Without the copy or the CD the modules play.", NULL },
+#ifdef H2_RTG
+    { SET_SCREEN, "Screen Mode", "The graphics card's mode (HoMM2-Prefs)",
+      "The graphics card's screen mode, 256 colours and at least 640 x 480 (a bigger one shows the game in its middle). "
+      "HoMM2-Prefs in the game's drawer chooses it, from the modes the card's driver offers; it takes effect at the next "
+      "start of the game.",
+      "The graphics card's screen mode is chosen with HoMM2-Prefs, in the game's drawer. It takes effect at the next start "
+      "of the game." },
+#else
     { SET_SCREEN, "Screen Mode", "PAL interlaced or DblPAL (next start)",
       "The AGA display, 640 x 480 in 256 colours: PAL interlaced (any Amiga monitor or TV; it flickers) or DblPAL (no "
       "flicker, 48 frames a second; needs a monitor that takes 27 kHz, or a scandoubler or flicker fixer, and the DblPAL "
-      "monitor in DEVS:Monitors). Takes effect at the next start of the game. OCS/ECS and RTG are not available yet.", NULL },
+      "monitor in DEVS:Monitors). Takes effect at the next start of the game. HoMM2-Prefs chooses it too.", NULL },
+#endif
     { SET_SFX_CACHE, "Effects Memory", "Chip RAM for sound effects (next start)",
       "Amiga: the chip RAM kept for the sound effects, off or 100 to 400 KB. More keeps more effects loaded; less leaves "
       "more room for the battle and castle screens. Takes effect at the next start of the game.", NULL },
@@ -322,8 +336,22 @@ static void am_value(int i, char *s, int n)
     case SET_ANIMATION: snprintf(s, (size_t)n, v == ANIMD_LOW ? "Low" : v == ANIMD_REDUCED ? "Reduced" : "Full"); break;
     case SET_MUSIC_SOURCE: music_source_name(s, n); break;
     case SET_SCREEN:
+#ifdef H2_RTG
+    {
+        struct NameInfo ni;
+        struct Screen *sc = display_window() ? display_window()->WScreen : NULL;
+        ULONG id = sc ? GetVPModeID(&sc->ViewPort) : INVALID_ID;
+        (void)v;
+        if (id != INVALID_ID && GetDisplayInfoData(NULL, (UBYTE *)&ni, sizeof ni, DTAG_NAME, id))
+            snprintf(s, (size_t)n, "%s", (const char *)ni.Name);
+        else
+            snprintf(s, (size_t)n, "RTG");
+        break;
+    }
+#else
         snprintf(s, (size_t)n, v != SCREEN_DBLPAL ? "PAL Interlaced" : display_dblpal_available() ? "DblPAL" : "DblPAL (none)");
         break;
+#endif
     case SET_SFX_CACHE:
         if (v)
             snprintf(s, (size_t)n, "%d KB", v * (int)(SFX_CACHE_STEP / 1024));
@@ -343,6 +371,9 @@ static void am_value(int i, char *s, int n)
 /* The line under the list for entry i: what the setting does, or why it cannot be had. */
 static const char *am_line(int i)
 {
+#ifdef H2_RTG
+    return am_entries[i].line;
+#endif
     if (am_entries[i].id == SET_SCREEN && settings_get(SET_SCREEN) == SCREEN_DBLPAL && !display_dblpal_available())
         return "No DblPAL monitor: PAL interlaced is used";
     if (am_entries[i].id == SET_SCREEN && settings_get(SET_SCREEN) != (disp.mode == DISP_MODE_DBLPAL ? SCREEN_DBLPAL : SCREEN_AGA))

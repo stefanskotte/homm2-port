@@ -46,10 +46,16 @@ static const Entry table[SET_COUNT] = {
 
 static BYTE value[SET_COUNT];
 static char file_path[256];
+/* [amiga] rtg_mode: the RTG screen mode's display ID (HoMM2-Prefs), RTG_MODE_AUTO: none chosen */
+static ULONG rtg_mode = RTG_MODE_AUTO;
+
+ULONG settings_rtg_mode(void) { return rtg_mode; }
+void settings_set_rtg_mode(ULONG id) { rtg_mode = id; }
 
 static void defaults(void)
 {
     int i;
+    rtg_mode = RTG_MODE_AUTO;
     for (i = 0; i < SET_COUNT; i++)
         value[i] = table[i].def;
 }
@@ -69,6 +75,23 @@ static BOOL same(const char *a, const char *b, int n)
 static void parse(const char *sec, int sl, const char *key, int kl, const char *val, int vl)
 {
     int i, v, k;
+    if (same(sec, "amiga", sl) && same(key, "rtg_mode", kl)) { /* a display ID: 0x and hex digits, or auto */
+        ULONG m = 0;
+        if (vl > 2 && val[0] == '0' && (val[1] | 0x20) == 'x' && vl <= 10) {
+            for (k = 2; k < vl; k++) {
+                char c = (char)(val[k] | 0x20);
+                if (c >= '0' && c <= '9')
+                    m = m << 4 | (ULONG)(c - '0');
+                else if (c >= 'a' && c <= 'f')
+                    m = m << 4 | (ULONG)(c - 'a' + 10);
+                else
+                    return;
+            }
+            rtg_mode = m;
+        } else if (same(val, "auto", vl))
+            rtg_mode = RTG_MODE_AUTO;
+        return;
+    }
     for (i = 0; i < SET_COUNT; i++) {
         const Entry *e = &table[i];
         if (!same(sec, e->section, sl) || !same(key, e->key, kl))
@@ -169,6 +192,11 @@ BOOL settings_save(void)
         snprintf(line + n, sizeof line - (size_t)n, "# %s\n", e->comment);
         ok = ok && FPuts(f, (STRPTR)line) == 0;
     }
+    if (rtg_mode == RTG_MODE_AUTO)
+        snprintf(line, sizeof line, "rtg_mode = auto     # RTG: the graphics card's screen mode, from HoMM2-Prefs (auto: the smallest of 640 x 480 or more with 256 colours)\n");
+    else
+        snprintf(line, sizeof line, "rtg_mode = 0x%08lx # RTG: the graphics card's screen mode, from HoMM2-Prefs (auto: the smallest of 640 x 480 or more with 256 colours)\n", (unsigned long)rtg_mode);
+    ok = ok && FPuts(f, (STRPTR)line) == 0;
     Close(f);
     return ok;
 }
