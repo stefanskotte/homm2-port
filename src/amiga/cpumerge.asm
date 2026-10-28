@@ -302,6 +302,112 @@ _merge_run3:
 	movem.l	(sp)+,d2-d7/a2-a6
 	rts
 
+; ---------------------------------------------------------------- copy_lrows (cpumerge.h)
+; Each row through a jump into a run of 22 moves (the widest row, 704 pixels): no loop a row,
+; and the whole loop (54 bytes) stays in the instruction cache.
+
+	xdef	_copy_lrows
+_copy_lrows:
+	movem.l	d2/a2,-(sp)
+	movem.l	12(sp),a0-a1		; src, dst
+	movem.l	20(sp),d0-d2		; longs, rows, stride
+	lsl.l	#2,d0
+	sub.l	d0,d2			; stride less the row's bytes
+	lsr.l	#1,d0			; the moves' bytes (2 each)
+	lea	.end(pc),a2
+	suba.l	d0,a2
+	subq.l	#1,d1
+	bmi.s	.done
+.row:	jmp	(a2)
+	rept	22
+	move.l	(a0)+,(a1)+
+	endr
+.end:	adda.l	d2,a0
+	adda.l	d2,a1
+	dbf	d1,.row
+.done:	movem.l	(sp)+,d2/a2
+	rts
+
+; ---------------------------------------------------------------- mirror_lrows (cpumerge.h)
+; Rows with no padding bits (bi 0): each byte through the table, straight into the destination,
+; then the padding bytes cleared. Otherwise the reversed bytes go to mr_tmp (with zeros after
+; them) and the row is taken out of it bi bits on, a longword at a time (BFEXTU: the shift of
+; the C version's two bytes per output byte for nothing).
+
+	xdef	_mirror_lrows
+MIRROR_MAX	equ	512		; (cpumerge.h)
+_mirror_lrows:
+	movem.l	d2-d7/a2-a5,-(sp)
+	movem.l	44(sp),a0-a1		; src, dst
+	movem.l	52(sp),d5-d7		; srow, w, rows
+	move.l	64(sp),a2		; the table
+	lea	mr_tmp,a5
+	move.l	d5,d4
+	lsl.l	#3,d4
+	sub.l	d6,d4			; sh = the row's padding bits
+	move.l	d4,d3
+	lsr.l	#3,d3			; by: whole padding bytes
+	and.l	#7,d4			; bi
+	move.l	d5,d2
+	sub.l	d3,d2			; n: the bytes reversed
+	moveq	#0,d1
+	tst.l	d7
+	beq.s	.out
+	tst.w	d4
+	bne.s	.shifted
+.r0:	lea	(a0,d2.l),a3
+	move.l	a1,a4
+	move.w	d2,d0
+	subq.w	#1,d0
+.b0:	move.b	-(a3),d1
+	move.b	(a2,d1.w),(a4)+
+	dbf	d0,.b0
+	move.w	d3,d0
+	bra.s	.z0e
+.z0:	clr.b	(a4)+
+.z0e:	dbf	d0,.z0
+	add.l	d5,a0
+	add.l	d5,a1
+	subq.l	#1,d7
+	bne.s	.r0
+	bra.s	.out
+.shifted:
+	clr.l	(a5,d2.l)		; zeros after the reversed bytes
+	clr.l	4(a5,d2.l)
+	move.l	d5,d6
+	lsr.l	#2,d6			; whole longwords a row
+.r1:	lea	(a0,d2.l),a3
+	move.l	a5,a4
+	moveq	#0,d1
+	move.w	d2,d0
+	subq.w	#1,d0
+.b1:	move.b	-(a3),d1
+	move.b	(a2,d1.w),(a4)+
+	dbf	d0,.b1
+	move.l	a1,a4
+	move.l	d4,d0			; the bit offset
+	move.l	d6,d3
+	bra.s	.l1e
+.l1:	bfextu	(a5){d0:32},d1
+	move.l	d1,(a4)+
+	add.l	#32,d0
+.l1e:	dbf	d3,.l1
+	btst	#1,d5
+	beq.s	.n1
+	bfextu	(a5){d0:16},d1
+	move.w	d1,(a4)
+.n1:	add.l	d5,a0
+	add.l	d5,a1
+	subq.l	#1,d7
+	bne.s	.r1
+.out:	movem.l	(sp)+,d2-d7/a2-a5
+	rts
+
+	section	mrdata,bss
+	cnop	0,4
+mr_tmp:	ds.b	MIRROR_MAX+8
+	section	code,code
+
 ; ---------------------------------------------------------------- the blitter copy list (blitq.h)
 ; bq_func: graphics.library's blitter queue calls it (QBlit) whenever the blitter is free for
 ; this node, A0 the custom chips, A1 the node (&bq). It starts the next copy of the list and

@@ -23,7 +23,7 @@
  *        as the adventure map does] [ONLY/N battle 1..3] [DETAIL/N the animation: 0 full, 1 reduced,
  *        2 low (BattleOpts.detail, the Amiga settings')] [SYLVAN/S a Sorceress's army (phoenixes,
  *        unicorns, druids, elves, dwarves) against zombies, as on an A4000D]
- *        [FASTLEFT/N KB: leave only that much fast RAM free] */
+ *        [FASTLEFT/N KB: leave only that much fast RAM free] [LOG/S the game's log = on] */
 #include <dos/dos.h>
 #include <exec/memory.h>
 #include <proto/dos.h>
@@ -847,8 +847,8 @@ static int run(int mode, const char *dir)
 
 int main(void)
 {
-    static const char tmpl[] = "DIR/A,NOSHOTS/S,MAPCHIP/N,ONLY/N,DETAIL/N,SYLVAN/S,FASTLEFT/N";
-    LONG args[7] = { 0 };
+    static const char tmpl[] = "DIR/A,NOSHOTS/S,MAPCHIP/N,ONLY/N,DETAIL/N,SYLVAN/S,FASTLEFT/N,LOG/S";
+    LONG args[8] = { 0 };
     APTR fast_ballast = NULL;
     ULONG fast_ballast_len = 0;
     struct RDArgs *rda = ReadArgs(tmpl, args, NULL);
@@ -868,6 +868,7 @@ int main(void)
     only = args[3] ? (int)*(LONG *)args[3] : 0;
     detail = (UBYTE)(args[4] ? *(LONG *)args[4] : 0);
     sylvan = args[5] != 0;
+    load_log = args[7] != 0; /* the game's log = on: loads, slow frames */
     if (detail)
         Printf("animation detail %ld\n", (LONG)detail);
     if (!timer_open())

@@ -499,6 +499,10 @@ static void mirror_rows(const UBYTE *s, UBYTE *d, UWORD srow, UWORD w, ULONG row
     /* each output byte from two reversed source bytes, the second one carried to the next
      * (one table look-up a byte, no copy of the row) */
     UWORD sh = (UWORD)(srow * 8 - w), by = sh >> 3, bi = sh & 7, nb = (UWORD)(8 - bi), i;
+    if (srow <= MIRROR_MAX && !(srow & 1)) {
+        mirror_lrows(s, d, srow, w, rows, rev8); /* cpumerge.asm: the same, 2-3 times as fast */
+        return;
+    }
     while (rows--) {
         const UBYTE *e = s + srow - by;
         UBYTE *o = d;
@@ -925,24 +929,14 @@ static void draw_img(UBYTE *buf, Img *im, WORD x, WORD y, BOOL flip, WORD colour
 /* Copy rectangle r (x 32-aligned) between two interleaved buffers. */
 static void copy_rect(UBYTE *dst, const UBYTE *src, const BRect *r)
 {
-    WORD y, p, n = (WORD)((r->x1 - r->x0) >> 5);
+    WORD n = (WORD)((r->x1 - r->x0) >> 5);
     ULONG off = (ULONG)r->y0 * LINE + (r->x0 >> 3);
     if (r->x0 == 0 && r->x1 == BGFX_W) {
         CopyMemQuick((APTR)(src + off), dst + off, (ULONG)(r->y1 - r->y0) * LINE - (PROW - BGFX_W / 8));
         return;
     }
-    for (y = r->y0; y < r->y1; y++, off += LINE)
-        for (p = 0; p < 8; p++) {
-            const ULONG *s = (const ULONG *)(src + off + p * PROW);
-            ULONG *d = (ULONG *)(dst + off + p * PROW);
-            WORD i = n;
-            while (i >= 4) {
-                d[0] = s[0], d[1] = s[1], d[2] = s[2], d[3] = s[3];
-                d += 4, s += 4, i -= 4;
-            }
-            while (i--)
-                *d++ = *s++;
-        }
+    if (n > 0 && r->y1 > r->y0) /* the plane rows of all its lines: one run of rows PROW apart */
+        copy_lrows(src + off, dst + off, (ULONG)n, (ULONG)(r->y1 - r->y0) * 8, PROW);
 }
 
 /* Rectangle r (x 32-aligned) of the composite into chip buffer b, through its mirror. */
@@ -3350,7 +3344,7 @@ static ULONG copper_sig(void)
 
 void bgfx_frame(UWORD budget_ms)
 {
-    ULONG t0, us, f0, sig, frame_px;
+    ULONG t0, us, f0, sig, frame_px, t_items, t_comp, t_copy = 0, t_list = 0, mir0 = stats.mirrored;
     int i, front = back ^ 1;
     BOOL flip;
     /* one frame on from the last (the buffer drawn last time is on screen, so the other one
@@ -3367,6 +3361,7 @@ void bgfx_frame(UWORD budget_ms)
     update(now_ms());
     build_items();
     diff_items();
+    t_items = us_since(t0);
     flip = ndirty > 0 || nsdirty > 0 || !showing || defer > 0; /* defer: an earlier frame's change waits */
     for (i = 0, frame_px = 0; i < ndirty; i++)
         frame_px += (ULONG)(dirty[i].x1 - dirty[i].x0) * (dirty[i].y1 - dirty[i].y0);
@@ -3404,6 +3399,7 @@ void bgfx_frame(UWORD budget_ms)
         add_rect(pend7[1], &npend7[1], MAX_PEND, sdirty[i]);
     }
     nsdirty = 0;
+    t_comp = us_since(t0);
     cycle_colours(cycle_step);
     sig = copper_sig();
     if (pal_frames)
@@ -3433,6 +3429,7 @@ void bgfx_frame(UWORD budget_ms)
             stats.chip_bytes += (ULONG)((pend7[back][i].x1 - pend7[back][i].x0) >> 3) * (pend7[back][i].y1 - pend7[back][i].y0);
         }
         npend7[back] = 0;
+        t_copy = us_since(t0);
     }
     if (flip || sig != cop_sig[lp]) {
         int b = flip ? back : front;
@@ -3441,6 +3438,7 @@ void bgfx_frame(UWORD budget_ms)
         if (DISP_ROWS > 1)
             build_list(lists[lp][1], chip[b], 1);
         cop_sig[lp] = sig;
+        t_list = us_since(t0);
         if (pal_frames && cur_pal == palette)
             pal_frames--; /* the normal palette is back in the registers after two frames */
         display_show(lists[lp][0], lists[lp][1]);
@@ -3458,6 +3456,10 @@ void bgfx_frame(UWORD budget_ms)
             Printf("battle: something wrote past screen buffer %ld (frame %ld)\n", (LONG)i, stats.frames), log_sync();
             memset(chip[i] + BUF_BYTES, 0xA5, 16);
         }
+    if (load_log && us > 40000) /* what a slow frame spent its time on (times from its start) */
+        Printf("battle: frame %ld took %ld ms: items %ld, composed %ld (%ld K pixels, %ld mirrored), chip copies %ld, lists %ld\n",
+               stats.frames, us / 1000, t_items / 1000, t_comp / 1000, frame_px / 1000, stats.mirrored - mir0, t_copy / 1000,
+               t_list / 1000);
     stats.us += us;
     if (us > stats.worst_us)
         stats.worst_us = us;

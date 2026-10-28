@@ -36,6 +36,16 @@ typedef struct {
 } MergeRun3;
 void merge_run3(MergeRun3 *r);
 
+/* rows rows of longs longwords (1..22) copied from src to dst, both rows stride bytes apart (an
+ * interleaved rectangle: its plane rows are one run of equal rows). */
+void copy_lrows(const void *src, void *dst, ULONG longs, ULONG rows, ULONG stride);
+
+/* Each of rows rows of srow bytes (w pixels, srow * 8 - w < 16) mirrored from src to dst: the
+ * row's bits reversed (rev: a byte's bits reversed, by byte) and moved left by its padding.
+ * srow even, at most MIRROR_MAX. */
+#define MIRROR_MAX 512
+void mirror_lrows(const UBYTE *src, UBYTE *dst, ULONG srow, ULONG w, ULONG rows, const UBYTE *rev);
+
 /* cpumerge.asm's MR_* offsets */
 typedef char merge_run_offsets_ok[offsetof(MergeRun, n) == 24 && offsetof(MergeRun, emask) == 28 &&
                                   offsetof(MergeRun, rows) == 32 && offsetof(MergeRun, dnext) == 36 &&
