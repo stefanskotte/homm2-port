@@ -103,6 +103,7 @@
 #include "c2p.h"
 #include "profile.h"
 #include "../common/layout.h"
+#include "../common/xform.h"
 #include "../game/ground.h"
 #include "../game/objinfo.h"
 #include "../game/path.h"
@@ -2760,8 +2761,13 @@ static void dd_shade(const Hero *h, BOOL on)
                 (tx >= h->x - DD_DISTANCE / 2 && tx <= h->x + DD_DISTANCE / 2 && ty >= h->y - DD_DISTANCE / 2 && ty <= h->y + DD_DISTANCE / 2))
                 continue;
             CopyMem((APTR)comp_get(tx, ty), c, sizeof c);
+#ifdef H2_RTG /* the original's strong darkening */
+            for (y = 0; y < TILE * TILE; y++)
+                ((UBYTE *)c)[y] = h2_xform[0][((UBYTE *)c)[y]];
+#else
             for (y = 0; y < TILE; y++)
                 c[7 * TILE + y] = 0xFFFFFFFFUL; /* the shadow half of the palette */
+#endif
             ring_put_comp(&ring, tx, ty, c, &win);
         }
 }

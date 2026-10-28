@@ -1,0 +1,7 @@
+FailAt 1000
+CD HOMM2:
+Stack 65536
+scroll-rtg data-rtg MAP=maps/BROKENA.MP2 HEROSCREENTEST >HOMM2:out/bench.txt
+; a second run: its "memory at exit" must be 0 (the first one keeps the OS's one-time caches)
+scroll-rtg data-rtg MAP=maps/BROKENA.MP2 HEROSCREENTEST >HOMM2:out/bench2.txt
+Echo >HOMM2:out/done "ok"

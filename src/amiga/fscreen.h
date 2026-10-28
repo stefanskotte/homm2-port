@@ -39,6 +39,17 @@ typedef struct {
     UWORD prow, w, h;
 } FsSurf;
 
+/* Where pixel (x, y) of s lies: its byte in plane 0 (AGA: x a multiple of 8); a surface whose
+ * base is that is a view of s from (x, y) on. */
+static inline UBYTE *fs_at(const FsSurf *s, WORD x, WORD y)
+{
+#ifdef H2_RTG
+    return s->base + (LONG)y * s->prow * 8 + x;
+#else
+    return s->base + (LONG)y * s->prow * 8 + (x >> 3);
+#endif
+}
+
 /* Input, as the screen sees it (also what a test hook feeds in). */
 enum { FS_IN_NONE, FS_IN_MOVE, FS_IN_DOWN, FS_IN_UP, FS_IN_RIGHT, FS_IN_KEY, FS_IN_RIGHT_UP };
 typedef struct {

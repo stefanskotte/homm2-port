@@ -66,6 +66,23 @@ static void message(const char *title, const char *body, int buttons)
 }
 
 /* Chunky pixels to and from the surface, x a multiple of 8, n pixels (a multiple of 8). */
+#ifdef H2_RTG
+static void c2p_row(const FsSurf *s, WORD x, WORD y, WORD n, const UBYTE *px)
+{
+    CopyMem((APTR)px, fs_at(s, x, y), (ULONG)n);
+}
+
+static void p2c_row(const FsSurf *s, WORD x, WORD y, WORD n, UBYTE *px)
+{
+    CopyMem(fs_at(s, x, y), px, (ULONG)n);
+}
+
+/* The pixel (x, y) of a composite (mapcomp.h layout: chunky on RTG). */
+static UBYTE comp_pixel(const ULONG *c, int x, int y)
+{
+    return ((const UBYTE *)c)[y * TILE + x];
+}
+#else
 static void c2p_row(const FsSurf *s, WORD x, WORD y, WORD n, const UBYTE *px)
 {
     UBYTE *row = s->base + (ULONG)y * s->prow * 8 + (x >> 3);
@@ -114,11 +131,16 @@ static UBYTE comp_pixel(const ULONG *c, int x, int y)
             v |= (UBYTE)(1 << p);
     return v;
 }
+#endif
 
 static UBYTE brightest(void) /* the palette's white, for frames */
 {
     int i, best = 0, bv = -1;
+#ifdef H2_RTG
+    for (i = 0; i < 256; i++) {
+#else
     for (i = 18; i < 128; i++) {
+#endif
         int v = pal[i * 3] + pal[i * 3 + 1] + pal[i * 3 + 2];
         if (v > bv)
             bv = v, best = i;
@@ -526,7 +548,13 @@ void puzzle_run(AdvScreenCtx *c)
                         w0 = 1; /* the left half is outside */
                     if (x + TILE > AREA_X + AREA)
                         w1 = 1;
+#ifdef H2_RTG /* chunky: the row's halves inside the area */
+                    p = 0;
+                    CopyMem((UBYTE *)comp + row * TILE + w0 * 16, fs_at(C, (WORD)(x + w0 * 16), yy), (ULONG)(w1 - w0) * 16);
+                    for (; p < 0; p++) {
+#else
                     for (p = 0; p < 8; p++) {
+#endif
                         UWORD *d = (UWORD *)(C->base + (ULONG)yy * C->prow * 8 + p * C->prow + (x >> 3));
                         ULONG v = comp[p * TILE + row];
                         if (w0 == 0 && w1 == 2)

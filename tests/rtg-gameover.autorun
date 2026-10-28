@@ -1,0 +1,9 @@
+FailAt 1000
+CD HOMM2:
+Stack 65536
+Delete >NIL: HOMM2:out/hs.txt
+scroll-rtg data-rtg MAP=maps/DEATHG.MP2 GAMEOVERTEST=WIN LABEL=win- SETTINGS=HOMM2:out/none.txt HISCORES=HOMM2:out/hs.txt >HOMM2:out/bench.txt
+Type HOMM2:out/hs.txt >>HOMM2:out/bench.txt
+scroll-rtg data-rtg MAP=maps/BROKENA.MP2 GAMEOVERTEST=LOSE LABEL=lose- SETTINGS=HOMM2:out/none.txt HISCORES=HOMM2:out/hs.txt >>HOMM2:out/bench.txt
+scroll-rtg data-rtg MAP=maps/BROKENA.MP2 GAMEOVERTEST=BANISH LABEL=banish- SETTINGS=HOMM2:out/none.txt HISCORES=HOMM2:out/hs.txt >>HOMM2:out/bench.txt
+Echo >HOMM2:out/done "ok"

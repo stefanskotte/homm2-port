@@ -38,6 +38,7 @@
 #include "assets.h"
 #include "audio.h"
 #include "castleinfo.h"
+#include "chunky.h"
 #include "dialog.h"
 #include "display.h"
 #include "fpsmeter.h"
@@ -49,7 +50,7 @@
 
 #define SCR_W 640
 #define SCR_H 480
-#define PROW 88               /* bytes per plane row: the 704 pixels the display fetches */
+#define PROW FS_PROW          /* bytes per plane row: the 704 pixels the display fetches (RTG: 640 chunky) */
 #define LINE (8 * PROW)
 #define BUF_BYTES ((ULONG)LINE * SCR_H)
 #define PAD 32                /* guard bytes: edge longwords are read and written back */
@@ -333,6 +334,15 @@ static BOOL surf_alloc_prow(Surf *s, UWORD w, UWORD h, UWORD prow)
     s->w = w;
     s->h = h;
     s->mem = AllocVec((ULONG)s->prow * 8 * h + 2 * PAD, prow ? MEMF_ANY : MEMF_ANY | MEMF_CLEAR);
+#ifdef H2_RTG
+    if (s->mem && prow) { /* chunky rows of prow * 8 bytes: the bytes past w zeroed, and the guards */
+        UWORD r;
+        memset(s->mem, 0, PAD);
+        memset(s->mem + PAD + (ULONG)s->prow * 8 * h, 0, PAD);
+        for (r = 0; r < h && (UWORD)(s->prow * 8) > w; r++)
+            memset(s->mem + PAD + (ULONG)r * s->prow * 8 + w, 0, (ULONG)(s->prow * 8 - w));
+    }
+#else
     if (s->mem && prow) {
         UWORD r, n = (UWORD)(h * 8), wb = (UWORD)(w >> 3);
         UBYTE *t = s->mem + PAD + wb;
@@ -348,6 +358,7 @@ static BOOL surf_alloc_prow(Surf *s, UWORD w, UWORD h, UWORD prow)
             for (r = 0; r < n; r++, t += prow)
                 memset(t, 0, (ULONG)(prow - wb));
     }
+#endif
     s->base = s->mem ? s->mem + PAD : NULL;
     note_fast();
     return s->mem != NULL;
@@ -365,7 +376,11 @@ static void surf_planes(const Surf *s, UBYTE *pl[8])
 {
     int p;
     for (p = 0; p < 8; p++)
+#ifdef H2_RTG
+        pl[p] = s->base; /* chunky: text.c and the rectangles use pl[0] */
+#else
         pl[p] = s->base + p * s->prow;
+#endif
 }
 
 static UWORD surf_bpr(const Surf *s) { return (UWORD)(s->prow * 8); }
@@ -450,20 +465,8 @@ static Bank *bk(const char *name)
     blob = b->file + 8 + b->n * 24UL + 4;
     if (!(b->img = AllocVec(b->n * (ULONG)sizeof(SpriteRec) + 4, MEMF_ANY | MEMF_CLEAR)))
         goto bad;
-    for (i = 0; i < b->n; i++) {
-        const UBYTE *r = b->file + 8 + i * 24UL;
-        SpriteRec *s = &b->img[i];
-        s->ox = (WORD)be16(r);
-        s->oy = (WORD)be16(r + 2);
-        s->w = be16(r + 4);
-        s->h = be16(r + 6);
-        s->frames = r[8] & 0x1F;
-        s->srow = (UWORD)(((s->w + 15) >> 4) * 2);
-        s->fast = blob;
-        s->img = be32(r + 12);
-        s->mask = s->img != NO_DATA ? be32(r + 16) : NO_DATA;
-        s->shadow = be32(r + 20);
-    }
+    for (i = 0; i < b->n; i++)
+        sprite_rec(&b->img[i], b->file + 8 + i * 24UL, blob);
     note_fast();
     return b;
 bad:
@@ -567,6 +570,14 @@ static BOOL bank_sprite(const SpriteRec *sr)
 
 /* Draw sr's image through its mask, then its shadow (plane 7 set), at (x, y) clipped to c:
  * per destination longword, each touched once (8 planes read, merged, written). */
+#ifdef H2_RTG
+static void put_img(const Surf *s, const SpriteRec *sr, WORD x, WORD y, const BRect *c)
+{
+    Chunky k;
+    k.base = s->base, k.pitch = (ULONG)s->prow * 8, k.w = (WORD)s->w, k.h = (WORD)s->h;
+    ck_sprite(&k, (const CkClip *)c, sr, x, y, sr && sr->flip);
+}
+#else
 static void put_img(const Surf *s, const SpriteRec *sr, WORD x, WORD y, const BRect *c)
 {
     const UBYTE *img, *mask, *shadow;
@@ -681,6 +692,8 @@ static void put_img(const Surf *s, const SpriteRec *sr, WORD x, WORD y, const BR
 }
 
 
+#endif
+
 static BRect surf_rect(const Surf *s)
 {
     BRect r;
@@ -714,6 +727,14 @@ static void text_centre(const Surf *s, WORD cx, WORD y, const char *t, int font,
 /* rect_fill's fill (the same clipping), the middle of each plane row by longwords */
 /* no memset calls for the short rows (gcc turns the loop into one per row) */
 __attribute__((optimize("no-tree-loop-distribute-patterns")))
+#ifdef H2_RTG
+static void fill(const Surf *s, WORD x, WORD y, WORD w, WORD h, UBYTE colour)
+{
+    Chunky k;
+    k.base = s->base, k.pitch = (ULONG)s->prow * 8, k.w = (WORD)(s->prow * 8), k.h = 0x7FFF;
+    ck_fill(&k, x, y, w, h, colour);
+}
+#else
 static void fill(const Surf *s, WORD x, WORD y, WORD w, WORD h, UBYTE colour)
 {
     WORD lim = (WORD)(surf_bpr(s) * 8), yy;
@@ -753,6 +774,8 @@ static void fill(const Surf *s, WORD x, WORD y, WORD w, WORD h, UBYTE colour)
             }
         }
 }
+
+#endif
 
 static void num(char *s, LONG v) { fmt(s, 12, "%ld", v); }
 
@@ -963,6 +986,17 @@ static inline void copy_bytes(UBYTE *d, const UBYTE *s, ULONG n)
         *d++ = *s++;
 }
 
+#ifdef H2_RTG
+/* chunky: columns x0..x1 of rows rows (dline, sline bytes apart) */
+static void copy_rows(UBYTE *dst, ULONG dline, UWORD dprow, const UBYTE *src, ULONG sline, UWORD sprow, WORD x0,
+                      WORD x1, WORD rows)
+{
+    WORD y;
+    (void)dprow, (void)sprow;
+    for (y = 0; y < rows; y++, dst += dline, src += sline)
+        copy_bytes(dst + x0, src + x0, (ULONG)(x1 - x0));
+}
+#else
 static void copy_rows(UBYTE *dst, ULONG dline, UWORD dprow, const UBYTE *src, ULONG sline, UWORD sprow, WORD x0,
                       WORD x1, WORD rows)
 {
@@ -985,6 +1019,7 @@ static void copy_rows(UBYTE *dst, ULONG dline, UWORD dprow, const UBYTE *src, UL
         for (p = 0; p < 8; p++)
             copy_bytes(dst + p * dprow + off, src + p * sprow + off, n);
 }
+#endif
 
 /* The town, the bottom bar and the name in r (x 32-aligned): what is under the overlays. */
 static void compose_under(const BRect *r)
@@ -992,10 +1027,16 @@ static void compose_under(const BRect *r)
     BRect t = *r, nr;
     if (rect_and(&t, &town_rect)) {
         const SpriteRec *b = spr(town_bkg(), 0);
+#ifdef H2_RTG /* (the picture's runs drawn: opaque) */
+        if (b && b->img != NO_DATA && b->w >= SCR_W)
+            put_img(&comp, b, 0, 0, &t);
+        else
+#else
         if (b && b->img != NO_DATA && b->w >= SCR_W)
             copy_rows(comp.base + (ULONG)t.y0 * LINE, LINE, PROW, b->fast + b->img + (ULONG)t.y0 * b->srow * 8,
                       (ULONG)b->srow * 8, b->srow, t.x0, t.x1, (WORD)(t.y1 - t.y0));
         else
+#endif
             fill(&comp, t.x0, t.y0, (WORD)(t.x1 - t.x0), (WORD)(t.y1 - t.y0), 0);
         draw_town(&t, NULL, NULL);
     }
@@ -1043,11 +1084,17 @@ static void compose(const BRect *r)
         if (ov[i].on && rect_hit(&ov[i].r, r)) {
             WORD x0 = r->x0 > ov[i].r.x0 ? r->x0 : ov[i].r.x0, x1 = r->x1 < ov[i].r.x1 ? r->x1 : ov[i].r.x1;
             WORD y0 = r->y0 > ov[i].r.y0 ? r->y0 : ov[i].r.y0, y1 = r->y1 < ov[i].r.y1 ? r->y1 : ov[i].r.y1, y;
+#ifdef H2_RTG
+            for (y = y0; y < y1; y++)
+                copy_bytes(comp.base + (ULONG)y * LINE + x0, ov[i].plane[0] + (ULONG)(y - ov[i].r.y0) * ov[i].bpr + (x0 - ov[i].r.x0),
+                           (ULONG)(x1 - x0));
+#else
             int p;
             for (y = y0; y < y1; y++)
                 for (p = 0; p < 8; p++)
                     copy_bytes(comp.base + (ULONG)y * LINE + p * PROW + (x0 >> 3),
                                ov[i].plane[p] + (ULONG)(y - ov[i].r.y0) * ov[i].bpr + ((x0 - ov[i].r.x0) >> 3), (ULONG)((x1 - x0) >> 3));
+#endif
         }
 }
 
@@ -1069,6 +1116,7 @@ static void comp_fill(WORD upto)
     bot_fill_y = upto;
 }
 
+#ifndef H2_RTG
 /* Copy rectangle r (x 32-aligned) between two interleaved full-screen buffers. */
 static void copy_rect(UBYTE *dst, const UBYTE *src, const BRect *r)
 {
@@ -1136,6 +1184,30 @@ static void build_list(UWORD *list, UBYTE *buf, int field)
     cop_end(&c);
 }
 
+#endif
+
+#ifdef H2_RTG
+/* The colour cycling of the original palette's ranges, as on the adventure map. */
+static void cycle_colours(ULONG step)
+{
+    static const UBYTE sets[4][3] = { { 214, 4, 0 }, { 218, 4, 0 }, { 231, 5, 1 }, { 238, 4, 0 } };
+    static UBYTE cp[768];
+    static ULONG done = 0xFFFFFFFFUL;
+    int s;
+    if (step == done)
+        return;
+    done = step;
+    for (s = 0; s < 4; s++) {
+        UWORD start = sets[s][0], len = sets[s][1], last = (UWORD)(len - 1), id;
+        for (id = 0; id < len; id++) {
+            UWORD src = sets[s][2] ? (UWORD)((id + step) % len) : (UWORD)(last - ((step + last - id) % len));
+            CopyMem(palette + (start + src) * 3, cp + (start + id) * 3, 3);
+        }
+    }
+    (void)cycle_hi, (void)cycle_lo;
+    display_palette_range(cp, 214, 241 - 214 + 1);
+}
+#else
 /* The colour cycling of palette entries 1..17, as on the adventure map. */
 static void cycle_colours(ULONG step)
 {
@@ -1152,11 +1224,70 @@ static void cycle_colours(ULONG step)
     }
 }
 
+#endif
+
 /* One displayed frame: animate, recompose what changed, show it from the next blank on. */
 /* The hidden buffer's pending rectangles copied from the one on screen (front) by the
  * blitter, in bands of BQ_BAND lines, so that the CPU can take over the ones not started yet
  * (steal_catch_up). What does not fit the list stays pending. */
 #define BQ_BAND 32
+#ifdef H2_RTG
+/* RTG: what changed is composed and written to the card at once. */
+static void cs_frame(void)
+{
+    ULONG t0, us, f0, vbl;
+    int i;
+    while (showing && display_frames() == frame_at)
+        display_wait_frame();
+    f0 = display_frames();
+    t0 = now();
+    prof_begin();
+    comp_fill((WORD)(bot_fill_y + 48));
+    vbl = display_frames();
+    if (frozen || !anim_period)
+        anim_vbl = vbl;
+    else if (vbl - anim_vbl >= anim_period) {
+        anim_vbl = vbl;
+        anim_f++;
+        for (i = 0; i < nanim; i++)
+            dirty_rect(anim_rect[i]);
+    }
+    if (vbl - cycle_vbl >= 11) {
+        cycle_vbl = vbl;
+        cycle_step++;
+    }
+    if (ndirty || nfresh)
+        comp_fill(SCR_H); /* the writes below read the composite */
+    for (i = 0; i < ndirty; i++) {
+        compose(&dirty[i]);
+        display_write(comp.base + (ULONG)dirty[i].y0 * LINE + dirty[i].x0, LINE, dirty[i].x0, dirty[i].y0,
+                      (WORD)(dirty[i].x1 - dirty[i].x0), (WORD)(dirty[i].y1 - dirty[i].y0));
+    }
+    ndirty = 0;
+    for (i = 0; i < nfresh; i++)
+        display_write(comp.base + (ULONG)fresh[i].y0 * LINE + fresh[i].x0, LINE, fresh[i].x0, fresh[i].y0,
+                      (WORD)(fresh[i].x1 - fresh[i].x0), (WORD)(fresh[i].y1 - fresh[i].y0));
+    nfresh = 0;
+    cycle_colours(cycle_step);
+    display_pointer_show(ctx->pointer);
+    display_pointer_update();
+    shown_at = display_frames();
+    showing = TRUE;
+    frame_at = display_frames();
+    us = us_since(t0);
+    prof_end();
+    st_frames++;
+    st_us += us;
+    if (us > st_worst)
+        st_worst = us;
+    if (us > FRAME_MS * 1000UL || display_frames() - f0 > FRAME_MS / 20) {
+        st_late++;
+        fps_tick(TRUE);
+    } else
+        fps_tick(FALSE);
+    (void)cdefer, (void)cdefer_px, (void)lp, (void)cop_sig;
+}
+#else
 static BRect bq_rect[BQ_MAX];
 static void catch_up(int front)
 {
@@ -1292,6 +1423,8 @@ static void cs_frame(void)
         fps_tick(FALSE);
 }
 
+#endif
+
 /* ---------------------------------------------------------------- input */
 
 static void push(UBYTE kind, UWORD code, WORD x, WORD y)
@@ -1404,8 +1537,13 @@ static int ov_push(UBYTE *const plane[8], UWORD bpr, WORD x, WORD y, UWORD w, UW
         if ((ov[i].save = AllocVec((ULONG)wb * 8 * (ov[i].r.y1 - ov[i].r.y0), MEMF_ANY))) {
             UBYTE *d = ov[i].save;
             for (y = (UWORD)ov[i].r.y0; y < (UWORD)ov[i].r.y1; y++)
+#ifdef H2_RTG /* (chunky: wb * 8 pixels a row) */
+                for (p = 0; p < 1; p++, d += wb * 8)
+                    copy_bytes(d, comp.base + (ULONG)y * LINE + ov[i].r.x0, (ULONG)wb * 8);
+#else
                 for (p = 0; p < 8; p++, d += wb)
                     copy_bytes(d, comp.base + (ULONG)y * LINE + p * PROW + (ov[i].r.x0 >> 3), wb);
+#endif
             for (k = 0; k < ndirty; k++) /* not composed yet: the composite there is old */
                 if (rect_hit(&dirty[k], &ov[i].r))
                     ov[i].stale = TRUE;
@@ -1445,8 +1583,13 @@ static void ov_pop(int i)
         BRect r = ov[i].r;
         int p;
         for (y = (UWORD)r.y0; y < (UWORD)r.y1; y++)
+#ifdef H2_RTG
+            for (p = 0; p < 1; p++, sv += wb * 8)
+                copy_bytes(comp.base + (ULONG)y * LINE + r.x0, sv, (ULONG)wb * 8);
+#else
             for (p = 0; p < 8; p++, sv += wb)
                 copy_bytes(comp.base + (ULONG)y * LINE + p * PROW + (r.x0 >> 3), sv, wb);
+#endif
         add_rect(fresh, &nfresh, r);
     } else
         add_rect(dirty, &ndirty, ov[i].r);
@@ -1464,8 +1607,13 @@ static void grab(UBYTE *const plane[8], UWORD bpr, WORD x, WORD y, UWORD w, UWOR
         WORD sy = (WORD)(y + row);
         if (sy < 0 || sy >= SCR_H)
             continue;
+#ifdef H2_RTG
+        for (p = 0; p < 1; p++)
+            copy_bytes(plane[0] + (ULONG)row * bpr, comp.base + (ULONG)sy * LINE + x, (ULONG)w);
+#else
         for (p = 0; p < 8; p++)
             copy_bytes(plane[p] + (ULONG)row * bpr, comp.base + (ULONG)sy * LINE + p * PROW + (x >> 3), (ULONG)(w >> 3));
+#endif
     }
 }
 
@@ -3841,8 +3989,13 @@ static void chip_give(void)
 
 static BOOL open_screen(void)
 {
+#ifdef H2_RTG /* (the screen is on the card: no chip RAM) */
+    (void)chip_take;
+    display_claim();
+#else
     if (!chip_take() || !(null_sprite = AllocMem(64, MEMF_CHIP | MEMF_CLEAR)))
         return FALSE;
+#endif
     /* the composite has the display's rows: 88 bytes per plane */
     /* the bottom bar: not cleared (draw_strip fills it all first), its guard bytes zeroed */
     if (!surf_alloc_prow(&comp, SCR_W, SCR_H, PROW) || !surf_alloc_prow(&bot, SCR_W, BOT_H, SCR_W / 8))
@@ -3851,6 +4004,19 @@ static BOOL open_screen(void)
     return TRUE;
 }
 
+#ifdef H2_RTG
+static void show_first(void)
+{
+    ndirty = npend[0] = npend[1] = nfresh = 0;
+    bot_fill_y = SCR_H;
+    compose(&screen_rect);
+    display_palette(palette);
+    display_write(comp.base, LINE, 0, 0, SCR_W, SCR_H);
+    frame_at = shown_at = display_frames();
+    showing = TRUE;
+    anim_vbl = cycle_vbl = display_frames();
+}
+#else
 /* The whole screen composed into both buffers and shown. */
 static void show_first(void)
 {
@@ -3895,6 +4061,7 @@ static void show_first(void)
     showing = TRUE;
     anim_vbl = cycle_vbl = display_frames();
 }
+#endif
 
 int castlescreen_run(CastleScreenCtx *c)
 {

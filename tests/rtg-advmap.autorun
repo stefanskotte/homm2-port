@@ -1,0 +1,8 @@
+FailAt 1000
+CD HOMM2:
+Stack 65536
+; the adventure spells, the world view, the puzzle, digging (ADVTEST=SPELLS), then boats
+; (ADVTEST=BOATS); the second run's "memory at exit" must be 0
+scroll-rtg data-rtg MAP=maps/Alteris.mp2 ADVTEST=SPELLS >HOMM2:out/spells.txt
+scroll-rtg data-rtg MAP=maps/Alteris.mp2 ADVTEST=BOATS >HOMM2:out/boats.txt
+Echo >HOMM2:out/done "ok"

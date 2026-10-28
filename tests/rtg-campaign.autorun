@@ -1,0 +1,14 @@
+FailAt 1000
+CD HOMM2:
+Stack 65536
+; The campaign's videos are time-limited (the lords' choice loops until a click: Roland then)
+Set HOMM2VIDEOTEST 3000
+Delete >NIL: HOMM2:saves/#?_Complete.sav
+Delete >NIL: HOMM2:out/hs.txt
+scroll-rtg data-rtg CAMPAIGNTEST LABEL=a- SETTINGS=HOMM2:out/none.txt HISCORES=HOMM2:out/hs.txt >HOMM2:out/bench.txt
+scroll-rtg data-rtg CAMPAIGNTEST LABEL=b- SETTINGS=HOMM2:out/none.txt HISCORES=HOMM2:out/hs.txt >>HOMM2:out/bench.txt
+;  the expansion's choice and the end of a campaign (the Price of Loyalty's last scenario)
+scroll-rtg data-rtg CAMPAIGNTEST LABEL=c- SETTINGS=HOMM2:out/none.txt HISCORES=HOMM2:out/hs.txt >>HOMM2:out/bench.txt
+Type HOMM2:out/hs.txt >>HOMM2:out/bench.txt
+Unset HOMM2VIDEOTEST
+Echo >HOMM2:out/done "ok"

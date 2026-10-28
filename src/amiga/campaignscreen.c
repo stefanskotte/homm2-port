@@ -66,6 +66,9 @@ static void tip(const char *title, const char *body)
 /* The palette index of a surface's pixel. */
 static UBYTE pixel(const FsSurf *s, WORD x, WORD y)
 {
+#ifdef H2_RTG
+    return *fs_at(s, x, y);
+#endif
     const UBYTE *row = s->base + (ULONG)y * 8 * s->prow + (x >> 3);
     UBYTE bit = (UBYTE)(0x80 >> (x & 7)), c = 0;
     int p;

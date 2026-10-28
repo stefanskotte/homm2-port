@@ -29,6 +29,8 @@ void ck_sprite(const Chunky *s, const CkClip *c, const SpriteRec *r, WORD x, WOR
 void ck_sprite_part(const Chunky *s, const CkClip *c, const SpriteRec *r, WORD x, WORD y, BOOL mirror, UBYTE what);
 /* The same with every opaque pixel turned into colour (a silhouette). */
 void ck_sprite_colour(const Chunky *s, const CkClip *c, const SpriteRec *r, WORD x, WORD y, BOOL mirror, UBYTE colour);
+/* What lies under the sprite's opaque pixels through transform table t (2..9). */
+void ck_sprite_shade(const Chunky *s, const CkClip *c, const SpriteRec *r, WORD x, WORD y, BOOL mirror, UBYTE t);
 /* Whether pixel (u, v) of sprite r is drawn (opaque or a transform), unmirrored. */
 BOOL ck_sprite_hit(const SpriteRec *r, WORD u, WORD v);
 void ck_fill(const Chunky *s, WORD x, WORD y, WORD w, WORD h, UBYTE colour);

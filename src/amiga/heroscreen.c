@@ -260,10 +260,16 @@ static BOOL under_keep(Under *u, WORD x, WORD y, WORD w, WORD h)
     if (!(u->mem = AllocVec((ULONG)u->w / 8 * 8 * u->h, MEMF_ANY)))
         return FALSE;
     note_fast();
+#ifdef H2_RTG /* chunky: rows of w bytes */
+    for (row = 0, p = 0; row < u->h; row++)
+        CopyMem(fs_at(C, u->x, (WORD)(u->y + row)), u->mem + (ULONG)row * u->w, (ULONG)u->w);
+    (void)p;
+#else
     for (row = 0; row < u->h; row++)
         for (p = 0; p < 8; p++)
             CopyMem(C->base + (ULONG)(u->y + row) * FS_LINE + p * FS_PROW + u->x / 8, u->mem + ((ULONG)row * 8 + p) * (u->w / 8),
                     (ULONG)u->w / 8);
+#endif
     return TRUE;
 }
 
@@ -273,10 +279,16 @@ static void under_put(Under *u)
     int p;
     if (!u->mem)
         return;
+#ifdef H2_RTG
+    for (row = 0, p = 0; row < u->h; row++)
+        CopyMem(u->mem + (ULONG)row * u->w, fs_at(C, u->x, (WORD)(u->y + row)), (ULONG)u->w);
+    (void)p;
+#else
     for (row = 0; row < u->h; row++)
         for (p = 0; p < 8; p++)
             CopyMem(u->mem + ((ULONG)row * 8 + p) * (u->w / 8), C->base + (ULONG)(u->y + row) * FS_LINE + p * FS_PROW + u->x / 8,
                     (ULONG)u->w / 8);
+#endif
     fs_mark(u->x, u->y, u->w, u->h);
 }
 
@@ -323,15 +335,7 @@ static const SpriteRec *mon_static(unsigned monster)
     if (memcmp(b, "H2OB", 4) || k >= (n = be16(b + 4)))
         return NULL;
     r = b + 8 + k * 24;
-    mon_spr.ox = (WORD)be16(r);
-    mon_spr.oy = (WORD)be16(r + 2);
-    mon_spr.w = be16(r + 4);
-    mon_spr.h = be16(r + 6);
-    mon_spr.srow = (UWORD)(((mon_spr.w + 15) >> 4) * 2);
-    mon_spr.fast = (UBYTE *)b + 8 + n * 24 + 4;
-    mon_spr.img = be32(r + 12);
-    mon_spr.mask = mon_spr.img != NO_DATA ? be32(r + 16) : NO_DATA;
-    mon_spr.shadow = be32(r + 20);
+    sprite_rec(&mon_spr, r, (UBYTE *)b + 8 + n * 24 + 4);
     return mon_spr.w ? &mon_spr : NULL;
 }
 
@@ -745,7 +749,7 @@ static void bar_slot(const Bar *b, int i)
         put("STRIP", (unsigned)(mi->race < 6 ? 4 + mi->race : 10), x, y);
         if ((s = fs_sprite(monh_bank(t->monster), 0))) { /* the portrait stays in its frame */
             FsSurf c = *C;
-            c.base = C->base + (ULONG)y * FS_LINE + (x & ~15) / 8;
+            c.base = fs_at(C, (WORD)(x & ~15), y);
             c.w = (UWORD)(((x + b->w + 15) & ~15) - (x & ~15));
             c.h = (UWORD)b->h;
             fs_put(&c, s, (WORD)((x & 15) + s->ox), s->oy, FALSE);

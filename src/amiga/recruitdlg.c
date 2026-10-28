@@ -83,7 +83,7 @@ void recruit_render(const FsSurf *s, RecSprite spr, unsigned mon, ULONG avail, U
     if (p) {
         /* the portrait stays in its frame: a view of the window from (REC_IX + 32, 36), 96 x 108 */
         FsSurf c = *s;
-        c.base = s->base + 36UL * s->prow * 8 + (REC_IX + 32) / 8;
+        c.base = fs_at(s, REC_IX + 32, 36);
         c.w = 96, c.h = 108;
         fs_put(&c, p, (WORD)(8 + p->ox), p->oy, FALSE);
     }
@@ -184,6 +184,16 @@ static void window_copy(UBYTE *win, BOOL to_comp)
 {
     FsSurf *c = fs_comp();
     int row, p;
+#ifdef H2_RTG /* chunky: a row of REC_W bytes */
+    for (row = 0, p = 0; row < REC_H; row++) {
+        UBYTE *w = win + (ULONG)row * REC_W, *d = fs_at(c, REC_X, (WORD)(REC_Y + row));
+        if (to_comp)
+            CopyMem(w, d, REC_W);
+        else
+            CopyMem(d, w, REC_W);
+    }
+    (void)p;
+#else
     for (row = 0; row < REC_H; row++)
         for (p = 0; p < 8; p++) {
             UBYTE *w = win + (ULONG)row * REC_W + p * (REC_W / 8);
@@ -193,6 +203,7 @@ static void window_copy(UBYTE *win, BOOL to_comp)
             else
                 CopyMem(d, w, REC_W / 8);
         }
+#endif
     if (to_comp)
         fs_mark(REC_X, REC_Y, REC_W, REC_H);
 }

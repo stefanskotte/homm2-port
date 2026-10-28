@@ -13,6 +13,7 @@
 #include "../common/layout.h"
 #include "../common/version.h"
 #include "audio.h"
+#include "chunky.h"
 #include "gamefiles.h"
 #include "text.h"
 
@@ -78,15 +79,7 @@ static const SpriteRec *sprite(const char *icn, unsigned k, BOOL mon)
         return NULL;
     r = b + 8 + k * 24;
     memset(&mon_rec, 0, sizeof mon_rec);
-    mon_rec.ox = (WORD)be16(r);
-    mon_rec.oy = (WORD)be16(r + 2);
-    mon_rec.w = be16(r + 4);
-    mon_rec.h = be16(r + 6);
-    mon_rec.srow = (UWORD)(((mon_rec.w + 15) >> 4) * 2);
-    mon_rec.fast = (UBYTE *)b + 8 + n * 24 + 4;
-    mon_rec.img = be32(r + 12);
-    mon_rec.mask = mon_rec.img != NO_DATA ? be32(r + 16) : NO_DATA;
-    mon_rec.shadow = be32(r + 20);
+    sprite_rec(&mon_rec, r, (UBYTE *)b + 8 + n * 24 + 4);
     return mon_rec.w && mon_rec.img != NO_DATA ? &mon_rec : NULL;
 }
 
@@ -101,6 +94,21 @@ static void draw(const SpriteRec *r, WORD x, WORD y, int how)
     y = (WORD)(y + TOP);
     if ((how & D_MIRROR) && fs_mirror(r, &m, &mem))
         r = &m;
+#ifdef H2_RTG
+    {
+        Chunky k;
+        k.base = C->base, k.pitch = (ULONG)C->prow * 8, k.w = (WORD)C->w, k.h = (WORD)C->h;
+        (void)t, (void)black, (void)plane;
+        if (how & D_BLACK) { /* the shadow, then the image all black */
+            ck_sprite_part(&k, NULL, r, x, y, r->flip, CK_XFORM);
+            ck_sprite_colour(&k, NULL, r, x, y, r->flip, 0);
+        } else {
+            ck_sprite(&k, NULL, r, x, y, r->flip);
+            if (how & D_DARK) /* the original's darkening under the image */
+                ck_sprite_shade(&k, NULL, r, x, y, r->flip, 2);
+        }
+    }
+#else
     if (how & D_BLACK) {
         /* the shadow as it is, then the image through its mask from a black copy */
         t = *r, t.img = NO_DATA;
@@ -119,6 +127,7 @@ static void draw(const SpriteRec *r, WORD x, WORD y, int how)
             fs_put(C, &t, x, y, FALSE);
         }
     }
+#endif
     FreeVec(mem);
 }
 
@@ -186,8 +195,13 @@ static void background(const char *icn, BOOL dark)
     fs_blit_opaque(C, fs_sprite(icn, 0), 0, TOP);
     fs_bank_drop(icn);
     if (dark)
+#ifdef H2_RTG
+        for (y = 0; y < 1; y++)
+            fs_darken(C, 0, TOP, FS_W, PAGE_H);
+#else
         for (y = TOP; y < TOP + PAGE_H; y++)
             memset(C->base + (ULONG)y * C->prow * 8 + 7 * C->prow, 0xFF, FS_W / 8);
+#endif
     /* generateHeader */
     fs_text_centre(C, 0, FS_W, 17, "fheroes2 game rules (1.1.17) on a native Amiga engine", UI_FONT_NORMAL, UI_TEXT_YELLOW);
 }

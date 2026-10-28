@@ -52,7 +52,12 @@ backwards.
    band by the view's move and gets the strips that came into view and the changed rectangles
    (tests/rtg-scroll.autorun, rtg-hero-walk.autorun, rtg-menu.autorun). Not yet: the mover-free
    layers (mapcomp.c compose_layered; tiles near movers are composed the long way).
-4. Hero, castle, kingdom and the other full screens.
+4. Hero, castle, kingdom and the other full screens. Done: the castle screen's own engine writes
+   its composed rectangles to the card; the hero screen, kingdom overview, options, recruiting,
+   view world and puzzle, credits, campaign screens and high scores have chunky branches where
+   they touched bitplanes (fs_at() for a pixel's place). Tests: rtg-castle, rtg-heroscreen,
+   rtg-kingdom, rtg-options, rtg-credits, rtg-advmap, rtg-qinfo, rtg-campaign, rtg-gameover.
+   The campaign choice waits for the RTG videos (step 6).
 5. Battle.
 6. Videos (Smacker straight from the CD data, or chunky CDXL), the installer's target choice,
    larger screen modes, 030/25 tuning.

@@ -78,20 +78,8 @@ static UBank *ubank(const char *name)
     blob = b->file + 8 + b->n * 24UL + 4;
     if (!(b->img = AllocVec(b->n * (ULONG)sizeof(SpriteRec) + 4, MEMF_ANY | MEMF_CLEAR)))
         goto bad;
-    for (i = 0; i < b->n; i++) {
-        const UBYTE *r = b->file + 8 + i * 24UL;
-        SpriteRec *s = &b->img[i];
-        s->ox = (WORD)be16(r);
-        s->oy = (WORD)be16(r + 2);
-        s->w = be16(r + 4);
-        s->h = be16(r + 6);
-        s->frames = r[8] & 0x1F;
-        s->srow = (UWORD)(((s->w + 15) >> 4) * 2);
-        s->fast = blob;
-        s->img = be32(r + 12);
-        s->mask = s->img != NO_DATA ? be32(r + 16) : NO_DATA;
-        s->shadow = be32(r + 20);
-    }
+    for (i = 0; i < b->n; i++)
+        sprite_rec(&b->img[i], b->file + 8 + i * 24UL, blob);
     return b;
 bad:
     Printf("battle: %s is not an H2OB bank\n", (ULONG)fn);
@@ -141,6 +129,15 @@ static void mirror_row(const UBYTE *s, UBYTE *d, UWORD srow, UWORD w)
 /* A mirrored copy of a sprite (the left page of the book is the right one turned over). */
 static BOOL mirror(const SpriteRec *s, SpriteRec *out, UBYTE **mem)
 {
+#ifdef H2_RTG
+    (void)mem, (void)mirror_row; /* RTG: drawn mirrored from the same runs */
+    if (!s || s->img == NO_DATA)
+        return FALSE;
+    *out = *s;
+    out->flip = (UBYTE)!s->flip;
+    out->ox = (WORD)-s->ox;
+    return TRUE;
+#else
     ULONG ps, r;
     if (!s || s->img == NO_DATA || s->srow > 64)
         return FALSE;
@@ -163,6 +160,7 @@ static BOOL mirror(const SpriteRec *s, SpriteRec *out, UBYTE **mem)
     out->shadow = s->shadow != NO_DATA ? ps * 9 : NO_DATA;
     out->ox = (WORD)-s->ox;
     return TRUE;
+#endif
 }
 
 /* ---------------------------------------------------------------- canvas */

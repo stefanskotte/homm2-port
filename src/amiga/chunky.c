@@ -32,8 +32,9 @@ static const UBYTE *skip_row(const UBYTE *p)
     }
 }
 
-/* colour < 0: the sprite's own pixels; else every opaque pixel that colour. what: CK_IMAGE and/or
- * CK_XFORM, the runs drawn. */
+/* colour -1: the sprite's own pixels; >= 0: every opaque pixel that colour; <= -2: what is under
+ * every opaque pixel through transform table -colour. what: CK_IMAGE and/or CK_XFORM, the runs
+ * drawn. */
 static void sprite(const Chunky *s, const CkClip *c, const SpriteRec *r, WORD x, WORD y, BOOL mirror, WORD colour,
                    UBYTE what)
 {
@@ -79,23 +80,28 @@ static void sprite(const Chunky *s, const CkClip *c, const SpriteRec *r, WORD x,
                         b = cx1;
                     a = (WORD)(a + k);
                     if (a < b) {
-                        if (colour < 0)
+                        if (colour == -1)
                             CopyMem((APTR)(p + k), d + a, (ULONG)(b - a));
-                        else
+                        else if (colour >= 0)
                             memset(d + a, colour, (ULONG)(b - a));
+                        else {
+                            const UBYTE *t = h2_xform[-colour - XFORM_FIRST];
+                            for (; a < b; a++)
+                                d[a] = t[d[a]];
+                        }
                     }
                 } else {
                     WORD xe = (WORD)(x + r->w - 1 - u); /* where pixel u goes */
                     for (k = 0; k < n; k++, xe--)
                         if (xe >= cx0 && xe < cx1)
-                            d[xe] = colour < 0 ? p[k] : (UBYTE)colour;
+                            d[xe] = colour == -1 ? p[k] : colour >= 0 ? (UBYTE)colour : h2_xform[-colour - XFORM_FIRST][d[xe]];
                 }
                 p += n;
             } else {
                 const UBYTE *t;
                 UBYTE ty = *p++;
                 n = (UBYTE)(n - 0x80);
-                if (ty >= XFORM_FIRST && ty < XFORM_FIRST + XFORM_TABLES && colour < 0 && (what & CK_XFORM)) {
+                if (ty >= XFORM_FIRST && ty < XFORM_FIRST + XFORM_TABLES && colour == -1 && (what & CK_XFORM)) {
                     t = h2_xform[ty - XFORM_FIRST];
                     if (!mirror) {
                         a = (WORD)(x + u), b = (WORD)(a + n);
@@ -134,6 +140,12 @@ void ck_sprite_part(const Chunky *s, const CkClip *c, const SpriteRec *r, WORD x
 void ck_sprite_colour(const Chunky *s, const CkClip *c, const SpriteRec *r, WORD x, WORD y, BOOL mirror, UBYTE colour)
 {
     sprite(s, c, r, x, y, mirror, colour, CK_IMAGE);
+}
+
+void ck_sprite_shade(const Chunky *s, const CkClip *c, const SpriteRec *r, WORD x, WORD y, BOOL mirror, UBYTE t)
+{
+    if (t >= XFORM_FIRST && t < XFORM_FIRST + XFORM_TABLES)
+        sprite(s, c, r, x, y, mirror, (WORD)-t, CK_IMAGE);
 }
 
 BOOL ck_sprite_hit(const SpriteRec *r, WORD u, WORD v)

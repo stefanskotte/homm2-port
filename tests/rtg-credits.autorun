@@ -1,0 +1,6 @@
+FailAt 1000
+CD HOMM2:
+Stack 65536
+scroll-rtg data-rtg CREDITSTEST ALL LABEL=all- SETTINGS=HOMM2:out/none.txt >HOMM2:out/bench.txt
+scroll-rtg data-rtg CREDITSTEST CLICK LABEL=click- SETTINGS=HOMM2:out/none.txt >HOMM2:out/bench2.txt
+Echo >HOMM2:out/done "ok"
