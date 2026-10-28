@@ -7,12 +7,15 @@
 ;
 ; Graphics: AGA, OCS/ECS or RTG, chosen at average or expert level; the default is what
 ; this machine has (an RTG card, else the chipset). AGA and RTG exist; OCS/ECS is to come.
+; "Both" puts AGA and RTG into the one drawer. HOMM2TARGET (0 AGA, 2 RTG, 3 both) names it for
+; unattended installs.
 
 (set @app-name "Heroes of Might and Magic II")
 
 (set #aga 0)
 (set #ocs 1)
 (set #rtg 2)
+(set #both 3)
 
 ; What this machine has.
 (set #chip (database "chiprev"))
@@ -34,15 +37,17 @@
               "with the original colours.\n\n"
               "The default is what this Amiga has, but you may choose AGA on a machine "
               "with a graphics card too.")
-        (choices #name-aga #name-ocs #name-rtg)
-        (default #detected)))
+        (choices #name-aga #name-ocs #name-rtg "Both AGA and RTG (HoMM2-Prefs switches between them)")
+        (default (if (= (getenv "HOMM2TARGET") "") #detected (getenv "HOMM2TARGET")))))
 
 (if (= #target #ocs)
     (
         (message "This version of the game does not have the OCS/ECS graphics yet: AGA will be installed.")
         (set #target #aga)))
-; the converter's and the game's target (h2conv -t; files/Heroes2.game or files/Heroes2-RTG.game)
-(set #conv-t (if (= #target #rtg) "-t rtg " ""))
+; the versions to install into the one drawer: the AGA one (Heroes2.game, data) and/or the RTG one
+; (Heroes2-RTG.game, data-rtg); the sound, music, maps, saves and settings are shared (data)
+(set #want-aga (or (= #target #aga) (= #target #both)))
+(set #want-rtg (or (= #target #rtg) (= #target #both)))
 
 ;; The AGA screen mode (the Amiga settings' Screen Mode, settings.txt's "screen"): PAL interlaced,
 ;; which any Amiga monitor or TV shows, or DblPAL, without the flicker, for a monitor that takes
@@ -51,7 +56,7 @@
 ;; SYS:Storage/Monitors. HOMM2SCREEN (pal | dblpal) names it for unattended installs.
 (set #has-dblpal (if (exists "DEVS:Monitors/DblPAL" (noreq)) 1 0))
 (set #screen 0)
-(if (= #target #aga) ; (an RTG install uses the card's mode)
+(if #want-aga ; (the RTG version uses the card's mode: HoMM2-Prefs)
     (set #screen
         (askchoice
             (prompt "Which screen mode should the game use?\n\n"
@@ -238,12 +243,18 @@
     (help @copyfiles-help)
     (source "files/Heroes2")
     (dest #game))
-(copyfiles
-    (prompt "Copying the game")
-    (help @copyfiles-help)
-    (source (if (= #target #rtg) "files/Heroes2-RTG.game" "files/Heroes2.game"))
-    (newname "Heroes2.game")
-    (dest #game))
+(if #want-aga
+    (copyfiles
+        (prompt "Copying the game")
+        (help @copyfiles-help)
+        (source "files/Heroes2.game")
+        (dest #game)))
+(if #want-rtg
+    (copyfiles
+        (prompt "Copying the game")
+        (help @copyfiles-help)
+        (source "files/Heroes2-RTG.game")
+        (dest #game)))
 ; Its icon (files/Heroes2.info), with the stack the game needs.
 (copyfiles (source "files/Heroes2.info") (dest #game))
 ; HoMM2-Prefs: the screen mode (an RTG install: the graphics card's mode; AGA: PAL or DblPAL)
@@ -255,9 +266,9 @@
 (copyfiles (source "files/HoMM2-Prefs.info") (dest #game))
 (tooltype (dest (tackon #game "Heroes2")) (setstack 65536))
 
-; The conversion runs in steps so the progress bar moves: the palette first (the other steps
-; read it back), then the graphics banks.
-(set #data (tackon #game "data"))
+; The graphics of one version (#data, #conv-t, #exe: the AGA one's or the RTG one's), in steps so the
+; progress bar moves: the palette first (the other steps read it back), the graphics banks, the
+; videos, the loading picture (drawn by that version's game from its art: the launcher shows it).
 (procedure P_STEP #step #what #done
     (working "Converting the game's graphics for the Amiga: " #what)
     (set #rc (run (cat "files/h2conv " #conv-t "-step " #step " \"" #src "\" \"" #data "\"") (safe)))
@@ -265,32 +276,6 @@
         (abort "The conversion of the game files failed at " #what " (error " #rc ")."))
     (complete #done)
 )
-(complete 0)
-(makedir #data)
-; the target, for Install-Videos (data/RTG: the RTG graphics)
-(if (= #target #rtg)
-    (textfile (dest (tackon #data "RTG")) (append "h2conv -t rtg\n"))
-    (if (exists (tackon #data "RTG") (noreq)) (delete (tackon #data "RTG") (safe))))
-(P_STEP "palette" "the palette" 12)
-(P_STEP "ground" "the terrain" 18)
-(P_STEP "objects1/8" "the map objects (1 of 8)" 24)
-(P_STEP "objects2/8" "the map objects (2 of 8)" 30)
-(P_STEP "objects3/8" "the map objects (3 of 8)" 36)
-(P_STEP "objects4/8" "the map objects (4 of 8)" 42)
-(P_STEP "objects5/8" "the map objects (5 of 8)" 48)
-(P_STEP "objects6/8" "the map objects (6 of 8)" 54)
-(P_STEP "objects7/8" "the map objects (7 of 8)" 60)
-(P_STEP "objects8/8" "the map objects (8 of 8)" 66)
-(P_STEP "fog" "the fog of war" 70)
-(P_STEP "battle" "the battlefields and creatures" 84)
-(P_STEP "town" "the towns and castles" 92)
-(P_STEP "menu" "the menus" 95)
-(P_STEP "hero" "the hero screens" 96)
-(P_STEP "adventure" "the world view and the puzzle" 96)
-(P_STEP "ui" "the panels and fonts" 97)
-; The videos, one step each (data/video/<NAME>.cdxl).
-;; One that is there already is kept (NAME.part marks one being converted: an interrupted
-;; conversion is done again), as Install-Videos does.
 (procedure P_VIDEO #name #what
     (set #vout (tackon #data (cat "video/" #name ".cdxl")))
     (set #vpart (tackon #data (cat "video/" #name ".part")))
@@ -307,77 +292,123 @@
             (delete #vpart (safe))
         ))
 )
-(if (<> #anim "")
+(procedure P_GRAPHICS
+    ; The conversion runs in steps so the progress bar moves: the palette first (the other steps
+    ; read it back), then the graphics banks.
+    (complete 0)
+    (makedir #data)
+    ; the RTG graphics' drawer is marked for Install-Videos (data-rtg/RTG)
+    (if (= #conv-t "-t rtg ")
+        (textfile (dest (tackon #data "RTG")) (append "h2conv -t rtg\n")))
+    (P_STEP "palette" "the palette" 12)
+    (P_STEP "ground" "the terrain" 18)
+    (P_STEP "objects1/8" "the map objects (1 of 8)" 24)
+    (P_STEP "objects2/8" "the map objects (2 of 8)" 30)
+    (P_STEP "objects3/8" "the map objects (3 of 8)" 36)
+    (P_STEP "objects4/8" "the map objects (4 of 8)" 42)
+    (P_STEP "objects5/8" "the map objects (5 of 8)" 48)
+    (P_STEP "objects6/8" "the map objects (6 of 8)" 54)
+    (P_STEP "objects7/8" "the map objects (7 of 8)" 60)
+    (P_STEP "objects8/8" "the map objects (8 of 8)" 66)
+    (P_STEP "fog" "the fog of war" 70)
+    (P_STEP "battle" "the battlefields and creatures" 84)
+    (P_STEP "town" "the towns and castles" 92)
+    (P_STEP "menu" "the menus" 95)
+    (P_STEP "hero" "the hero screens" 96)
+    (P_STEP "adventure" "the world view and the puzzle" 96)
+    (P_STEP "ui" "the panels and fonts" 97)
+    ; The videos, one step each (data/video/<NAME>.cdxl).
+    ;; One that is there already is kept (NAME.part marks one being converted: an interrupted
+    ;; conversion is done again), as Install-Videos does.
+    (if (<> #anim "")
+        (
+            (makedir (tackon #data "video"))
+            (P_VIDEO "NWCLOGO" "the New World Computing logo (1 of 5)")
+            (P_VIDEO "CYLOGO" "the Cyberlore logo (2 of 5)")
+            (P_VIDEO "H2XINTRO" "the intro (3 of 5)")
+            (P_VIDEO "WIN" "victory (4 of 5)")
+            (P_VIDEO "LOSE" "defeat (5 of 5)")
+        ))
+    ; The campaigns' videos (h2conv's scenes, src/conv/video.c: a picture loop and its narration or
+    ; talking head in one file named after the second video; the expansion's need its CD's files).
+    (if #campvid
+        (
+            (P_VIDEO "INTRO" "the campaigns (1 of 51)")
+            (P_VIDEO "CHOOSEW" "the campaigns (2 of 51)")
+            (P_VIDEO "GOOD01V" "the campaigns (3 of 51)")
+            (P_VIDEO "GOOD02W" "the campaigns (4 of 51)")
+            (P_VIDEO "GOOD03QW" "the campaigns (5 of 51)")
+            (P_VIDEO "GOOD04W" "the campaigns (6 of 51)")
+            (P_VIDEO "GOOD05V" "the campaigns (7 of 51)")
+            (P_VIDEO "GOOD06AV" "the campaigns (8 of 51)")
+            (P_VIDEO "GOOD06BV" "the campaigns (9 of 51)")
+            (P_VIDEO "GOOD07QW" "the campaigns (10 of 51)")
+            (P_VIDEO "GOOD09W" "the campaigns (11 of 51)")
+            (P_VIDEO "GOOD10W" "the campaigns (12 of 51)")
+            (P_VIDEO "LIBRARYW" "the campaigns (13 of 51)")
+            (P_VIDEO "EVIL01V" "the campaigns (14 of 51)")
+            (P_VIDEO "EVIL02W" "the campaigns (15 of 51)")
+            (P_VIDEO "EVIL03QW" "the campaigns (16 of 51)")
+            (P_VIDEO "EVIL05AV" "the campaigns (17 of 51)")
+            (P_VIDEO "EVIL05BV" "the campaigns (18 of 51)")
+            (P_VIDEO "RBETRAYV" "the campaigns (19 of 51)")
+            (P_VIDEO "EVIL06AW" "the campaigns (20 of 51)")
+            (P_VIDEO "EVIL06BW" "the campaigns (21 of 51)")
+            (P_VIDEO "EVIL07W" "the campaigns (22 of 51)")
+            (P_VIDEO "EVIL08" "the campaigns (23 of 51)")
+            (P_VIDEO "EVIL09W" "the campaigns (24 of 51)")
+            (P_VIDEO "EVIL11W" "the campaigns (25 of 51)")
+            (P_VIDEO "PRISON" "the campaigns (26 of 51)")
+            (P_VIDEO "MIXPOL1" "the campaigns (27 of 51)")
+            (P_VIDEO "MIXPOL2" "the campaigns (28 of 51)")
+            (P_VIDEO "MIXPOL3" "the campaigns (29 of 51)")
+            (P_VIDEO "MIXPOL4" "the campaigns (30 of 51)")
+            (P_VIDEO "MIXPOL5" "the campaigns (31 of 51)")
+            (P_VIDEO "MIXPOL6" "the campaigns (32 of 51)")
+            (P_VIDEO "MIXPOL7" "the campaigns (33 of 51)")
+            (P_VIDEO "MIXPOL8" "the campaigns (34 of 51)")
+            (P_VIDEO "MIXDES9" "the campaigns (35 of 51)")
+            (P_VIDEO "MIXDES10" "the campaigns (36 of 51)")
+            (P_VIDEO "MIXDES11" "the campaigns (37 of 51)")
+            (P_VIDEO "MIXDES12" "the campaigns (38 of 51)")
+            (P_VIDEO "MIXDES13" "the campaigns (39 of 51)")
+            (P_VIDEO "MIXDES14" "the campaigns (40 of 51)")
+            (P_VIDEO "MIXDES15" "the campaigns (41 of 51)")
+            (P_VIDEO "MIXWIZ16" "the campaigns (42 of 51)")
+            (P_VIDEO "MIXWIZ17" "the campaigns (43 of 51)")
+            (P_VIDEO "MIXWIZ18" "the campaigns (44 of 51)")
+            (P_VIDEO "MIXWIZ19" "the campaigns (45 of 51)")
+            (P_VIDEO "MIXWIZ20" "the campaigns (46 of 51)")
+            (P_VIDEO "MIXVOY21" "the campaigns (47 of 51)")
+            (P_VIDEO "MIXVOY22" "the campaigns (48 of 51)")
+            (P_VIDEO "MIXVOY23" "the campaigns (49 of 51)")
+            (P_VIDEO "MIXVOY24" "the campaigns (50 of 51)")
+            (P_VIDEO "MIXVOY25" "the campaigns (51 of 51)")
+        ))
+    ; The loading picture (data/loading.bin), drawn by the game from the converted art: the
+    ; launcher shows it before the game is loaded.
+    (working "Converting the game's graphics for the Amiga: the loading picture")
+    (set #rc (run (cat "\"" (tackon #game #exe) "\" \"" #data "\" LOADINGPIC") (safe)))
+    (if (<> #rc 0)
+        (message "The loading picture could not be made (error " #rc "): the game starts without it."))
+)
+(if #want-aga
     (
-        (makedir (tackon #data "video"))
-        (P_VIDEO "NWCLOGO" "the New World Computing logo (1 of 5)")
-        (P_VIDEO "CYLOGO" "the Cyberlore logo (2 of 5)")
-        (P_VIDEO "H2XINTRO" "the intro (3 of 5)")
-        (P_VIDEO "WIN" "victory (4 of 5)")
-        (P_VIDEO "LOSE" "defeat (5 of 5)")
+        (set #data (tackon #game "data"))
+        (set #conv-t "")
+        (set #exe "Heroes2.game")
+        (P_GRAPHICS)
     ))
-; The campaigns' videos (h2conv's scenes, src/conv/video.c: a picture loop and its narration or
-; talking head in one file named after the second video; the expansion's need its CD's files).
-(if #campvid
+(if #want-rtg
     (
-        (P_VIDEO "INTRO" "the campaigns (1 of 51)")
-        (P_VIDEO "CHOOSEW" "the campaigns (2 of 51)")
-        (P_VIDEO "GOOD01V" "the campaigns (3 of 51)")
-        (P_VIDEO "GOOD02W" "the campaigns (4 of 51)")
-        (P_VIDEO "GOOD03QW" "the campaigns (5 of 51)")
-        (P_VIDEO "GOOD04W" "the campaigns (6 of 51)")
-        (P_VIDEO "GOOD05V" "the campaigns (7 of 51)")
-        (P_VIDEO "GOOD06AV" "the campaigns (8 of 51)")
-        (P_VIDEO "GOOD06BV" "the campaigns (9 of 51)")
-        (P_VIDEO "GOOD07QW" "the campaigns (10 of 51)")
-        (P_VIDEO "GOOD09W" "the campaigns (11 of 51)")
-        (P_VIDEO "GOOD10W" "the campaigns (12 of 51)")
-        (P_VIDEO "LIBRARYW" "the campaigns (13 of 51)")
-        (P_VIDEO "EVIL01V" "the campaigns (14 of 51)")
-        (P_VIDEO "EVIL02W" "the campaigns (15 of 51)")
-        (P_VIDEO "EVIL03QW" "the campaigns (16 of 51)")
-        (P_VIDEO "EVIL05AV" "the campaigns (17 of 51)")
-        (P_VIDEO "EVIL05BV" "the campaigns (18 of 51)")
-        (P_VIDEO "RBETRAYV" "the campaigns (19 of 51)")
-        (P_VIDEO "EVIL06AW" "the campaigns (20 of 51)")
-        (P_VIDEO "EVIL06BW" "the campaigns (21 of 51)")
-        (P_VIDEO "EVIL07W" "the campaigns (22 of 51)")
-        (P_VIDEO "EVIL08" "the campaigns (23 of 51)")
-        (P_VIDEO "EVIL09W" "the campaigns (24 of 51)")
-        (P_VIDEO "EVIL11W" "the campaigns (25 of 51)")
-        (P_VIDEO "PRISON" "the campaigns (26 of 51)")
-        (P_VIDEO "MIXPOL1" "the campaigns (27 of 51)")
-        (P_VIDEO "MIXPOL2" "the campaigns (28 of 51)")
-        (P_VIDEO "MIXPOL3" "the campaigns (29 of 51)")
-        (P_VIDEO "MIXPOL4" "the campaigns (30 of 51)")
-        (P_VIDEO "MIXPOL5" "the campaigns (31 of 51)")
-        (P_VIDEO "MIXPOL6" "the campaigns (32 of 51)")
-        (P_VIDEO "MIXPOL7" "the campaigns (33 of 51)")
-        (P_VIDEO "MIXPOL8" "the campaigns (34 of 51)")
-        (P_VIDEO "MIXDES9" "the campaigns (35 of 51)")
-        (P_VIDEO "MIXDES10" "the campaigns (36 of 51)")
-        (P_VIDEO "MIXDES11" "the campaigns (37 of 51)")
-        (P_VIDEO "MIXDES12" "the campaigns (38 of 51)")
-        (P_VIDEO "MIXDES13" "the campaigns (39 of 51)")
-        (P_VIDEO "MIXDES14" "the campaigns (40 of 51)")
-        (P_VIDEO "MIXDES15" "the campaigns (41 of 51)")
-        (P_VIDEO "MIXWIZ16" "the campaigns (42 of 51)")
-        (P_VIDEO "MIXWIZ17" "the campaigns (43 of 51)")
-        (P_VIDEO "MIXWIZ18" "the campaigns (44 of 51)")
-        (P_VIDEO "MIXWIZ19" "the campaigns (45 of 51)")
-        (P_VIDEO "MIXWIZ20" "the campaigns (46 of 51)")
-        (P_VIDEO "MIXVOY21" "the campaigns (47 of 51)")
-        (P_VIDEO "MIXVOY22" "the campaigns (48 of 51)")
-        (P_VIDEO "MIXVOY23" "the campaigns (49 of 51)")
-        (P_VIDEO "MIXVOY24" "the campaigns (50 of 51)")
-        (P_VIDEO "MIXVOY25" "the campaigns (51 of 51)")
+        (set #data (tackon #game "data-rtg"))
+        (set #conv-t "-t rtg ")
+        (set #exe "Heroes2-RTG.game")
+        (P_GRAPHICS)
     ))
-; The loading picture (data/loading.bin), drawn by the game from the converted art: the
-; launcher shows it before the game is loaded.
-(working "Converting the game's graphics for the Amiga: the loading picture")
-(set #rc (run (cat "\"" (tackon #game "Heroes2.game") "\" \"" #data "\" LOADINGPIC") (safe)))
-(if (<> #rc 0)
-    (message "The loading picture could not be made (error " #rc "): the game starts without it."))
+; the sound and music go to data, which both versions read
+(set #data (tackon #game "data"))
+(makedir #data)
 
 ; The sound: the effects for Paula (sfx.bin), then the music pack's modules (music/).
 (procedure P_SOUND #args #what #done #fatal

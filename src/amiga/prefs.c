@@ -1,13 +1,15 @@
 /* HoMM2-Prefs: the game's screen mode, chosen with the system's screen mode requester (ASL) and
  * written to the settings (PROGDIR:settings.txt, settings.h), in the game's drawer next to it.
  *
- * An RTG install (data/RTG, Install-HoMM2): the graphics card's modes with 256 colours and at least
- * 640 x 480 (rtgmode.h), as the card's driver names them, the user's own modes too; [amiga]
- * rtg_mode. An AGA install: PAL interlaced or DblPAL; [amiga] screen. The game takes it at its next
- * start (the launcher too).
+ * The requester lists the modes of the versions installed in the drawer: the AGA version's PAL
+ * interlaced and DblPAL (Heroes2.game, data), the RTG version's graphics card modes with 256
+ * colours and at least 640 x 480 (Heroes2-RTG.game, data-rtg; rtgmode.h), as the card's driver
+ * names them, the user's own modes too. The mode chosen also chooses the version the launcher
+ * starts: [amiga] display = aga with screen = aga | dblpal, or display = rtg with rtg_mode. The
+ * game takes it at its next start.
  *
  * usage: HoMM2-Prefs [AUTO/S] [SETTINGS/K]
- *   AUTO      RTG: back to the automatic choice (the smallest such mode), no requester
+ *   AUTO      back to the automatic choice (RTG when installed, the smallest such mode), no requester
  *   SETTINGS  another settings file (tests) */
 #include <dos/dos.h>
 #include <exec/memory.h>
@@ -28,7 +30,7 @@
 H2_VERSTAG("HoMM2-Prefs");
 
 struct Library *AslBase;
-static BOOL rtg;
+static BOOL has_aga, has_rtg;
 
 #define AGA_PAL (PAL_MONITOR_ID | HIRESLACE_KEY)
 #define AGA_DBLPAL DBLPALHIRESFF_KEY
@@ -64,9 +66,9 @@ UBYTE *gf_read(const char *path, ULONG *len)
 static ULONG filter(register struct Hook *h __asm("a0"), register ULONG id __asm("a1"), register APTR req __asm("a2"))
 {
     (void)h, (void)req;
-    if (rtg)
-        return rtg_mode_ok(id, NULL, NULL);
-    return id == AGA_PAL || (id == AGA_DBLPAL && !ModeNotAvailable(AGA_DBLPAL));
+    if (has_rtg && rtg_mode_ok(id, NULL, NULL))
+        return TRUE;
+    return has_aga && (id == AGA_PAL || (id == AGA_DBLPAL && !ModeNotAvailable(AGA_DBLPAL)));
 }
 
 static void mode_name(ULONG id, char *out, int n)
@@ -90,7 +92,6 @@ int main(void)
     const char *file = SETTINGS_FILE;
     ULONG current;
     char name[64];
-    BPTR l;
     BOOL from_cli = ((struct Process *)FindTask(NULL))->pr_CLI != 0;
     int rc = RETURN_OK;
 
@@ -102,16 +103,16 @@ int main(void)
         if (args[1])
             file = (const char *)args[1];
     }
-    if ((l = Lock((STRPTR) "PROGDIR:data/RTG", ACCESS_READ))) {
-        UnLock(l);
-        rtg = TRUE;
-    }
+    /* the versions in the drawer (an RTG-only install of before: data/RTG, its game as Heroes2.game) */
+    has_rtg = (gf_exists("PROGDIR:Heroes2-RTG.game") && gf_exists("PROGDIR:data-rtg/pal.bin")) || gf_exists("PROGDIR:data/RTG");
+    has_aga = gf_exists("PROGDIR:Heroes2.game") && gf_exists("PROGDIR:data/pal.bin") && !gf_exists("PROGDIR:data/RTG");
     settings_load(file);
-    if (rtg && args[0]) {
+    if (args[0]) {
         settings_set_rtg_mode(RTG_MODE_AUTO);
+        settings_set(SET_DISPLAY, DISPLAY_AUTO);
         rc = settings_save() ? RETURN_OK : RETURN_ERROR;
         if (from_cli)
-            PutStr(rc == RETURN_OK ? "HoMM2-Prefs: the screen mode is chosen automatically again\n"
+            PutStr(rc == RETURN_OK ? "HoMM2-Prefs: the version and the screen mode are chosen automatically again\n"
                                    : "HoMM2-Prefs: cannot write the settings\n");
         FreeArgs(rda);
         return rc;
@@ -122,25 +123,30 @@ int main(void)
         FreeArgs(rda);
         return RETURN_FAIL;
     }
-    current = rtg ? rtg_mode_pick(settings_rtg_mode()) : settings_get(SET_SCREEN) == SCREEN_DBLPAL ? AGA_DBLPAL : AGA_PAL;
+    current = settings_get(SET_SCREEN) == SCREEN_DBLPAL ? AGA_DBLPAL : AGA_PAL;
+    if (has_rtg && (!has_aga || settings_get(SET_DISPLAY) != DISPLAY_AGA) && rtg_mode_pick(settings_rtg_mode()) != INVALID_ID)
+        current = rtg_mode_pick(settings_rtg_mode());
     hook.h_Entry = (ULONG (*)())filter;
     hook.h_SubEntry = NULL;
     hook.h_Data = NULL;
     sm = (struct ScreenModeRequester *)AllocAslRequestTags(ASL_ScreenModeRequest,
-        ASLSM_TitleText, (ULONG)(rtg ? "Heroes II screen mode" : "Heroes II screen mode (AGA)"),
+        ASLSM_TitleText, (ULONG) "Heroes II screen mode",
         ASLSM_PositiveText, (ULONG) "Save", ASLSM_NegativeText, (ULONG) "Cancel",
         ASLSM_InitialDisplayID, current != INVALID_ID ? current : 0, ASLSM_FilterFunc, (ULONG)&hook,
-        ASLSM_MinWidth, RTG_MIN_W, ASLSM_MinHeight, rtg ? RTG_MIN_H : 0, ASLSM_DoWidth, FALSE, ASLSM_DoHeight, FALSE,
+        ASLSM_MinWidth, RTG_MIN_W, ASLSM_DoWidth, FALSE, ASLSM_DoHeight, FALSE,
         ASLSM_DoDepth, FALSE, ASLSM_DoOverscanType, FALSE, ASLSM_DoAutoScroll, FALSE, TAG_END);
     if (!sm)
         rc = RETURN_FAIL;
     else if (AslRequestTags(sm, TAG_END)) {
         ULONG id = sm->sm_DisplayID;
         mode_name(id, name, sizeof name);
-        if (rtg)
-            settings_set_rtg_mode(id);
-        else
+        if (id == AGA_PAL || id == AGA_DBLPAL) { /* the AGA version */
             settings_set(SET_SCREEN, id == AGA_DBLPAL ? SCREEN_DBLPAL : SCREEN_AGA);
+            settings_set(SET_DISPLAY, DISPLAY_AGA);
+        } else {
+            settings_set_rtg_mode(id);
+            settings_set(SET_DISPLAY, DISPLAY_RTG);
+        }
         if (!settings_save())
             rc = RETURN_ERROR;
         if (from_cli)

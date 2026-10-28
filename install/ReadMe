@@ -33,8 +33,9 @@ Installing
 
 Double-click Install-HoMM2. It asks for:
 
-- the graphics (AGA; OCS/ECS and graphics cards are not done yet),
-- the screen mode: PAL interlaced, or DblPAL without flicker (see below),
+- the graphics: AGA, a graphics card (RTG: Picasso96 or compatible, 256
+  colours), or both (OCS/ECS is not done yet),
+- the AGA screen mode: PAL interlaced, or DblPAL without flicker (see below),
 - where your copy of the game is, and where to install it (a drawer HoMM2
   is made there),
 - the music: the Amiga music pack of Protracker modules (a separate download),
@@ -46,7 +47,11 @@ take about an hour more, the campaigns' videos 3 to 4 hours. A 68040 or 68060
 is much faster. Install-Videos adds the videos to an installed game later, and
 goes on where it was if it is stopped.
 
-Start the game with the Heroes2 icon in the HoMM2 drawer.
+Start the game with the Heroes2 icon in the HoMM2 drawer. HoMM2-Prefs, next
+to it, chooses the screen mode: the graphics card's modes (as its driver names
+them) and the AGA ones. With both versions installed, the mode chosen also
+chooses the version Heroes2 starts (the graphics card's when nothing is
+chosen).
 
 
 Screen modes

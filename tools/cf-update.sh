@@ -9,9 +9,13 @@
 #                                       first: sudo chown $USER /dev/disk4 /dev/rdisk4)
 #   CFGAME=0 tools/cf-update.sh ...     only fetch, don't copy the game
 #   CFRTG=1 tools/cf-update.sh ...      also install the RTG version (docs/rtg.md), once: P96 and the
-#                                       ZZ9000's driver on System: and Games:HoMM2-RTG (staged by
-#                                       tools/cf-rtg-stage.sh from the user's own archives); later
-#                                       runs refresh its programs whenever Games:HoMM2-RTG is there
+#                                       ZZ9000's driver on System:, Heroes2-RTG.game and data-rtg in
+#                                       Games:HoMM2 (staged by tools/cf-rtg-stage.sh from the user's
+#                                       own archives)
+#
+# A card with the RTG version in a drawer of its own (Games:HoMM2-RTG, before both versions shared
+# Games:HoMM2) has it moved: its data becomes Games:HoMM2/data-rtg (less the sound and music, which
+# both read from data), the drawer is deleted after its log, settings and saves are fetched.
 #
 # Copies the launcher, the game, the converters and the ReadMe of `make release` into
 # Games:HoMM2; fetches Games:HoMM2's log.txt, log-old.txt, settings.txt and saves/ into
@@ -37,12 +41,6 @@ done
 [ "$game" = 0 ] || make -C "$root" -s release >/dev/null
 hd=$root/build/hd
 if [ "$rtg" != 0 ]; then "$root/tools/cf-rtg-stage.sh" >/dev/null; fi
-if [ "$game" != 0 ]; then # the RTG version's programs, for a card that has it
-  make -C "$root" -s build/hd/scroll-rtg build/hd/HoMM2-Prefs >/dev/null
-  rm -rf "$hd/rtg-bin"; mkdir -p "$hd/rtg-bin"
-  "$root/tools/m68k-gcc" m68k-amigaos-strip -o "$hd/rtg-bin/Heroes2.game" "$hd/scroll-rtg"
-  cp "$hd/HoMM2-Prefs" "$hd/rtg-bin/"; chmod +x "$hd/rtg-bin/Heroes2.game" "$hd/rtg-bin/HoMM2-Prefs"
-fi
 if [ "$game" != 0 ]; then rm -rf "$hd/release"; cp -R "$root/build/release" "$hd/release"; fi
 out=$cf/from-card/$(date +%Y%m%d-%H%M%S)
 mkdir -p "$out"
@@ -52,7 +50,7 @@ mkdir -p "$out"
   echo 'FailAt 1000'  # a failed copy must not stop the script before the write protection
   echo 'MakeDir HOMM2:out/card HOMM2:out/card/saves'
   if [ "$game" != 0 ]; then
-    echo 'Copy HOMM2:release/HoMM2-Install/files/Heroes2 HOMM2:release/HoMM2-Install/files/Heroes2.game Games:HoMM2/ CLONE >>HOMM2:out/card/copied.txt'
+    echo 'Copy HOMM2:release/HoMM2-Install/files/Heroes2 HOMM2:release/HoMM2-Install/files/Heroes2.game HOMM2:release/HoMM2-Install/files/Heroes2-RTG.game Games:HoMM2/ CLONE >>HOMM2:out/card/copied.txt'
     echo 'Copy HOMM2:release/HoMM2-Install/ReadMe Games:HoMM2/ CLONE >>HOMM2:out/card/copied.txt'
     echo 'Copy HOMM2:release/HoMM2-Install/files/HoMM2-Prefs HOMM2:release/HoMM2-Install/files/HoMM2-Prefs.info Games:HoMM2/ CLONE >>HOMM2:out/card/copied.txt'
     # data files whose format grew since the card was installed (made from the same game files
@@ -61,30 +59,25 @@ mkdir -p "$out"
     echo 'Copy HOMM2:release/HoMM2-Install Work:HoMM2-Install ALL CLONE >>HOMM2:out/card/copied.txt'
     echo 'Copy HOMM2:release/HoMM2-Install.info Work: CLONE >>HOMM2:out/card/copied.txt'
   fi
+  # the RTG version in a drawer of its own (before): its log, settings and saves fetched, its
+  # graphics moved into Games:HoMM2 (a rename, nothing copied), the drawer deleted
+  echo 'If EXISTS Games:HoMM2-RTG'
+  echo '  MakeDir HOMM2:out/card/rtg HOMM2:out/card/rtg/saves'
+  echo '  Copy Games:HoMM2-RTG/log.txt Games:HoMM2-RTG/log-old.txt Games:HoMM2-RTG/settings.txt HOMM2:out/card/rtg/ QUIET'
+  echo '  Copy Games:HoMM2-RTG/saves/#? HOMM2:out/card/rtg/saves/ QUIET'
+  echo '  If EXISTS Games:HoMM2-RTG/data/RTG'
+  echo '    If NOT EXISTS Games:HoMM2/data-rtg'
+  echo '      Rename Games:HoMM2-RTG/data Games:HoMM2/data-rtg >>HOMM2:out/card/copied.txt'
+  echo '      Delete Games:HoMM2/data-rtg/sfx.bin Games:HoMM2/data-rtg/music Games:HoMM2/data-rtg/cdaudio Games:HoMM2/data-rtg/loading.bin ALL FORCE QUIET'
+  echo '    EndIf'
+  echo '  EndIf'
+  echo '  Delete Games:HoMM2-RTG Games:HoMM2-RTG.info ALL FORCE QUIET'
+  echo '  Echo "moved Games:HoMM2-RTG into Games:HoMM2" >>HOMM2:out/card/copied.txt'
+  echo 'EndIf'
   if [ "$rtg" != 0 ]; then
     echo 'Copy HOMM2:rtg-sys System: ALL CLONE >>HOMM2:out/card/copied.txt'
-    echo 'Copy HOMM2:rtg-game/HoMM2-RTG/~(settings.txt) Games:HoMM2-RTG ALL CLONE >>HOMM2:out/card/copied.txt'
-    echo 'If NOT EXISTS Games:HoMM2-RTG/settings.txt' # (the user's own kept)
-    echo '  Copy HOMM2:rtg-game/HoMM2-RTG/settings.txt Games:HoMM2-RTG/ CLONE >>HOMM2:out/card/copied.txt'
-    echo 'EndIf'
-    echo 'Copy HOMM2:rtg-game/HoMM2-RTG.info Games: CLONE QUIET'
-    # the maps and the CD's music copied as the AGA install has them
-    echo 'If NOT EXISTS Games:HoMM2-RTG/maps'
-    echo '  Copy Games:HoMM2/maps Games:HoMM2-RTG/maps ALL CLONE QUIET'
-    echo 'EndIf'
-    echo 'If EXISTS Games:HoMM2/data/cdaudio'
-    echo '  If NOT EXISTS Games:HoMM2-RTG/data/cdaudio'
-    echo '    Copy Games:HoMM2/data/cdaudio Games:HoMM2-RTG/data/cdaudio ALL CLONE QUIET'
-    echo '  EndIf'
-    echo 'EndIf'
+    echo 'Copy HOMM2:rtg-game/HoMM2 Games:HoMM2 ALL CLONE >>HOMM2:out/card/copied.txt'
   fi
-  if [ "$game" != 0 ]; then
-    echo 'If EXISTS Games:HoMM2-RTG/data/RTG'
-    echo '  Copy HOMM2:rtg-bin/Heroes2.game HOMM2:rtg-bin/HoMM2-Prefs HOMM2:release/HoMM2-Install/files/Heroes2 Games:HoMM2-RTG/ CLONE >>HOMM2:out/card/copied.txt'
-    echo 'EndIf'
-  fi
-  echo 'MakeDir HOMM2:out/card/rtg'
-  echo 'Copy Games:HoMM2-RTG/log.txt Games:HoMM2-RTG/log-old.txt Games:HoMM2-RTG/settings.txt HOMM2:out/card/rtg/ QUIET'
   echo 'Copy Games:HoMM2/log.txt Games:HoMM2/log-old.txt Games:HoMM2/settings.txt HOMM2:out/card/ QUIET'
   echo 'Copy Games:HoMM2/saves/#? HOMM2:out/card/saves/ QUIET'
   echo 'Version Games:HoMM2/Heroes2.game >HOMM2:out/card/version.txt'

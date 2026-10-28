@@ -25,9 +25,9 @@ Echo >HOMM2:out/shot.finished "0.5"
 Wait 3
 List HOMM2:dest-rtg/HoMM2 ALL FILES >>HOMM2:out/bench.txt
 ; The RTG install started through its launcher (loading picture "H2LC" on the card's screen).
-Type HOMM2:dest-rtg/HoMM2/data/RTG >>HOMM2:out/bench.txt
+Type HOMM2:dest-rtg/HoMM2/data-rtg/RTG >>HOMM2:out/bench.txt
 CD HOMM2:dest-rtg/HoMM2
 Setenv HOMM2LAUNCHSHOT launcher
-Heroes2 data STARTTEST >>HOMM2:out/bench.txt
+Heroes2 STARTTEST >>HOMM2:out/bench.txt
 Unsetenv HOMM2LAUNCHSHOT
 Echo >HOMM2:out/done "ok"

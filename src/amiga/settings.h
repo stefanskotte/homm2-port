@@ -33,6 +33,8 @@
  *   intro = on          # the videos at the start (the logos and the intro): on | off
  *   log = off           # the game's messages to log.txt in its drawer, for reports: off | on
  *                       # (at the next start)
+ *   display = auto      # the version the launcher starts: auto (RTG if installed and the card has
+ *                       # a mode) | aga | rtg (HoMM2-Prefs sets it with the screen mode)
  *   rtg_mode = auto     # RTG: the graphics card's screen mode, a display ID (0x50031000) from
  *                       # HoMM2-Prefs, or auto
  *
@@ -49,6 +51,7 @@
 enum { MUSIC_SRC_MOD, MUSIC_SRC_CDCOPY, MUSIC_SRC_CDDRIVE }; /* SET_MUSIC_SOURCE values (audio.h MUSIC_FROM_*) */
 enum { PANEL_FULL, PANEL_MINI }; /* SET_PANEL */
 enum { SCREEN_AGA, SCREEN_DBLPAL }; /* SET_SCREEN: PAL interlaced, DblPAL (display.h) */
+enum { DISPLAY_AUTO, DISPLAY_AGA, DISPLAY_RTG }; /* SET_DISPLAY: which version the launcher starts */
 enum { ANIMD_FULL, ANIMD_REDUCED, ANIMD_LOW }; /* SET_ANIMATION: as the original, half as often, still */
 #define SFX_CACHE_STEP (100UL * 1024) /* SET_SFX_CACHE: 0 off, n x 100 KB */
 
@@ -57,7 +60,7 @@ enum {
     SET_MUSIC, SET_EFFECTS, SET_HERO_SPEED, SET_ENEMY_SPEED, SET_SCROLL_SPEED, SET_BATTLES, SET_BATTLE_GRID,
     SET_BATTLE_SPEED, SET_BATTLE_AUTO_SPELLS, SET_BATTLE_SHADOW_MOVE, SET_BATTLE_SHADOW_CURSOR,
     SET_MUSIC_SOURCE, SET_PANEL, SET_SCREEN, SET_FPS, SET_ANIMATION, SET_SFX_CACHE, SET_INTRO, SET_LOG,
-    SET_COUNT
+    SET_DISPLAY, SET_COUNT
 };
 
 /* [amiga] rtg_mode: the RTG build's screen mode (a display ID, chosen with HoMM2-Prefs; "auto" or

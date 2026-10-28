@@ -21,6 +21,7 @@ static const char *const panel[2] = { "full", "mini" };
 static const char *const screen[2] = { "aga", "dblpal" };
 static const char *const anim[3] = { "full", "reduced", "low" };
 static const char *const cache[5] = { "off", "100k", "200k", "300k", "400k" };
+static const char *const display[3] = { "auto", "aga", "rtg" };
 
 static const Entry table[SET_COUNT] = {
     { "game", "music", "music volume, 0 (off) .. 10", 0, 10, 10, NULL },
@@ -42,6 +43,7 @@ static const Entry table[SET_COUNT] = {
     { "amiga", "sfx_cache", "chip RAM for the sound effects: off | 100k .. 400k (at the next start)", 0, 4, 2, cache },
     { "amiga", "intro", "the videos at the start (the logos and the intro): on | off", 0, 1, 1, on_off },
     { "amiga", "log", "the game's messages to log.txt in its drawer, for reports: off | on (at the next start)", 0, 1, 0, on_off },
+    { "amiga", "display", "the version the launcher starts: auto (RTG when it is installed and the card has a mode) | aga | rtg (HoMM2-Prefs)", 0, 2, 0, display },
 };
 
 static BYTE value[SET_COUNT];

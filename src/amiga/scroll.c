@@ -16,7 +16,9 @@
  *               SETTINGS/K,HISCORES/K,GAMEOVERTEST/K,KINGDOMTEST/S,OPTIONSTEST/S,HEROSCREENTEST/S,HOTSEAT/N,HOTSEATTEST/S,
  *               ADVTEST/K,CAMPAIGNTEST/S,CREDITSTEST/K
  *   DIR    the installed data (h2conv output): pal.bin ground.bin *.obj panel.bin mini.bin ...
- *          (default PROGDIR:data)
+ *          (default PROGDIR:data; the RTG build PROGDIR:data-rtg (PROGDIR:data when that is
+ *          an RTG-only install of before, data/RTG), its sound and music from
+ *          PROGDIR:data when data-rtg has none: both versions in one drawer share them)
  *   MAP    the original .MP2 map to play at once, without the front end
  *   MAPS, SAVES  the maps drawer and the saves drawer (default PROGDIR:maps, PROGDIR:saves)
  *   X, Y   starting map tile (top left of the view)
@@ -8438,7 +8440,13 @@ int main(void)
         sprite_layout = FALSE; /* the sprite panel is for the interlaced display */
     if (sprite_layout && mode != M_FULL)
         mode = M_SPRITE;
+#ifdef H2_RTG
+    data_dir = args[0] ? (const char *)args[0] : "PROGDIR:data-rtg";
+    if (!args[0] && !gf_exists("PROGDIR:data-rtg/pal.bin") && gf_exists("PROGDIR:data/RTG"))
+        data_dir = "PROGDIR:data"; /* an RTG-only install of before */
+#else
     data_dir = args[0] ? (const char *)args[0] : "PROGDIR:data";
+#endif
     maps_dir = args[17] ? (const char *)args[17] : "PROGDIR:maps";
     saves_dir = args[18] ? (const char *)args[18] : "PROGDIR:saves";
     if (!timer_open())
@@ -8509,7 +8517,15 @@ int main(void)
     }
     audio_set_sfx_budget((ULONG)settings_get(SET_SFX_CACHE) * SFX_CACHE_STEP); /* the Amiga settings' effects memory */
     audio_set_music_source(settings_get(SET_MUSIC_SOURCE));
-    audio_open(data_dir); /* no sound if it fails */
+    {
+        /* the sound and music: the data's own, else the AGA version's next to it (one drawer) */
+        static char sfx[256];
+        const char *adir = data_dir;
+        gf_join(sfx, sizeof sfx, data_dir, "sfx.bin");
+        if (!gf_exists(sfx))
+            adir = "PROGDIR:data";
+        audio_open(adir); /* no sound if it fails */
+    }
     if (audio_stats()->chip_cache < (ULONG)settings_get(SET_SFX_CACHE) * SFX_CACHE_STEP)
         Printf("audio: effects memory %ld KB of the %ld KB set (the chip RAM left)\n", audio_stats()->chip_cache / 1024,
                (LONG)settings_get(SET_SFX_CACHE) * SFX_CACHE_STEP / 1024);

@@ -35,7 +35,10 @@
 H2_VERSTAG("Heroes2");
 
 #define LAUNCH_PORT "HoMM2.loading"
-#define GAME "PROGDIR:Heroes2.game"
+#define GAME "PROGDIR:Heroes2.game"          /* the AGA version (or an RTG-only install's) */
+#define GAME_RTG "PROGDIR:Heroes2-RTG.game"  /* the RTG version next to it, data in data-rtg */
+static const char *game = GAME, *data = "PROGDIR:data";
+static BOOL rtg_version; /* game is GAME_RTG */
 #define GAME_STACK 65536
 
 unsigned long __stack = 16384;
@@ -141,7 +144,7 @@ static void pick_mode(const UBYTE *set, ULONG set_len)
     char v[8];
     const UBYTE *s;
     BOOL dbl = FALSE;
-    if (pic && pic_len >= 4 && !memcmp(pic, "H2LC", 4)) { /* the mode the game takes (rtgmode.h) */
+    if ((pic && pic_len >= 4 && !memcmp(pic, "H2LC", 4)) || rtg_version) { /* the mode the game takes (rtgmode.h) */
         ULONG want = INVALID_ID, m;
         if ((s = setting(set, set_len, "rtg_mode")) && s[0] == '0' && (s[1] | 0x20) == 'x') {
             int k;
@@ -195,6 +198,30 @@ static BPTR open_log(const UBYTE *set, ULONG set_len)
             (ULONG)(rtg ? "RTG" : mode_id == DBLPALHIRESFF_KEY ? "DblPAL" : "PAL interlaced"));
     Flush(f);
     return f;
+}
+
+static BOOL exists(const char *path)
+{
+    BPTR l = Lock((STRPTR)path, ACCESS_READ);
+    if (l)
+        UnLock(l);
+    return l != 0;
+}
+
+/* Which version to start (settings.txt's "display": auto | aga | rtg, HoMM2-Prefs): the RTG one when
+ * it is installed (Heroes2-RTG.game, data-rtg) and the card has a mode for it (rtgmode.h), unless
+ * "aga" asks for the other; "rtg" falls back to AGA when it cannot be had. */
+static void pick_version(const UBYTE *set, ULONG set_len)
+{
+    const UBYTE *s = setting(set, set_len, "display");
+    BOOL have_rtg = exists(GAME_RTG) && exists("PROGDIR:data-rtg/pal.bin");
+    BOOL have_aga = exists(GAME) && exists("PROGDIR:data/pal.bin");
+    BOOL want_aga = s && (s[0] | 0x20) == 'a' && (s[1] | 0x20) == 'g';
+    if (!have_rtg || (want_aga && have_aga) || rtg_mode_pick(INVALID_ID) == INVALID_ID)
+        return;
+    game = GAME_RTG;
+    data = "PROGDIR:data-rtg";
+    rtg_version = TRUE;
 }
 
 /* The screen's process: open it, show the picture, wait for the game's signal (or Ctrl-C from
@@ -345,13 +372,21 @@ int main(void)
         v[len] = 0;
         SetVar((STRPTR) "HOMM2T0", (STRPTR)v, -1, GVF_GLOBAL_ONLY);
     }
-    if ((p = read_file("PROGDIR:data/pal.bin", &len, MEMF_ANY))) {
-        if (len == 768)
-            CopyMem(p, pal, 768);
-        FreeVec(p);
-    }
-    pic = read_file("PROGDIR:data/loading.bin", &pic_len, MEMF_ANY);
     set = read_file("PROGDIR:settings.txt", &set_len, MEMF_ANY);
+    pick_version(set, set_len);
+    {
+        char path[64];
+        strcpy(path, data);
+        strcat(path, "/pal.bin");
+        if ((p = read_file(path, &len, MEMF_ANY))) {
+            if (len == 768)
+                CopyMem(p, pal, 768);
+            FreeVec(p);
+        }
+        strcpy(path, data);
+        strcat(path, "/loading.bin");
+        pic = read_file(path, &pic_len, MEMF_ANY);
+    }
     pick_mode(set, set_len);
     if ((log = open_log(set, set_len)))
         old_out = SelectOutput(log);
@@ -372,15 +407,15 @@ int main(void)
         rig_shot();
     }
     t_seg = now();
-    seg = LoadSeg(GAME);
+    seg = LoadSeg((STRPTR)game);
     ms_seg = ms_since(t_seg);
     if (seg) {
-        Printf("launcher: %s loaded in %ld ms, %ld ms after the start\n", (ULONG)GAME, ms_seg, ms_since(t0));
+        Printf("launcher: %s loaded in %ld ms, %ld ms after the start\n", (ULONG)game, ms_seg, ms_since(t0));
         Flush(Output());
         rc = run_game(seg, args);
         UnLoadSeg(seg);
     } else
-        Printf("launcher: cannot load %s\n", (ULONG)GAME);
+        Printf("launcher: cannot load %s\n", (ULONG)game);
     if (proc) {
         Forbid();
         if (!closed)

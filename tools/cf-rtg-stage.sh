@@ -5,8 +5,9 @@
 #                          Picasso96API.library, rtg.library, emulation.library, ZZ9000.card, the
 #                          ZZ9000 monitor (BOARDTYPE=ZZ9000), the Zorro III Picasso96Settings,
 #                          P96Prefs: for the System partition
-#   build/hd/rtg-game/     the RTG install: launcher, game, HoMM2-Prefs, build/hd/data-rtg (with
-#                          the AGA data's sound and music), settings.txt (log on)
+#   build/hd/rtg-game/     the RTG version for the AGA install's drawer (Games:HoMM2): its game
+#                          (Heroes2-RTG.game) and graphics (data-rtg: build/hd/data-rtg without
+#                          the sound and music, which both versions read from data)
 # Usage: tools/cf-rtg-stage.sh [Picasso96.adf] [zz9000-drivers.lha]
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -30,17 +31,11 @@ cp "$p/devs/monitors/Picasso96" "$sys/Devs/Monitors/ZZ9000"; chmod +x "$sys/Devs
 cp "$z/Devs/Picasso96Settings-Z3" "$sys/Devs/Picasso96Settings"
 cp "$p/prefs/P96Prefs" "$p/prefs/P96Prefs.info" "$sys/Prefs/"; chmod +x "$sys/Prefs/P96Prefs"
 
-make -C "$root" -s build/hd/scroll-rtg build/hd/Heroes2 build/hd/HoMM2-Prefs build/host/mkicon
-g=$root/build/hd/rtg-game/HoMM2-RTG
+make -C "$root" -s build/hd/scroll-rtg build/host/mkicon
+g=$root/build/hd/rtg-game/HoMM2
 rm -rf "$root/build/hd/rtg-game"; mkdir -p "$g"
-"$root/tools/m68k-gcc" m68k-amigaos-strip -o "$g/Heroes2.game" "$root/build/hd/scroll-rtg"
-cp "$root/build/hd/Heroes2" "$root/build/hd/HoMM2-Prefs" "$g/"
-chmod +x "$g/Heroes2" "$g/Heroes2.game" "$g/HoMM2-Prefs"
-"$root/build/host/mkicon" "$g/Heroes2.info"
-"$root/build/host/mkicon" -shape box -stack 16384 "$g/HoMM2-Prefs.info"
-cp -R "$root/build/hd/data-rtg" "$g/data"
-rm -f "$g/data/loading.bin" # (the game makes it again at its first start)
-printf 'h2conv -t rtg\n' >"$g/data/RTG"
-printf '[amiga]\nlog = on\n' >"$g/settings.txt"
-"$root/build/host/mkicon" -drawer -shape drawer "$root/build/hd/rtg-game/HoMM2-RTG.info"
+"$root/tools/m68k-gcc" m68k-amigaos-strip -o "$g/Heroes2-RTG.game" "$root/build/hd/scroll-rtg"
+chmod +x "$g/Heroes2-RTG.game"
+rsync -a --exclude sfx.bin --exclude music --exclude cdaudio --exclude loading.bin "$root/build/hd/data-rtg/" "$g/data-rtg/"
+printf 'h2conv -t rtg\n' >"$g/data-rtg/RTG"
 du -sh "$sys" "$g"

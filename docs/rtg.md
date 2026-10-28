@@ -30,6 +30,18 @@ the launcher take it at their next start (src/amiga/rtgmode.h: HOMM2RTGMODE firs
 setting, then the smallest such mode). A bigger mode shows the game's 640 x 480 in its middle.
 On an AGA install HoMM2-Prefs offers PAL interlaced and DblPAL (`screen`).
 
+## Both versions in one drawer
+
+The installer's "Both AGA and RTG" puts the two into the one HoMM2 drawer: Heroes2.game with its
+graphics in data (the AGA version), Heroes2-RTG.game with its graphics in data-rtg (data-rtg/RTG
+marks them); the sound and music (data/sfx.bin, data/music, data/cdaudio), the maps, the saves
+and settings.txt are shared. The launcher (Heroes2) starts the RTG version when it is there and
+the machine has a card mode for it, unless settings.txt says `display = aga`; HoMM2-Prefs lists
+the modes of both and writes `display` with the mode picked (`aga` with `screen`, `rtg` with
+`rtg_mode`; AUTO back to `auto`). Install-Videos converts the videos for each version there. An
+RTG-only install keeps the same layout (its sound and music in data); one of before (the RTG game
+as Heroes2.game, its graphics in data, data/RTG) still runs.
+
 ## Measured (rtgprobe, WinUAE 040, uaegfx on Zorro III)
 
 | Operation | Time |
@@ -79,9 +91,10 @@ backwards.
    frame doubled to 640 x 480 (tests/rtg-video.autorun: 15 fps, nothing late). The launcher shows
    an RTG install's loading picture ("H2LC", chunky) on the card's screen.
 7. The installer: done. RTG is offered (and detected: Picasso96API or cybergraphics in LIBS:),
-   the RTG game (files/Heroes2-RTG.game, `make package`) is installed as Heroes2.game, the
-   converter runs with -t rtg, data/RTG marks the install for Install-Videos; no PAL/DblPAL
-   question (tests/rtg-install.autorun: installed and started through the launcher).
+   the RTG game (files/Heroes2-RTG.game, `make package`) is installed as Heroes2-RTG.game, the
+   converter runs with -t rtg into data-rtg (marked data-rtg/RTG); "Both" installs AGA and RTG
+   into the one drawer (above); the PAL/DblPAL question only for AGA (tests/rtg-install.autorun,
+   tests/rtg-install-both.autorun: installed and started through the launcher).
 8. HoMM2-Prefs: done (the screen mode above).
 9. Still to do: using a bigger screen for more of the map, the mover-free layers, timings at real
    speed (040/25, then 030/25) and tuning.
