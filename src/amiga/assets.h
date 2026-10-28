@@ -8,6 +8,13 @@
 
 #define TILE 32
 #define NO_DATA 0xFFFFFFFFUL
+
+/* Code and data only the AGA build uses (compiled in both; docs/rtg.md). */
+#ifdef H2_RTG
+#define AGA_ONLY __attribute__((unused))
+#else
+#define AGA_ONLY
+#endif
 #define MAX_SPRITES 8192 /* part ids are 13 bits */
 
 #include "../conv/mp2.h" /* the layers L_*, and the map reader */

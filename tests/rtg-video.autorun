@@ -1,0 +1,32 @@
+FailAt 1000
+CD HOMM2:
+Stack 65536
+; The videos (src/amiga/video.c): the intro at the start (each video limited to 25 s, screenshots
+; vid-<NAME>-00..02 at frames 2, 45, 70), then the main menu; WIN.SMK with its results and the
+; looped LOSE.SMK at the end of a game (GAMEOVERTEST). Each video's figures are in bench.txt.
+Set HOMM2VIDEOTEST 25000
+Echo "[amiga]" >HOMM2:out/vset.txt
+Echo "intro = on" >>HOMM2:out/vset.txt
+scroll-rtg data-rtg STARTTEST SETTINGS=HOMM2:out/vset.txt >HOMM2:out/bench.txt
+Unset HOMM2VIDEOTEST
+Delete >NIL: HOMM2:out/vhs.txt
+scroll-rtg data-rtg MAP=maps/DEATHG.MP2 GAMEOVERTEST=WIN LABEL=win- SETTINGS=HOMM2:out/vset.txt HISCORES=HOMM2:out/vhs.txt >>HOMM2:out/bench.txt
+scroll-rtg data-rtg MAP=maps/BROKENA.MP2 GAMEOVERTEST=LOSE LABEL=lose- SETTINGS=HOMM2:out/vset.txt HISCORES=HOMM2:out/vhs.txt >>HOMM2:out/bench.txt
+; A key (Space) 8 s after the start skips the first logo (the others play).
+Echo "--- skipped by a key" >>HOMM2:out/bench.txt
+Set HOMM2VIDEOTEST 25000
+Run >NIL: HOMM2:inclick 0 0 WAIT 8 KEY 64
+scroll-rtg data-rtg STARTTEST SETTINGS=HOMM2:out/vset.txt LABEL=skip- >>HOMM2:out/bench.txt
+; The setting off: no videos.
+Echo "--- intro = off" >>HOMM2:out/bench.txt
+Echo "[amiga]" >HOMM2:out/vset.txt
+Echo "intro = off" >>HOMM2:out/vset.txt
+scroll-rtg data-rtg STARTTEST SETTINGS=HOMM2:out/vset.txt >>HOMM2:out/bench.txt
+Unset HOMM2VIDEOTEST
+; The converter on this machine (the installer's step): WIN.SMK.
+Echo "--- h2conv on the 68030" >>HOMM2:out/bench.txt
+Date >>HOMM2:out/bench.txt
+h2conv -step video:WIN HOMM2:vsrc HOMM2:out >>HOMM2:out/bench.txt
+Date >>HOMM2:out/bench.txt
+Delete >NIL: HOMM2:out/video ALL
+Echo >HOMM2:out/done "ok"

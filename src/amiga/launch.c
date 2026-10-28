@@ -18,6 +18,7 @@
 #include <dos/dostags.h>
 #include <dos/var.h>
 #include <exec/memory.h>
+#include <graphics/displayinfo.h>
 #include <graphics/gfx.h>
 #include <graphics/modeid.h>
 #include <intuition/intuition.h>
@@ -55,6 +56,7 @@ static UBYTE *pic;
 static ULONG pic_len;
 static UWORD *blank_pointer;
 static ULONG mode_id = PAL_MONITOR_ID | HIRESLACE_KEY;
+static BOOL rtg; /* an RTG install (loading.bin is "H2LC", chunky): a graphics card's screen */
 
 static ULONG now(void)
 {
@@ -93,6 +95,13 @@ static void draw_picture(struct Screen *s)
     struct BitMap *bm = s->RastPort.BitMap;
     UWORD x, y, w, h, bpr, row;
     int p;
+    if (rtg && pic && pic_len >= 12 && !memcmp(pic, "H2LC", 4)) { /* chunky, w bytes a row */
+        x = (UWORD)(pic[4] << 8 | pic[5]), y = (UWORD)(pic[6] << 8 | pic[7]);
+        w = (UWORD)(pic[8] << 8 | pic[9]), h = (UWORD)(pic[10] << 8 | pic[11]);
+        if (pic_len >= 12 + (ULONG)w * h && x + w <= 640 && y + h <= 480 && w && h)
+            WriteChunkyPixels(&s->RastPort, x, y, x + w - 1, y + h - 1, pic + 12, w);
+        return;
+    }
     if (!pic || pic_len < 12 || memcmp(pic, "H2LD", 4) || bm->Depth < 8)
         return;
     x = (UWORD)(pic[4] << 8 | pic[5]), y = (UWORD)(pic[6] << 8 | pic[7]);
@@ -121,13 +130,51 @@ static const UBYTE *setting(const UBYTE *f, ULONG len, const char *key)
     return v;
 }
 
+/* An RTG install: the graphics card's mode the game takes (rtgdisplay.c find_mode: HOMM2RTGMODE,
+ * else the smallest RTG mode of at least 640 x 480 with 256 colours). */
+static ULONG rtg_mode(void)
+{
+    ULONG id = INVALID_ID, best = INVALID_ID, best_area = 0xFFFFFFFFUL;
+    char v[16];
+    if (GetVar((STRPTR) "HOMM2RTGMODE", (STRPTR)v, sizeof v, GVF_GLOBAL_ONLY) > 0) {
+        ULONG m = 0;
+        const char *p = v;
+        for (; *p; p++)
+            m = m << 4 | (ULONG)(*p <= '9' ? *p - '0' : (*p | 0x20) - 'a' + 10);
+        if (ModeNotAvailable(m) == 0)
+            return m;
+    }
+    while ((id = NextDisplayInfo(id)) != INVALID_ID) {
+        struct DimensionInfo dim;
+        ULONG w, h;
+        DisplayInfoHandle hd;
+        if (id < 0x00100000UL || ModeNotAvailable(id) || !(hd = FindDisplayInfo(id)) ||
+            !GetDisplayInfoData(hd, (UBYTE *)&dim, sizeof dim, DTAG_DIMS, 0))
+            continue;
+        w = dim.Nominal.MaxX - dim.Nominal.MinX + 1;
+        h = dim.Nominal.MaxY - dim.Nominal.MinY + 1;
+        if (w >= 640 && h >= 480 && dim.MaxDepth == 8 && w * h < best_area)
+            best = id, best_area = w * h;
+    }
+    return best;
+}
+
 /* The game's display mode: DblPAL when settings.txt's "screen = dblpal" (or HOMM2SCREEN=dblpal)
- * asks for it and the OS has the monitor, as the game decides (display.h display_select). */
+ * asks for it and the OS has the monitor, as the game decides (display.h display_select); an RTG
+ * install's (loading.bin "H2LC") the card's. */
 static void pick_mode(const UBYTE *set, ULONG set_len)
 {
     char v[8];
     const UBYTE *s;
     BOOL dbl = FALSE;
+    if (pic && pic_len >= 4 && !memcmp(pic, "H2LC", 4)) {
+        ULONG m = rtg_mode();
+        if (m != INVALID_ID) {
+            mode_id = m;
+            rtg = TRUE;
+        }
+        return;
+    }
     if (GetVar((STRPTR) "HOMM2SCREEN", (STRPTR)v, sizeof v, GVF_GLOBAL_ONLY) > 0)
         dbl = (v[0] | 0x20) == 'd';
     else if ((s = setting(set, set_len, "screen")))
@@ -158,7 +205,7 @@ static BPTR open_log(const UBYTE *set, ULONG set_len)
             (ULONG)(a & 0x80 ? "6" : a & AFF_68040 ? "4" : a & AFF_68030 ? "3" : a & AFF_68020 ? "2" : a & AFF_68010 ? "1" : "0"),
             (ULONG)(a & (AFF_68881 | AFF_68882 | AFF_FPU40) ? " with FPU" : ""), (ULONG)(a & AFF_68040 && !(a & AFF_FPU40) ? " (no FPU)" : ""),
             AvailMem(MEMF_CHIP) / 1024, AvailMem(MEMF_FAST) / 1024,
-            (ULONG)(mode_id == DBLPALHIRESFF_KEY ? "DblPAL" : "PAL interlaced"));
+            (ULONG)(rtg ? "RTG" : mode_id == DBLPALHIRESFF_KEY ? "DblPAL" : "PAL interlaced"));
     Flush(f);
     return f;
 }

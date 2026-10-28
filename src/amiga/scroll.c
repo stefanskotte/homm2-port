@@ -190,7 +190,7 @@ static Panel panel, mini;
 static UWORD *lists[2][2]; /* [buffer][field] */
 static UWORD *null_sprite;
 static UBYTE *null_sprite_mem;
-static int back;
+static AGA_ONLY int back;
 static UWORD color0_hi, color0_lo;
 
 /* Colour cycling (water, lava): palette entries 1..17 hold the original's four cycling
@@ -214,6 +214,7 @@ static void cycle_colours(ULONG step)
 {
     static UBYTE cp[768];
     int s, id;
+    CopyMem((APTR)(pal + 214 * 3), cp + 214 * 3, (241 - 214 + 1) * 3); /* (the entries between the ranges as they are) */
     for (s = 0; s < 4; s++) {
         UWORD start = rtg_cycle[s][0], len = rtg_cycle[s][1], last = (UWORD)(len - 1);
         for (id = 0; id < len; id++) {
@@ -509,7 +510,7 @@ typedef struct {
 } Event;
 enum { E_WRAP, E_PANEL, E_BAND };
 
-static void build(UWORD *list, int field, LONG vx, LONG vy, int mode)
+static AGA_ONLY void build(UWORD *list, int field, LONG vx, LONG vy, int mode)
 {
     BOOL sprites = mode == M_SPRITE;
     /* First fetched pixel, 64-pixel aligned. With fine scrolling the fetch starts one block
@@ -6319,7 +6320,8 @@ static ULONG loading_len, t_launch; /* t_launch: the launcher's start (E-clock),
 static BOOL fonts_loaded;
 
 /* The message box as dialog.c draws it over black, to data/loading.bin: "H2LD", u16 x, y,
- * w (a multiple of 8), h, then 8 planes of w / 8 x h bytes (RTG: h rows of w bytes, chunky). The launcher shows the same file
+ * w (a multiple of 8), h, then 8 planes of w / 8 x h bytes (RTG: "H2LC", then h rows of w bytes,
+ * chunky). The launcher shows the same file
  * before this program is even loaded, and the startup shows it before anything else. Needs
  * load_install_early and text_load. */
 static BOOL write_loading_pic(void)
@@ -6338,7 +6340,11 @@ static BOOL write_loading_pic(void)
         return FALSE;
     dialog_render(&d);
     gf_join(fn, sizeof fn, data_dir, "loading.bin");
+#ifdef H2_RTG
+    memcpy(hdr, "H2LC", 4); /* chunky: the launcher opens an RTG screen for it */
+#else
     memcpy(hdr, "H2LD", 4);
+#endif
     hdr[4] = (UBYTE)(d.x >> 8), hdr[5] = (UBYTE)d.x, hdr[6] = (UBYTE)(d.y >> 8), hdr[7] = (UBYTE)d.y;
     hdr[8] = (UBYTE)(d.cv.w >> 8), hdr[9] = (UBYTE)d.cv.w, hdr[10] = (UBYTE)(d.cv.h >> 8), hdr[11] = (UBYTE)d.cv.h;
     ok = (fh = Open(fn, MODE_NEWFILE)) != 0;
@@ -6366,8 +6372,13 @@ static BOOL present_loading_pic(void)
     UWORD x, y, w, h, row, bpr;
     FsSurf *c;
     int p;
+#ifdef H2_RTG
+    if (!f || loading_len < 12 || memcmp(f, "H2LC", 4))
+        return FALSE;
+#else
     if (!f || loading_len < 12 || memcmp(f, "H2LD", 4))
         return FALSE;
+#endif
     x = (UWORD)(f[4] << 8 | f[5]), y = (UWORD)(f[6] << 8 | f[7]), w = (UWORD)(f[8] << 8 | f[9]), h = (UWORD)(f[10] << 8 | f[11]);
 #ifdef H2_RTG /* chunky: w bytes per row */
     (void)p;

@@ -746,7 +746,7 @@ int main(int argc, char **argv)
     else
         ui_build(aggs, naggs, &q, NULL, NULL, 0, 0, sprite_panel, outpath);
     free(til);
-    if (argc <= 3 && !sprite_panel && !conv_rtg && convert_videos(argv[1], NULL)) /* -s: the sprite panel variant only; RTG: later */
+    if (argc <= 3 && !sprite_panel && convert_videos(argv[1], NULL)) /* -s: the sprite panel variant only */
         return 10;
 
     for (i = 0; i < 64; i++)

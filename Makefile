@@ -105,7 +105,7 @@ build/hd/scroll-rtg: $(SCROLL_RTG_SRC) $(AMIGA_H) src/common/xform.h
 # The RTG data from orig/gog, with the AGA install's sound and music next to it.
 convert-rtg: build/host/h2conv
 	mkdir -p build/hd/data-rtg
-	build/host/h2conv -t rtg orig/gog build/hd/data-rtg
+	build/host/h2conv -t rtg $(if $(wildcard $(ANIMDIR)),-anim $(ANIMDIR)) orig/gog build/hd/data-rtg
 	cp build/hd/data/sfx.bin build/hd/data-rtg/ && rm -rf build/hd/data-rtg/music && cp -R build/hd/data/music build/hd/data-rtg/
 
 # The launcher, the installed "Heroes2": the loading picture at once, then Heroes2.game (scroll).
@@ -163,6 +163,12 @@ build/hd/battleplay: $(call prof_objs,$(BATTLEPLAY_SRC)) $(AMIGA_H) src/conv/bat
 
 battleplay: build/hd/battleplay
 	emu/run.sh tests/battleplay.autorun 900 bplay
+
+# The same for the RTG build (docs/rtg.md): UAE_CONFIG=a1200-040-rtg.uae emu/run.sh tests/rtg-battleplay.autorun ...
+BATTLEPLAY_RTG_SRC := $(filter-out src/amiga/display.c,$(BATTLEPLAY_SRC)) src/amiga/rtgdisplay.c src/amiga/chunky.c
+build/hd/battleplay-rtg: $(BATTLEPLAY_RTG_SRC) $(AMIGA_H) src/conv/battledef.h src/common/xform.h
+	@mkdir -p $(dir $@)
+	$(CC68) $(CFLAGS68) -DH2_RTG -o $@ $(BATTLEPLAY_RTG_SRC)
 
 # The spells (book, hero dialog, the animations) and the sieges on the battle screen.
 battlespells: build/hd/battleplay

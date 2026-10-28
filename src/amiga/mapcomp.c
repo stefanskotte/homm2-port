@@ -471,7 +471,7 @@ static void compose_part(ULONG *c, UWORD id, WORD ox, WORD oy)
 #endif
 
 /* 32 bits of a bit row of nbytes, starting at bit off (any value; outside reads as 0). */
-static ULONG window(const UBYTE *row, LONG nbytes, LONG off)
+static AGA_ONLY ULONG window(const UBYTE *row, LONG nbytes, LONG off)
 {
     LONG b = off >= 0 ? off >> 3 : -((7 - off) >> 3), k;
     UWORD sh = (UWORD)(off - b * 8);
@@ -506,7 +506,7 @@ static void mirror(UBYTE *dst, const UBYTE *src, UWORD n)
 
 /* Sprite id's rows padded (PAD_ROW), mirrored if flip: image rows (h x 8), then mask rows,
  * then shadow rows (h each, zero if it has none); NULL without memory. */
-static const UBYTE *pad_data(UWORD id, BOOL flip)
+static AGA_ONLY const UBYTE *pad_data(UWORD id, BOOL flip)
 {
     const SpriteRec *r = &sprites[id];
     UWORD srow = r->srow;
@@ -1480,7 +1480,7 @@ void ring_put_all(BOOL on)
 /* One plane's column of n longwords (n > 0) from s into the ring at offset a, through the
  * mirror: only the longwords that differ are written to chip RAM (put_all: all of them, and
  * the mirror, without reading it). */
-static void put_col_long(UBYTE *pl, UBYTE *mi, ULONG a, const ULONG *s, LONG n, ULONG *writes)
+static AGA_ONLY void put_col_long(UBYTE *pl, UBYTE *mi, ULONG a, const ULONG *s, LONG n, ULONG *writes)
 {
     ULONG w = 0;
     if (put_all) {
@@ -1529,7 +1529,7 @@ static void put_col_long(UBYTE *pl, UBYTE *mi, ULONG a, const ULONG *s, LONG n, 
 }
 
 /* The same for the high (shift 16) or low (shift 0) words of the column. */
-static void put_col_word(UBYTE *pl, UBYTE *mi, ULONG a, const ULONG *s, LONG n, UWORD shift, ULONG *writes)
+static AGA_ONLY void put_col_word(UBYTE *pl, UBYTE *mi, ULONG a, const ULONG *s, LONG n, UWORD shift, ULONG *writes)
 {
     ULONG w = 0;
     while (n > 0) {

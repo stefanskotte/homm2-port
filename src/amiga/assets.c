@@ -920,7 +920,7 @@ void assets_free(void)
 
 /* ---------------------------------------------------------------- ground tiles */
 
-static ULONG reverse32(ULONG v)
+static AGA_ONLY ULONG reverse32(ULONG v)
 {
     v = ((v >> 1) & 0x55555555UL) | ((v & 0x55555555UL) << 1);
     v = ((v >> 2) & 0x33333333UL) | ((v & 0x33333333UL) << 2);

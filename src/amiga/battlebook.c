@@ -14,10 +14,12 @@
 #include <string.h>
 
 #include "../common/layout.h"
+#include "../common/xform.h"
 #include "../game/herodata.h"
 #include "assets.h"
 #include "battlegfx.h"
 #include "bscreen_int.h"
+#include "chunky.h"
 #include "dialog.h"
 #include "text.h"
 
@@ -165,6 +167,26 @@ static BOOL mirror(const SpriteRec *s, SpriteRec *out, UBYTE **mem)
 
 /* ---------------------------------------------------------------- canvas */
 
+#ifdef H2_RTG
+/* RTG: the picture (chunky, plane[0]), the coverage (a byte a pixel), what was under it: w bytes a
+ * row each. */
+static BOOL cv_alloc(Canvas *cv, UWORD w, UWORD h)
+{
+    int p;
+    cv->w = (UWORD)((w + 15) & ~15);
+    cv->h = h;
+    cv->bpr = cv->w;
+    if (!(cv->mem = AllocVec((ULONG)cv->bpr * h * 3, MEMF_ANY | MEMF_CLEAR)))
+        return FALSE;
+    for (p = 0; p < 8; p++)
+        cv->plane[p] = cv->mem;
+    return TRUE;
+}
+#define CV_PICTURE(cv) ((ULONG)(cv)->bpr * (cv)->h)        /* bytes of the picture */
+#define CV_UNDER(cv) ((cv)->mem + 2 * CV_PICTURE(cv))       /* what was under it */
+#else
+#define CV_PICTURE(cv) ((ULONG)(cv)->bpr * (cv)->h * 8)
+#define CV_UNDER(cv) ((cv)->mem + (ULONG)(cv)->bpr * (cv)->h * 9)
 static BOOL cv_alloc(Canvas *cv, UWORD w, UWORD h)
 {
     int p;
@@ -178,6 +200,7 @@ static BOOL cv_alloc(Canvas *cv, UWORD w, UWORD h)
         cv->plane[p] = cv->mem + (ULONG)p * cv->bpr * h;
     return TRUE;
 }
+#endif
 
 static void cv_free(Canvas *cv)
 {
@@ -186,7 +209,7 @@ static void cv_free(Canvas *cv)
 }
 
 /* the coverage plane after the 8 planes: where the book is opaque (for its shadow) */
-static UBYTE *cv_cover(Canvas *cv) { return cv->mem + (ULONG)cv->bpr * cv->h * 8; }
+static UBYTE *cv_cover(Canvas *cv) { return cv->mem + CV_PICTURE(cv); }
 
 /* What the canvas covers on screen, taken once (the overlay itself must not be in it). */
 static void cv_grab(Canvas *cv, WORD x, WORD y)
@@ -194,14 +217,18 @@ static void cv_grab(Canvas *cv, WORD x, WORD y)
     UBYTE *pl[8];
     int p;
     for (p = 0; p < 8; p++)
+#ifdef H2_RTG
+        pl[p] = CV_UNDER(cv);
+#else
         pl[p] = cv->mem + (ULONG)cv->bpr * cv->h * (9 + p);
+#endif
     bgfx_grab(pl, cv->bpr, x, y, cv->w, cv->h);
 }
 
 /* ... and back into the canvas before each drawing */
 static void cv_under(Canvas *cv)
 {
-    CopyMem(cv->mem + (ULONG)cv->bpr * cv->h * 9, cv->mem, (ULONG)cv->bpr * cv->h * 8);
+    CopyMem(CV_UNDER(cv), cv->mem, CV_PICTURE(cv));
     memset(cv_cover(cv), 0, (ULONG)cv->bpr * cv->h);
 }
 
@@ -214,6 +241,15 @@ static UBYTE bits8(const UBYTE *row, LONG n, LONG off)
 }
 
 /* canvas_blit, and the sprite's mask into the coverage plane */
+#ifdef H2_RTG
+static Chunky cv_ck(Canvas *cv, UBYTE *base)
+{
+    Chunky k;
+    k.base = base, k.pitch = cv->bpr, k.w = (WORD)cv->w, k.h = (WORD)cv->h;
+    return k;
+}
+#endif
+
 static void put(Canvas *cv, const SpriteRec *r, WORD x, WORD y, BOOL cover)
 {
     WORD sy, bx;
@@ -222,6 +258,14 @@ static void put(Canvas *cv, const SpriteRec *r, WORD x, WORD y, BOOL cover)
     canvas_blit(cv, r, x, y);
     if (!cover || r->img == NO_DATA)
         return;
+#ifdef H2_RTG /* its silhouette into the coverage */
+    {
+        Chunky k = cv_ck(cv, cv_cover(cv));
+        (void)sy, (void)bx;
+        ck_sprite_colour(&k, NULL, r, x, y, r->flip, 1);
+        return;
+    }
+#endif
     for (sy = 0; sy < (WORD)r->h; sy++) {
         WORD dy = (WORD)(y + sy);
         if (dy < 0 || dy >= (WORD)cv->h)
@@ -237,6 +281,15 @@ static void cv_shadow(Canvas *cv)
 {
     UBYTE *c = cv_cover(cv);
     UWORD y, b;
+#ifdef H2_RTG
+    for (y = 16; y < cv->h; y++)
+        for (b = 0; b + 16 < cv->bpr; b++)
+            if (c[(ULONG)(y - 16) * cv->bpr + b + 16] && !c[(ULONG)y * cv->bpr + b]) {
+                UBYTE *d = cv->plane[0] + (ULONG)y * cv->bpr + b;
+                *d = h2_xform[0][*d];
+            }
+    return;
+#endif
     for (y = 16; y < cv->h; y++)
         for (b = 0; b + 2 < cv->bpr; b++) {
             UBYTE s = (UBYTE)(c[(ULONG)(y - 16) * cv->bpr + b + 2] & ~c[(ULONG)y * cv->bpr + b]);
@@ -251,6 +304,14 @@ static void put_dark(Canvas *cv, const SpriteRec *r, WORD x, WORD y)
     if (!r || r->img == NO_DATA)
         return;
     canvas_blit(cv, r, x, y);
+#ifdef H2_RTG
+    {
+        Chunky k = cv_ck(cv, cv->plane[0]);
+        (void)sy, (void)bx;
+        ck_sprite_shade(&k, NULL, r, x, y, r->flip, 2);
+        return;
+    }
+#endif
     for (sy = 0; sy < (WORD)r->h; sy++) {
         WORD dy = (WORD)(y + sy);
         if (dy < 0 || dy >= (WORD)cv->h)

@@ -217,3 +217,97 @@ void ck_transform(const Chunky *s, WORD x, WORD y, WORD w, WORD h, UBYTE t)
     if (t >= XFORM_FIRST && t < XFORM_FIRST + XFORM_TABLES)
         ck_remap(s, x, y, w, h, h2_xform[t - XFORM_FIRST]);
 }
+
+void ck_sprite_fx(const Chunky *s, const CkClip *c, const SpriteRec *r, WORD x, WORD y, BOOL mirror, const UBYTE *map,
+                  UBYTE level, BOOL xforms)
+{
+    static const UBYTE bayer[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
+    const UBYTE *p;
+    WORD cx0 = 0, cy0 = 0, cx1 = s->w, cy1 = s->h, row;
+    if (!r || r->img == NO_DATA || !r->w || !level)
+        return;
+    if (c) {
+        if (c->x0 > cx0) cx0 = c->x0;
+        if (c->y0 > cy0) cy0 = c->y0;
+        if (c->x1 < cx1) cx1 = c->x1;
+        if (c->y1 < cy1) cy1 = c->y1;
+    }
+    p = r->fast + r->img;
+    for (row = 0; row < (WORD)r->h; row++) {
+        WORD dy = (WORD)(y + row), u = 0;
+        UBYTE *d;
+        const UBYTE *bay = bayer[row & 3];
+        if (dy < cy0) {
+            p = skip_row(p);
+            continue;
+        }
+        if (dy >= cy1)
+            break;
+        d = s->base + (LONG)dy * (LONG)s->pitch;
+        for (;;) {
+            UBYTE sk = *p++, n, k;
+            if (sk == 0xFF)
+                break;
+            u = (WORD)(u + sk);
+            n = *p++;
+            if (n < 0x80) {
+                for (k = 0; k < n; k++) {
+                    WORD su = (WORD)(mirror ? r->w - 1 - (u + k) : u + k), dx = (WORD)(x + su);
+                    if (dx < cx0 || dx >= cx1 || (level < 16 && bay[su & 3] >= level))
+                        continue;
+                    d[dx] = map ? map[p[k]] : p[k];
+                }
+                p += n;
+            } else {
+                UBYTE ty = *p++;
+                n = (UBYTE)(n - 0x80);
+                if (xforms && ty >= XFORM_FIRST && ty < XFORM_FIRST + XFORM_TABLES)
+                    for (k = 0; k < n; k++) {
+                        WORD su = (WORD)(mirror ? r->w - 1 - (u + k) : u + k), dx = (WORD)(x + su);
+                        if (dx >= cx0 && dx < cx1)
+                            d[dx] = h2_xform[ty - XFORM_FIRST][d[dx]];
+                    }
+            }
+            u = (WORD)(u + n);
+        }
+    }
+}
+
+ULONG ck_encode(const UBYTE *pix, const UBYTE *kind, UWORD w, UWORD h, UBYTE *out)
+{
+    ULONG n = 0;
+    UWORD y, x, skip, k, run;
+#define PUT(v) (out ? (out[n++] = (UBYTE)(v)) : (n++, 0))
+    for (y = 0; y < h; y++) {
+        const UBYTE *pr = pix + (ULONG)y * w, *kr = kind + (ULONG)y * w;
+        x = 0;
+        for (;;) {
+            for (skip = 0; x < w && !kr[x]; x++)
+                skip++;
+            if (x == w)
+                break;
+            while (skip > 254) {
+                PUT(254);
+                PUT(0);
+                skip -= 254;
+            }
+            PUT(skip);
+            if (kr[x] == 1) {
+                for (run = 0; x + run < w && run < 127 && kr[x + run] == 1; run++)
+                    ;
+                PUT(run);
+                for (k = 0; k < run; k++)
+                    PUT(pr[x + k]);
+            } else {
+                for (run = 0; x + run < w && run < 127 && kr[x + run] == kr[x]; run++)
+                    ;
+                PUT(0x80 + run);
+                PUT(kr[x]);
+            }
+            x = (UWORD)(x + run);
+        }
+        PUT(0xFF);
+    }
+#undef PUT
+    return n;
+}

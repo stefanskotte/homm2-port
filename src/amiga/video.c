@@ -25,6 +25,7 @@
 #define MAXBUF 3
 #define BLANK_BYTES 128        /* the blank list, and the null sprite at BLANK_SPRITE */
 #define BLANK_SPRITE 96
+#define INFO_CHUNKY 0x80       /* src/conv/video.h CDXL_INFO_CHUNKY: an RTG file's chunky frames */
 
 static UWORD *blank_mem;
 static VideoStats vs;
@@ -80,7 +81,7 @@ BOOL video_available(const char *dir, const char *name)
 }
 
 /* The blank list: no planes, black, the sprites on an empty sprite. Kept until video_free. */
-static BOOL blank_get(void)
+static AGA_ONLY BOOL blank_get(void)
 {
     Cop c;
     int s;
@@ -108,7 +109,7 @@ void video_free(void)
  * the frame's 256 colours (24-bit through the AGA banks, high then low nibbles). DblPAL: hires
  * pixels (twice the super hires screen's) and every row on two lines (bitplane scan doubling:
  * the modulos alternate, one repeats the row, the other goes on to the next). */
-static void build_list(UWORD *mem, const UBYTE *planes, UWORD h, const UBYTE *rgb)
+static AGA_ONLY void build_list(UWORD *mem, const UBYTE *planes, UWORD h, const UBYTE *rgb)
 {
     Cop c;
     BOOL dbl = disp.mode == DISP_MODE_DBLPAL;
@@ -175,6 +176,30 @@ static void build_list(UWORD *mem, const UBYTE *planes, UWORD h, const UBYTE *rg
     cop_end(&c);
 }
 
+#ifdef H2_RTG
+/* RTG: a frame (chunky, VW x h) shown: its palette, then its pixels doubled to 640 x 2h in the
+ * middle of the screen (the rows the video leaves black once, at the start). */
+static UBYTE *dbl_row; /* two rows of 640 */
+static void rtg_present(const UBYTE *pix, UWORD h, const UBYTE *rgb)
+{
+    UWORD y, x;
+    WORD top = (WORD)((480 - 2 * h) / 2);
+    if (!dbl_row && !(dbl_row = AllocVec(2 * 640, MEMF_ANY)))
+        return;
+    display_palette(rgb);
+    for (y = 0; y < h; y++) {
+        const UBYTE *s = pix + (ULONG)y * VW;
+        UBYTE *d = dbl_row;
+        for (x = 0; x < VW; x++, d += 2)
+            d[0] = d[1] = s[x];
+        CopyMem(dbl_row, dbl_row + 640, 640);
+        display_write(dbl_row, 640, 0, (WORD)(top + 2 * y), 640, 2);
+    }
+    display_pointer_show(with_pointer);
+    display_pointer_update();
+}
+#endif
+
 /* ---------------------------------------------------------------- the subtitle */
 
 static UBYTE *sub_glyph, *sub_edge; /* masks, sub_bpr bytes x sub_h rows, at byte column sub_x */
@@ -188,6 +213,84 @@ static void sub_free(void)
 
 /* The text drawn once with the game's fonts into scratch planes; its light pixels are the
  * glyphs, a black contour around them (fheroes2 Subtitle: CreateContour). */
+#ifdef H2_RTG
+/* RTG: the masks a byte per pixel (sub_bpr pixels a row, at pixel column sub_x). */
+static BOOL sub_prepare(const VideoSub *s)
+{
+    UBYTE *scratch, *pl[8], *g;
+    UWORD w = 0, h = 2, x0;
+    ULONG psize;
+    WORD y, x;
+    int k, p;
+    for (k = 0; k < s->lines && k < VIDEO_SUB_LINES; k++) {
+        UWORD tw = text_width(s->text[k], s->font[k]);
+        if (tw > w)
+            w = tw;
+        h = (UWORD)(h + text_height(s->font[k]) + 2);
+    }
+    w = (UWORD)(w + 2);
+    x0 = (UWORD)(s->x - w / 2 < 0 ? 0 : s->x - w / 2 + w > VW ? VW - w : s->x - w / 2);
+    sub_bpr = w;
+    if (x0 + sub_bpr > VW)
+        sub_bpr = (UWORD)(VW - x0);
+    sub_h = h, sub_x = x0, sub_y = (UWORD)s->y;
+    psize = (ULONG)sub_bpr * h;
+    if (!(scratch = AllocVec(psize * 3, MEMF_ANY | MEMF_CLEAR)))
+        return FALSE;
+    for (p = 0; p < 8; p++)
+        pl[p] = scratch;
+    y = 1;
+    for (k = 0; k < s->lines && k < VIDEO_SUB_LINES; k++) {
+        UWORD tw = text_width(s->text[k], s->font[k]);
+        text_draw(pl, sub_bpr, (WORD)((w - tw) / 2), y, s->text[k], s->font[k], UI_TEXT_WHITE);
+        y = (WORD)(y + text_height(s->font[k]) + 2);
+    }
+    g = scratch + psize;
+    for (k = 0; k < (int)psize; k++) {
+        UBYTE c = scratch[k];
+        g[k] = (UBYTE)(c && pal[c * 3] + pal[c * 3 + 1] + pal[c * 3 + 2] > 3 * 96);
+    }
+    sub_edge = scratch + 2 * psize;
+    for (y = 0; y < (WORD)h; y++)
+        for (x = 0; x < (WORD)sub_bpr; x++) {
+            int dy, dx, on = 0;
+            if (g[(ULONG)y * sub_bpr + x])
+                continue;
+            for (dy = -1; dy <= 1 && !on; dy++)
+                for (dx = -1; dx <= 1 && !on; dx++) {
+                    int yy = y + dy, xx = x + dx;
+                    if (yy >= 0 && yy < h && xx >= 0 && xx < sub_bpr && g[(ULONG)yy * sub_bpr + xx])
+                        on = 1;
+                }
+            sub_edge[(ULONG)y * sub_bpr + x] = (UBYTE)on;
+        }
+    memcpy(scratch, g, psize); /* the glyphs at the start: sub_free frees it */
+    sub_glyph = scratch;
+    return TRUE;
+}
+
+static void sub_draw(UBYTE *pix, UWORD h, const UBYTE *rgb)
+{
+    int white = 0, black = 0, bw = -1, bb = 1 << 20, i;
+    UWORD y, x;
+    for (i = 0; i < 256; i++) {
+        int l = rgb[i * 3] + rgb[i * 3 + 1] + rgb[i * 3 + 2];
+        if (l > bw)
+            bw = l, white = i;
+        if (l < bb)
+            bb = l, black = i;
+    }
+    for (y = 0; y < sub_h && sub_y + y < h; y++) {
+        const UBYTE *g = sub_glyph + (ULONG)y * sub_bpr, *e = sub_edge + (ULONG)y * sub_bpr;
+        UBYTE *row = pix + (ULONG)(sub_y + y) * VW + sub_x;
+        for (x = 0; x < sub_bpr; x++)
+            if (g[x])
+                row[x] = (UBYTE)white;
+            else if (e[x])
+                row[x] = (UBYTE)black;
+    }
+}
+#else
 static BOOL sub_prepare(const VideoSub *s)
 {
     UBYTE *scratch, *pl[8];
@@ -281,6 +384,8 @@ static void sub_draw(UBYTE *planes, UWORD h, const UBYTE *rgb)
         }
     }
 }
+
+#endif
 
 /* ---------------------------------------------------------------- playing */
 
@@ -382,6 +487,12 @@ static void apply_patch(const UBYTE *p, UBYTE *planes, ULONG h)
     int q;
     if (bx + bw > ROWB || y + ph > h)
         return;
+#ifdef H2_RTG /* chunky: bw * 8 pixels a row at pixel bx * 8 */
+    for (q = 0, r = 0; r < ph; r++)
+        CopyMem((APTR)(d + (ULONG)r * bw * 8), planes + (ULONG)(y + r) * VW + bx * 8, (ULONG)bw * 8);
+    (void)q;
+    return;
+#endif
     for (q = 0; q < 8; q++)
         for (r = 0; r < ph; r++)
             CopyMem((APTR)(d + ((ULONG)q * ph + r) * bw), planes + (ULONG)q * ROWB * h + (ULONG)(y + r) * ROWB + bx, bw);
@@ -459,8 +570,13 @@ int video_play(const char *dir, const char *name, int flags, const VideoSub *sub
     video_path(path, sizeof path, dir, name);
     if (!(fh = Open(path, MODE_OLDFILE)))
         return VIDEO_MISSING;
+#ifdef H2_RTG
+#define FRAMES_OF_BUILD(i) ((i) & INFO_CHUNKY)
+#else
+#define FRAMES_OF_BUILD(i) (!((i) & INFO_CHUNKY))
+#endif
     if (Read(fh, hdr, HDR) != HDR || hdr[0] > 1 || hdr[19] != 8 || be16(hdr + 14) != VW || be16(hdr + 16) > 256 ||
-        (palsize = be16(hdr + 20)) != (hdr[0] == 0 ? 768UL : 512UL)) {
+        (palsize = be16(hdr + 20)) != (hdr[0] == 0 ? 768UL : 512UL) || !FRAMES_OF_BUILD(hdr[1])) {
         Close(fh);
         return VIDEO_BAD;
     }
@@ -475,9 +591,14 @@ int video_play(const char *dir, const char *name, int flags, const VideoSub *sub
     bufsize = chunk0 + HDR; /* a frame and the next one's header */
     skipsize = chunk0 - HDR - palsize - 8 * ROWB * h + HDR;
     /* the memory: blank list, sound ring, three frame buffers (two if chip RAM is short) */
+#ifdef H2_RTG
+    display_claim();
+    display_blank();
+#else
     if (!blank_get())
         goto nomem;
     display_show(blank_mem, blank_mem);
+#endif
     sound = FALSE;
     ring = NULL;
     if (rate && !(ring = AllocMem(RING + 2, MEMF_CHIP | MEMF_CLEAR)))
@@ -487,7 +608,11 @@ int video_play(const char *dir, const char *name, int flags, const VideoSub *sub
     for (nbuf = 0; nbuf < MAXBUF; nbuf++) {
         if (AvailMem(MEMF_CHIP | MEMF_LARGEST) < bufsize + 64 * 1024 && nbuf >= 2)
             break; /* leave some for the system */
+#ifdef H2_RTG /* (the frames go to the card from fast RAM: no copper lists) */
+        if (!(buf[nbuf] = AllocMem(bufsize, MEMF_ANY))) {
+#else
         if (!(buf[nbuf] = AllocMem(bufsize, MEMF_CHIP)) || !(list[nbuf] = AllocMem(LIST_WORDS * 2, MEMF_CHIP))) {
+#endif
             if (buf[nbuf])
                 FreeMem(buf[nbuf], bufsize);
             buf[nbuf] = NULL;
@@ -532,7 +657,9 @@ int video_play(const char *dir, const char *name, int flags, const VideoSub *sub
                 sub_on = TRUE;
                 sub_draw(m + HDR + palsize, (UWORD)h, m + HDR);
             }
+#ifndef H2_RTG
             build_list(list[0], m + HDR + palsize, (UWORD)h, m + HDR);
+#endif
             vs.frames = 1;
             if (ring)
                 sound = audio_stream_start(ring, RING + 2);
@@ -552,7 +679,11 @@ int video_play(const char *dir, const char *name, int flags, const VideoSub *sub
             }
             if (skipped)
                 break;
+#ifdef H2_RTG
+            rtg_present(buf[b] + HDR + palsize, (UWORD)h, buf[b] + HDR);
+#else
             display_show(list[b], list[b]);
+#endif
             shows[1] = shows[0];
             shows[0] = display_frames();
             vs.shown++;
@@ -626,7 +757,9 @@ int video_play(const char *dir, const char *name, int flags, const VideoSub *sub
                     sub_on = TRUE;
                 if (sub_on)
                     sub_draw(m + HDR + palsize, (UWORD)h, m + HDR);
+#ifndef H2_RTG
                 build_list(list[b], m + HDR + palsize, (UWORD)h, m + HDR);
+#endif
             }
             kt++, frame_no++;
             if (frame_no + 1 > vs.frames)
@@ -664,6 +797,11 @@ nomem:
 out:
     audio_stream_stop();
     sound = FALSE;
+#ifdef H2_RTG
+    display_blank();
+    FreeVec(dbl_row);
+    dbl_row = NULL;
+#endif
     if (blank_mem) {
         display_show(blank_mem, blank_mem);
         display_wait_frame();

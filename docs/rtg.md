@@ -58,6 +58,16 @@ backwards.
    they touched bitplanes (fs_at() for a pixel's place). Tests: rtg-castle, rtg-heroscreen,
    rtg-kingdom, rtg-options, rtg-credits, rtg-advmap, rtg-qinfo, rtg-campaign, rtg-gameover.
    The campaign choice waits for the RTG videos (step 6).
-5. Battle.
-6. Videos (Smacker straight from the CD data, or chunky CDXL), the installer's target choice,
-   larger screen modes, 030/25 tuning.
+5. Battle. Done: the renderer composes as on AGA and writes the changed rectangles; the units are
+   the run sprites (mirrored when drawn), the shaded hexes are transform runs made at the start,
+   the contour, the rainbow and the hexes are encoded to runs while the game runs (ck_encode),
+   the unit effects (tint, fade, stone, ripple) draw through ck_sprite_fx, the palette effects
+   and cycling go to the card's palette, Armageddon's shake writes the whole picture moved.
+   build/hd/battleplay-rtg runs the battle tests (rtg-battleplay, rtg-battlespells,
+   rtg-battlesiege); the AGA-only code is marked AGA_ONLY (assets.h).
+6. Videos: done, chunky CDXL (h2conv -t rtg writes the picture in the planes' place, the same
+   size, CDXL_INFO_CHUNKY in the info byte); the player loads each frame's palette and writes the
+   frame doubled to 640 x 480 (tests/rtg-video.autorun: 15 fps, nothing late). The launcher shows
+   an RTG install's loading picture ("H2LC", chunky) on the card's screen.
+7. Still to do: the installer's target choice, larger screen modes, the mover-free layers,
+   timings at real speed (040/25, then 030/25) and tuning.

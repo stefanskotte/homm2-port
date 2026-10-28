@@ -233,7 +233,11 @@ int video_convert(const char *name, const char *const *dirs, int ndirs, const ch
         memcpy(h + CDXL_HEADER, s.pal, CDXL_PALETTE);
         planes = h + CDXL_HEADER + CDXL_PALETTE;
         memset(planes, 0, 8 * (size_t)plane);
-        for (y = 0; y < oh; y++) {
+        if (conv_rtg) { /* chunky, in the planes' place (the same size) */
+            h[1] = CDXL_INFO_CHUNKY;
+            memcpy(planes, chunky, (size_t)ow * oh);
+        }
+        for (y = 0; y < oh && !conv_rtg; y++) {
             const uint8_t *row = chunky + (size_t)y * ow;
             for (x = 0; x < ow; x++) {
                 uint8_t c = row[x], bit = (uint8_t)(0x80 >> (x & 7));
@@ -328,6 +332,11 @@ static void to_planes(const uint8_t *chunky, uint32_t w, uint32_t x0b, uint32_t 
 {
     uint32_t x, y, p, plane = bw * h;
     memset(planes, 0, 8 * (size_t)plane);
+    if (conv_rtg) { /* chunky: bw * 8 bytes a row */
+        for (y = 0; y < h; y++)
+            memcpy(planes + (size_t)y * bw * 8, chunky + (size_t)(y0 + y) * w + x0b * 8, (size_t)bw * 8);
+        return;
+    }
     for (y = 0; y < h; y++)
         for (x = 0; x < bw * 8; x++) {
             uint8_t c = chunky[(size_t)(y0 + y) * w + x0b * 8 + x], bit = (uint8_t)(0x80 >> (x & 7));
@@ -482,11 +491,15 @@ static int scene_convert(const char *name, const char *const *dirs, int ndirs, c
         put16(h + 30, ref ? li + 1 : 0);
         memcpy(h + CDXL_HEADER, pal, CDXL_PALETTE);
         p = h + CDXL_HEADER + CDXL_PALETTE;
+        if (conv_rtg)
+            h[1] = CDXL_INFO_CHUNKY;
         if (!ref) {
             uint32_t x, y, q;
             const uint8_t *src = loop[li];
             memset(p, 0, 8 * (size_t)plane);
-            for (y = 0; y < oh; y++)
+            if (conv_rtg)
+                memcpy(p, src, (size_t)ow * oh);
+            for (y = 0; y < oh && !conv_rtg; y++)
                 for (x = 0; x < ow; x++) {
                     uint8_t c = src[(size_t)y * ow + x], bit = (uint8_t)(0x80 >> (x & 7));
                     uint32_t at = y * (ow / 8) + x / 8;

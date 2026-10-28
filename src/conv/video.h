@@ -28,6 +28,8 @@
  *      1 no planes (the picture of frame u16 at 30 again), 2 a patch after the planes, 4 the
  *      sound plays once; 30 u16 that frame (else zero)
  *   32 the colour map, then the planes (plane 0 first, width / 8 bytes per row), then the audio.
+ *      The RTG target's files (h2conv -t rtg): info CDXL_INFO_CHUNKY, and in the planes' place the
+ *      chunky picture (width bytes per row, the same size); a patch's planes the same way. 
  * The sound runs ahead of the pictures: the first chunk carries the first lead + 1 frames of
  * sound (lead = half a second of frames), each later chunk the sound of the frame lead frames
  * later (the last ones none). Played as one stream, nothing changes; a player that reads a
@@ -39,6 +41,7 @@
 
 #define CDXL_HEADER 32
 #define CDXL_PALETTE 768
+#define CDXL_INFO_CHUNKY 0x80 /* (this port) the picture is chunky: the RTG target's files */
 
 typedef struct {
     int width, height; /* the largest picture: bigger videos are halved (640 x 480 -> 320 x 240) */

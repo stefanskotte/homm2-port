@@ -58,7 +58,7 @@ static BOOL ai_turn;
 static BOOL glass_ok, glass_full;
 static int glass_colour = -1;
 static WORD dmg_x0, dmg_y0, dmg_x1, dmg_y1; /* what changes next frame (box pixels, x1/y1 excluded) */
-static WORD crest_x, crest_y, crest_w, crest_h; /* the crest on the glass now (box pixels) */
+static AGA_ONLY WORD crest_x, crest_y, crest_w, crest_h; /* the crest on the glass now (box pixels) */
 
 /* The hourglass's grain sprites (HOURGLAS 1..30) as they land on the canvas: per destination
  * byte its mask, the 8 masked plane bytes and the shadow byte, as canvas_sprite's blit puts them

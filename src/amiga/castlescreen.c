@@ -127,7 +127,7 @@ static UWORD *lists[2][2];
 static UBYTE *null_sprite;
 static UWORD *blank_mem;
 static Surf comp, bot;
-static int back;
+static AGA_ONLY int back;
 static ULONG shown_at;
 static BOOL showing;
 /* The copper list pair in use and what each was built from (the battle screen's scheme): a
@@ -145,7 +145,7 @@ static ULONG cycle_step, cycle_vbl;
 static Bank banks[MAX_BANKS];
 static int nbanks;
 
-static BRect dirty[MAX_RECTS], pend[2][MAX_RECTS];
+static AGA_ONLY BRect dirty[MAX_RECTS], pend[2][MAX_RECTS];
 static int ndirty, npend[2];
 
 static struct {
@@ -559,7 +559,7 @@ static inline ULONG win32(const UBYTE *row, LONG n, LONG off)
 
 
 /* Is sr one of the banks' sprites (its data in a bank's file)? */
-static BOOL bank_sprite(const SpriteRec *sr)
+static AGA_ONLY BOOL bank_sprite(const SpriteRec *sr)
 {
     int i;
     for (i = 0; i < nbanks; i++)
@@ -1197,6 +1197,7 @@ static void cycle_colours(ULONG step)
     if (step == done)
         return;
     done = step;
+    CopyMem((APTR)(palette + 214 * 3), cp + 214 * 3, (241 - 214 + 1) * 3); /* (the entries between the ranges as they are) */
     for (s = 0; s < 4; s++) {
         UWORD start = sets[s][0], len = sets[s][1], last = (UWORD)(len - 1), id;
         for (id = 0; id < len; id++) {

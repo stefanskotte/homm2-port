@@ -31,6 +31,15 @@ void ck_sprite_part(const Chunky *s, const CkClip *c, const SpriteRec *r, WORD x
 void ck_sprite_colour(const Chunky *s, const CkClip *c, const SpriteRec *r, WORD x, WORD y, BOOL mirror, UBYTE colour);
 /* What lies under the sprite's opaque pixels through transform table t (2..9). */
 void ck_sprite_shade(const Chunky *s, const CkClip *c, const SpriteRec *r, WORD x, WORD y, BOOL mirror, UBYTE t);
+/* Its opaque pixels through map (NULL: as they are), only where the 4 x 4 ordered dither lets
+ * level (0..16) through (16: all), at sprite pixel (u, v) as drawn; xforms: its transform pixels
+ * too (all of them). The battle's unit effects (fade, tint, stone). */
+void ck_sprite_fx(const Chunky *s, const CkClip *c, const SpriteRec *r, WORD x, WORD y, BOOL mirror, const UBYTE *map,
+                  UBYTE level, BOOL xforms);
+/* A w x h picture as runs (the RTG sprite format, docs/rtg.md): kind[] 0 clear, 1 opaque (pix[]
+ * its colour), 2..9 a transform of that type (pix[] unused). Into out (NULL: only counted);
+ * returns the length in bytes. */
+ULONG ck_encode(const UBYTE *pix, const UBYTE *kind, UWORD w, UWORD h, UBYTE *out);
 /* Whether pixel (u, v) of sprite r is drawn (opaque or a transform), unmirrored. */
 BOOL ck_sprite_hit(const SpriteRec *r, WORD u, WORD v);
 void ck_fill(const Chunky *s, WORD x, WORD y, WORD w, WORD h, UBYTE colour);

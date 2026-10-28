@@ -13,6 +13,7 @@
 #include "../common/layout.h"
 #include "assets.h"
 #include "blitq.h"
+#include "chunky.h"
 #include "cpumerge.h"
 #include "display.h"
 #include "fpsmeter.h"
@@ -24,7 +25,11 @@ static BOOL bq_off;   /* HOMM2BLIT=cpu: no blitter, the CPU copies everything */
 
 /* Plane rows are 704 pixels (88 bytes): what the display fetches per line with FMODE 3
  * and the standard data fetch; 640 of them are shown. */
+#ifdef H2_RTG
+#define PROW 80               /* RTG: chunky, LINE = 640 bytes a row */
+#else
 #define PROW 88               /* bytes per plane row */
+#endif
 #define LINE (8 * PROW)       /* bytes per interleaved line */
 #define PL (PROW / 4)         /* longwords per plane row */
 #define BUF_BYTES ((ULONG)LINE * BGFX_H)
@@ -58,7 +63,9 @@ typedef struct {
     UBYTE *alt;                 /* the mirrored copy (image, mask, shadow back to back), made on demand */
     ULONG len;                  /* bytes of image + mask + shadow */
     UBYTE native_flip;          /* the loaded data was mirrored at load time */
+    const UBYTE *map;           /* RTG: its colours drawn through this table (stone), NULL none */
 } Img;
+/* RTG: img is the sprite's runs (docs/rtg.md), len their length; mask and shadow are NULL. */
 
 typedef struct {
     UBYTE *file;
@@ -169,6 +176,9 @@ static UBYTE fx_pal[768];        /* bgfx_palette_fx: the palette shown meanwhile
 static const UBYTE *cur_pal = palette;
 static int pal_frames;           /* frames the copper lists still load the whole palette */
 static WORD shake_x, shake_y;
+#ifdef H2_RTG
+static BOOL was_shaken; /* the last frame showed the picture moved */
+#endif
 static UBYTE remap[256];
 static BOOL use_pointer;
 static UBYTE *chip_mem[2], *chip[2];
@@ -187,8 +197,8 @@ static BOOL showing;
 /* The copper list pair in use (lists[lp]: the other one is free from the next frame on) and
  * what each pair was built from (cop_sig): a frame with nothing new to draw shows the same
  * buffer and, if only the colours changed, new lists for it. */
-static int lp;
-static ULONG cop_sig[2];
+static AGA_ONLY int lp;
+static AGA_ONLY ULONG cop_sig[2];
 static ULONG frame_at;
 static ULONG copper_sig(void);
 
@@ -467,10 +477,17 @@ static BOOL bank_parse(Bank *b, UBYTE *p, ULONG avail)
         im->w = be16(r + 4);
         im->h = be16(r + 6);
         im->srow = (UWORD)(((im->w + 15) >> 4) * 2);
+#ifdef H2_RTG
+        (void)shadow;
+        im->img = img != NO_DATA ? blob + img : NULL;
+        im->mask = im->shadow = NULL;
+        im->len = img != NO_DATA ? mask : 0;
+#else
         im->img = img != NO_DATA ? blob + img : NULL;
         im->mask = img != NO_DATA ? blob + mask : NULL;
         im->shadow = shadow != NO_DATA ? blob + shadow : NULL;
         im->len = (ULONG)im->srow * im->h * 10;
+#endif
     }
     return TRUE;
 }
@@ -563,6 +580,10 @@ static void img_view(Img *im, BOOL flip, const UBYTE **img, const UBYTE **mask, 
 static void bank_mirror_native(Bank *b)
 {
     UWORD i;
+#ifdef H2_RTG
+    (void)b, (void)i; /* RTG: drawn mirrored from the same runs */
+    return;
+#endif
     for (i = 0; i < b->n; i++) {
         Img *im = &b->img[i];
         ULONG ps = (ULONG)im->srow * im->h;
@@ -604,6 +625,9 @@ static BOOL mon_load(UWORD id, BOOL mirrored)
     strcat(name, ".mon");
     /* mirrored: its own copy, not the file cache's (bank_mirror_native writes into it; file_put
      * frees a buffer the cache does not hold) */
+#ifdef H2_RTG
+    mirrored = FALSE; /* (nothing is mirrored in place: the file cache's buffer serves) */
+#endif
     if (!(m->bank.file = mirrored ? load_data(data_dir, name, &m->bank.len, MEMF_ANY) : file_get(data_dir, name, &m->bank.len)))
         return FALSE;
     f = m->bank.file;
@@ -913,6 +937,42 @@ static void put_img(UBYTE *buf, const UBYTE *img, const UBYTE *mask, const UBYTE
 }
 
 
+#ifdef H2_RTG
+/* An Img as chunky.c's sprite, and the chunky view of a full-screen buffer. */
+static void img_sr(const Img *im, SpriteRec *sr)
+{
+    memset(sr, 0, sizeof *sr);
+    sr->ox = im->ox, sr->oy = im->oy, sr->w = im->w, sr->h = im->h;
+    sr->fast = (UBYTE *)im->img;
+    sr->img = im->img ? 0 : NO_DATA;
+    sr->len = im->len;
+    sr->mask = sr->shadow = NO_DATA;
+}
+
+static Chunky buf_ck(UBYTE *buf)
+{
+    Chunky k;
+    k.base = buf, k.pitch = LINE, k.w = BGFX_W, k.h = BGFX_H;
+    return k;
+}
+
+static void draw_img(UBYTE *buf, Img *im, WORD x, WORD y, BOOL flip, WORD colour, const BRect *c)
+{
+    SpriteRec sr;
+    Chunky k;
+    if (!im || !im->w || !im->img)
+        return;
+    img_sr(im, &sr);
+    k = buf_ck(buf);
+    flip = (flip ? 1 : 0) ^ im->native_flip;
+    if (colour >= 0)
+        ck_sprite_colour(&k, (const CkClip *)c, &sr, x, y, flip, (UBYTE)colour);
+    else if (im->map)
+        ck_sprite_fx(&k, (const CkClip *)c, &sr, x, y, flip, im->map, 16, FALSE);
+    else
+        ck_sprite(&k, (const CkClip *)c, &sr, x, y, flip);
+}
+#else
 static void draw_img(UBYTE *buf, Img *im, WORD x, WORD y, BOOL flip, WORD colour, const BRect *c)
 {
     const UBYTE *img, *mask, *shadow;
@@ -926,8 +986,18 @@ static void draw_img(UBYTE *buf, Img *im, WORD x, WORD y, BOOL flip, WORD colour
         put_img(buf, img, mask, shadow, im->w, im->h, im->srow, x, y, -1, c);
 }
 
-/* Copy rectangle r (x 32-aligned) between two interleaved buffers. */
+#endif
+
+/* Copy rectangle r (x 32-aligned) between two interleaved buffers (RTG: chunky). */
 static void copy_rect(UBYTE *dst, const UBYTE *src, const BRect *r)
+{
+#ifdef H2_RTG
+    WORD y;
+    ULONG off = (ULONG)r->y0 * LINE + r->x0, n = (ULONG)(r->x1 - r->x0);
+    for (y = r->y0; y < r->y1; y++, off += LINE)
+        CopyMem((APTR)(src + off), dst + off, n);
+    return;
+#endif
 {
     WORD n = (WORD)((r->x1 - r->x0) >> 5);
     ULONG off = (ULONG)r->y0 * LINE + (r->x0 >> 3);
@@ -937,6 +1007,7 @@ static void copy_rect(UBYTE *dst, const UBYTE *src, const BRect *r)
     }
     if (n > 0 && r->y1 > r->y0) /* the plane rows of all its lines: one run of rows PROW apart */
         copy_lrows(src + off, dst + off, (ULONG)n, (ULONG)(r->y1 - r->y0) * 8, PROW);
+}
 }
 
 /* Rectangle r (x 32-aligned) of the composite into chip buffer b, through its mirror. */
@@ -973,6 +1044,11 @@ static void plot(UBYTE *buf, WORD x, WORD y, UBYTE colour, const BRect *c)
     int p;
     if (x < c->x0 || x >= c->x1 || y < c->y0 || y >= c->y1)
         return;
+#ifdef H2_RTG
+    (void)d, (void)bit, (void)p;
+    buf[(LONG)y * LINE + x] = colour;
+    return;
+#endif
     d = buf + (LONG)y * LINE + (x >> 3);
     bit = (UBYTE)(0x80 >> (x & 7));
     for (p = 0; p < 8; p++, d += PROW)
@@ -1005,7 +1081,11 @@ static void planes_of(UBYTE *buf, UBYTE *pl[8])
 {
     int p;
     for (p = 0; p < 8; p++)
+#ifdef H2_RTG
+        pl[p] = buf; /* chunky: text.c uses pl[0] */
+#else
         pl[p] = buf + p * PROW;
+#endif
 }
 
 /* ---------------------------------------------------------------- the background */
@@ -1103,6 +1183,29 @@ static void make_hex_shadow(UBYTE *m, int hs)
         rw -= i == 0 ? 2 : 4;
     }
 }
+
+#ifdef H2_RTG
+/* RTG: a hexagon mask (44 x 52, 6 bytes a row) as runs of transform t, into im (data in *mem). */
+static UBYTE *hex_mem[2];
+static void hex_runs(Img *im, const UBYTE *m, UBYTE **mem, UBYTE t)
+{
+    static UBYTE kind[44 * 52], pix[44 * 52];
+    int x, y;
+    ULONG n;
+    for (y = 0; y < 52; y++)
+        for (x = 0; x < 44; x++)
+            kind[y * 44 + x] = (UBYTE)(m[y * 6 + (x >> 3)] & (0x80 >> (x & 7)) ? t : 0);
+    memset(pix, 0, sizeof pix);
+    n = ck_encode(pix, kind, 44, 52, NULL);
+    FreeVec(*mem);
+    if (!(*mem = AllocVec(n + 4, MEMF_ANY)))
+        return;
+    ck_encode(pix, kind, 44, 52, *mem);
+    im->img = *mem;
+    im->len = n;
+    im->mask = im->shadow = NULL;
+}
+#endif
 
 /* The shading's hexagon (shade_mask) at each of the 32 bit offsets in a longword: 3 longwords a
  * row. hex_or puts one into a bit plane with a few ORs a row, as or_bits (put_img) would. */
@@ -2201,12 +2304,76 @@ static struct {
     UBYTE *tmp;
 } ccont;
 
+#ifdef H2_RTG
+static void rcont_free(void);
+#endif
 static void contour_free(void)
 {
     FreeVec(ccont.tmp);
     ccont.tmp = NULL;
     ccont.mask = NULL;
+#ifdef H2_RTG
+    rcont_free();
+#endif
 }
+
+#ifdef H2_RTG
+/* RTG: the contour as runs of the item's colour (pixels next to the sprite, not on it), made from
+ * its silhouette once per image and orientation. */
+static struct {
+    const Img *im;
+    UBYTE flip;
+    WORD colour;
+    UBYTE *mem;
+    Img out;
+} rcont;
+
+static void rcont_free(void)
+{
+    FreeVec(rcont.mem);
+    memset(&rcont, 0, sizeof rcont);
+}
+
+static const Img *contour_img(const Item *it)
+{
+    const Img *im = it->im;
+    UBYTE *sil, *kind, *pix;
+    SpriteRec sr;
+    Chunky k;
+    ULONG n, ps;
+    UWORD w, h, x, y;
+    if (!im || !im->img)
+        return NULL;
+    if (rcont.im == im && rcont.flip == it->flip && rcont.colour == it->colour && rcont.mem)
+        return &rcont.out;
+    rcont_free();
+    w = im->w, h = im->h, ps = (ULONG)w * h;
+    if (!(sil = alloc_spare(ps * 3 + 8, MEMF_ANY | MEMF_CLEAR)))
+        return NULL;
+    kind = sil + ps, pix = kind + ps;
+    img_sr(im, &sr);
+    k.base = sil, k.pitch = w, k.w = (WORD)w, k.h = (WORD)h;
+    ck_sprite_colour(&k, NULL, &sr, 0, 0, (it->flip ? 1 : 0) ^ im->native_flip, 1);
+    for (y = 0; y < h; y++)
+        for (x = 0; x < w; x++) {
+            const UBYTE *q = sil + (ULONG)y * w + x;
+            if (*q)
+                continue;
+            if ((x && q[-1]) || (x + 1 < w && q[1]) || (y && q[-(LONG)w]) || (y + 1 < h && q[w]))
+                kind[(ULONG)y * w + x] = 1, pix[(ULONG)y * w + x] = (UBYTE)it->colour;
+        }
+    n = ck_encode(pix, kind, w, h, NULL);
+    if ((rcont.mem = alloc_spare(n + 4, MEMF_ANY)))
+        ck_encode(pix, kind, w, h, rcont.mem);
+    FreeVec(sil);
+    if (!rcont.mem)
+        return NULL;
+    rcont.out = *im;
+    rcont.out.img = rcont.mem, rcont.out.len = n, rcont.out.native_flip = 0, rcont.out.map = NULL;
+    rcont.im = im, rcont.flip = it->flip, rcont.colour = it->colour;
+    return &rcont.out;
+}
+#endif
 
 static const UBYTE *contour_mask(const Item *it)
 {
@@ -2263,6 +2430,10 @@ static struct {
 
 static BOOL count_cached(const Item *it, const BRect *c)
 {
+#ifdef H2_RTG
+    (void)it, (void)c; /* RTG: the bar, then its number (no cache) */
+    return FALSE;
+#endif
     const Img *bar = it->im;
     int u = it->key & 127;
     ULONG n = (ULONG)bar->srow * 8 * bar->h;
@@ -2305,15 +2476,25 @@ static void draw_item(const Item *it, const BRect *c)
         return;
     }
     if (it->kind == K_CONTOUR) {
+#ifdef H2_RTG
+        const Img *ci = contour_img(it);
+        if (ci)
+            draw_img(comp, (Img *)ci, it->x, it->y, FALSE, -1, c);
+#else
         const Img *im = it->im;
         const UBYTE *tmp = contour_mask(it);
         if (!tmp)
             return;
         put_img(comp, NULL, tmp, NULL, im->w, im->h, im->srow, it->x, it->y, it->colour, c);
+#endif
         return;
     }
     if (it->kind == K_SHADE || it->kind == K_CURSOR) {
+#ifdef H2_RTG
+        draw_img(comp, (Img *)it->im, it->x, it->y, FALSE, -1, c); /* (its runs: the shading) */
+#else
         put_img(comp, NULL, NULL, it->im->shadow, 44, 52, 6, it->x, it->y, -1, c);
+#endif
         if (it->kind == K_CURSOR && b_misc.n)
             draw_img(comp, &b_misc.img[0], it->x, (WORD)(it->y + 1), FALSE, cursor_colour, c);
         return;
@@ -2364,7 +2545,7 @@ static void or_s(const BRect *rr)
 /* bit_s in r (x 32-aligned) made afresh from the K_SHADE items */
 /* no memset calls for the short rows (gcc turns the loop into one per row) */
 __attribute__((optimize("no-tree-loop-distribute-patterns")))
-static void s_update(const BRect *r)
+static AGA_ONLY void s_update(const BRect *r)
 {
     WORD y, j, n = (WORD)((r->x1 - r->x0) >> 5);
     int i;
@@ -2537,7 +2718,7 @@ static void item_bits(const Item *it, const BRect *r)
 }
 
 /* Can a change of the shading only in r be done by shade_fast? */
-static BOOL shade_ok(const BRect *r)
+static AGA_ONLY BOOL shade_ok(const BRect *r)
 {
     int i;
     if (!bits_mem || wave_strength || (overlay.on && rect_hit(&overlay.r, r)))
@@ -2552,7 +2733,7 @@ static BOOL shade_ok(const BRect *r)
 }
 
 /* Plane 7 of the composite in r (x 32-aligned) afresh for a change of the shading only. */
-static void shade_fast(const BRect *r)
+static AGA_ONLY void shade_fast(const BRect *r)
 {
     WORD y, j, n = (WORD)((r->x1 - r->x0) >> 5);
     int i;
@@ -2626,6 +2807,13 @@ static void compose(const BRect *r)
         WORD x0 = r->x0 > overlay.r.x0 ? r->x0 : overlay.r.x0, x1 = r->x1 < overlay.r.x1 ? r->x1 : overlay.r.x1;
         WORD y0 = r->y0 > overlay.r.y0 ? r->y0 : overlay.r.y0, y1 = r->y1 < overlay.r.y1 ? r->y1 : overlay.r.y1, y;
         int p;
+#ifdef H2_RTG
+        for (y = y0, p = 0; y < y1; y++)
+            CopyMem(overlay.plane[0] + (ULONG)(y - overlay.r.y0) * overlay.bpr + (x0 - overlay.r.x0), comp + (ULONG)y * LINE + x0,
+                    (ULONG)(x1 - x0));
+        (void)p;
+        if (0)
+#endif
         for (y = y0; y < y1; y++)
             for (p = 0; p < 8; p++)
             {
@@ -2716,7 +2904,7 @@ static LONG floor_div(LONG a, LONG b) { return a >= 0 ? a / b : -((-a + b - 1) /
 static BOOL planes_off;
 #define CM(reg, val) (c[0] = (UWORD)(reg), c[1] = (UWORD)(val), c += 2)
 #define CP(reg, ptr) (c[0] = (UWORD)(reg), c[1] = (UWORD)((ULONG)(ptr) >> 16), c[2] = (UWORD)((reg) + 2), c[3] = (UWORD)(ULONG)(ptr), c += 4)
-static void build_list(UWORD *list, UBYTE *buf, int field)
+static AGA_ONLY void build_list(UWORD *list, UBYTE *buf, int field)
 {
     UWORD *c = list;
     int p, n;
@@ -2782,6 +2970,37 @@ static void build_list(UWORD *list, UBYTE *buf, int field)
 #undef CM
 #undef CP
 
+#ifdef H2_RTG
+/* RTG: the original palette's cycling ranges rotated, and the palette effect's palette, in the
+ * card's palette (only what changed since the last call). */
+static void cycle_colours(ULONG step)
+{
+    static const UBYTE sets[4][3] = { { 214, 4, 0 }, { 218, 4, 0 }, { 231, 5, 1 }, { 238, 4, 0 } };
+    static UBYTE cp[768];
+    static ULONG done_step = 0xFFFFFFFFUL;
+    static const UBYTE *done_pal;
+    int s;
+    if (cur_pal != done_pal || pal_frames) { /* a palette effect came or went: all 256 */
+        display_palette(cur_pal);
+        done_pal = cur_pal;
+        pal_frames = 0;
+        done_step = 0xFFFFFFFFUL;
+    }
+    if (step == done_step)
+        return;
+    done_step = step;
+    CopyMem((APTR)(cur_pal + 214 * 3), cp + 214 * 3, (241 - 214 + 1) * 3); /* (the entries between the ranges as they are) */
+    for (s = 0; s < 4; s++) {
+        UWORD start = sets[s][0], len = sets[s][1], last = (UWORD)(len - 1), id;
+        for (id = 0; id < len; id++) {
+            UWORD src = sets[s][2] ? (UWORD)((id + step) % len) : (UWORD)(last - ((step + last - id) % len));
+            CopyMem((APTR)(cur_pal + (start + src) * 3), cp + (start + id) * 3, 3);
+        }
+    }
+    (void)cycle_hi, (void)cycle_lo;
+    display_palette_range(cp, 214, 241 - 214 + 1);
+}
+#else
 /* The colour cycling of palette entries 1..17 (as on the adventure map). */
 static void cycle_colours(ULONG step)
 {
@@ -2798,13 +3017,23 @@ static void cycle_colours(ULONG step)
     }
 }
 
+#endif
+
 static UBYTE nearest(UBYTE r, UBYTE g, UBYTE b)
 {
     LONG best = 0x7FFFFFFF;
     int i, bi = 0;
+#ifdef H2_RTG
+    for (i = 0; i < 256; i++) {
+#else
     for (i = 18; i < 120; i++) {
+#endif
         LONG dr = palette[i * 3] - r, dg = palette[i * 3 + 1] - g, db = palette[i * 3 + 2] - b;
         LONG d = dr * dr * 3 + dg * dg * 4 + db * db * 2;
+#ifdef H2_RTG
+        if ((i >= 214 && i < 222) || (i >= 231 && i < 236) || (i >= 238 && i < 242))
+            continue;
+#endif
         if (d < best)
             best = d, bi = i;
     }
@@ -2846,6 +3075,21 @@ BOOL bgfx_open(const char *dir, const UBYTE *pal_rgb, BOOL pointer)
     FreeVec(f);
     if (!text_load(dir))
         return FALSE;
+#ifdef H2_RTG /* the screen is on the card: the background and the composite only, in fast RAM */
+    for (b = 0; b < 2; b++)
+        if (!(fast_mem[b] = AllocVec(BUF_BYTES + 2 * PAD, MEMF_ANY | MEMF_CLEAR)))
+            return FALSE;
+    bg = fast_mem[0] + PAD;
+    comp = fast_mem[1] + PAD;
+    bits_mem = NULL; /* (no plane 7 shortcut: the shading is composed) */
+    memset(tb_opaque, 0, sizeof tb_opaque);
+    memset(ccache, 0, sizeof ccache);
+    (void)k, (void)find_damage;
+    display_claim();
+    Printf("battle: RTG, fast free %ld KB (largest %ld KB), file cache %ld KB\n", AvailMem(MEMF_FAST) / 1024,
+           AvailMem(MEMF_FAST | MEMF_LARGEST) / 1024, file_cache_bytes() / 1024);
+    if (0)
+#endif
     for (b = 0; b < 2; b++) {
         /* AllocMem: the 64-bit fetch needs 8-byte aligned bitplanes. Cleared, though the first
          * frame fills both buffers whole before either is shown: on the A4000D some areas
@@ -2863,6 +3107,7 @@ BOOL bgfx_open(const char *dir, const UBYTE *pal_rgb, BOOL pointer)
             if (!(lists[b][k] = AllocVec(COP_WORDS * 2, MEMF_CHIP)))
                 return FALSE;
     }
+#ifndef H2_RTG
     bg = fast_mem[0] + PAD;
     comp = fast_mem[1] + PAD;
     /* shade_fast's bit planes (without them every change is composed) */
@@ -2892,6 +3137,7 @@ BOOL bgfx_open(const char *dir, const UBYTE *pal_rgb, BOOL pointer)
     }
     Printf("battle: copper lists at $%08lx $%08lx $%08lx $%08lx (%ld bytes each), null sprite at $%08lx\n", (ULONG)lists[0][0],
            (ULONG)lists[0][1], (ULONG)lists[1][0], (ULONG)lists[1][1], (LONG)(COP_WORDS * 2), (ULONG)null_sprite_mem);
+#endif
     log_sync();
     mem_check("the battle screen opened");
     if (!bank_load(&b_misc, "CMBTMISC") || !bank_load(&b_textbar, "TEXTBAR"))
@@ -2965,6 +3211,10 @@ void bgfx_close(void)
     null_sprite_mem = NULL;
     FreeVec(bits_mem);
     bits_mem = NULL;
+#ifdef H2_RTG
+    FreeVec(hex_mem[0]), FreeVec(hex_mem[1]);
+    hex_mem[0] = hex_mem[1] = NULL;
+#endif
 }
 
 BOOL bgfx_set_scene(const BgfxScene *s, const BgfxUnitDesc *ud, int n)
@@ -3071,6 +3321,10 @@ BOOL bgfx_set_scene(const BgfxScene *s, const BgfxUnitDesc *ud, int n)
     make_hex_shadow(outline_mask, 1);
     memset(&outline_img, 0, sizeof outline_img);
     outline_img.w = 44, outline_img.h = 52, outline_img.srow = 6, outline_img.shadow = outline_mask;
+#ifdef H2_RTG /* (the original's shadow strength 3 for the shading; the AGA build has one level) */
+    hex_runs(&shade_img, shade_mask, &hex_mem[0], 3);
+    hex_runs(&outline_img, outline_mask, &hex_mem[1], 3);
+#endif
     t_idle = t_heroes = t_flags = t_contour = t_cycle = t;
     status_top[0] = status_bottom[0] = 0;
     build_background();
@@ -3090,11 +3344,24 @@ void bgfx_set_grid(BOOL on)
     bscene.grid = (UBYTE)(on != 0);
     make_hex_shadow(shade_mask, bscene.grid ? 1 : 2);
     hex_prepare();
+#ifdef H2_RTG
+    hex_runs(&shade_img, shade_mask, &hex_mem[0], 3);
+#endif
     s_all = TRUE;
     build_background();
     mark(&screen_rect);
 }
 
+#ifdef H2_RTG
+/* RTG: the first frame (bgfx_frame composes the whole screen: set_scene marked it) writes it all. */
+void bgfx_show(void)
+{
+    display_claim();
+    display_palette(cur_pal);
+    frame_at = shown_at = display_frames();
+    showing = FALSE; /* (no frame to wait for yet) */
+}
+#else
 void bgfx_show(void)
 {
     display_palette(palette);
@@ -3109,6 +3376,7 @@ void bgfx_show(void)
     frame_at = shown_at = display_frames();
     showing = TRUE;
 }
+#endif
 
 void bgfx_current(int u)
 {
@@ -3273,7 +3541,7 @@ static void find_damage(ULONG at)
     bq_report();
 }
 
-static void catch_up(int front)
+static AGA_ONLY void catch_up(int front)
 {
     int i, k, l;
     if (bq_off)
@@ -3320,7 +3588,7 @@ static void catch_up(int front)
 /* Before the CPU writes the hidden buffer: the copies the blitter has not started yet it does
  * itself, from the composite (what the buffer is to show in the end). They do not overlap the
  * one running (the pending rectangles never overlap). */
-static void steal_catch_up(void)
+static AGA_ONLY void steal_catch_up(void)
 {
     int i, n;
     if (!bq_busy())
@@ -3336,12 +3604,70 @@ static void steal_catch_up(void)
 }
 
 /* What the copper lists depend on besides the buffer. */
-static ULONG copper_sig(void)
+static AGA_ONLY ULONG copper_sig(void)
 {
     return cycle_step * 2654435761u ^ ((ULONG)(UWORD)shake_x << 16) ^ (UWORD)shake_y ^ ((ULONG)fps_bplcon4() << 8) ^
            (ULONG)fps_sprite(0) ^ (pal_frames ? 0x80000000UL : 0);
 }
 
+#ifdef H2_RTG
+/* RTG: what changed is composed in the composite and written to the card. */
+void bgfx_frame(UWORD budget_ms)
+{
+    ULONG t0, us, f0, frame_px = 0;
+    int i;
+    while (showing && display_frames() == frame_at)
+        display_wait_frame();
+    f0 = display_frames();
+    t0 = now();
+    prof_begin();
+    update(now_ms());
+    build_items();
+    diff_items();
+    for (i = 0; i < nsdirty; i++) /* (the shading is composed with the rest) */
+        mark(&sdirty[i]);
+    nsdirty = 0;
+    s_all = FALSE;
+    for (i = 0; i < ndirty; i++) {
+        BRect r = dirty[i];
+        compose(&r);
+        frame_px += (ULONG)(r.x1 - r.x0) * (r.y1 - r.y0);
+        if (shake_x || shake_y) /* Armageddon: the picture moved (what it leaves is black) */
+            continue;
+        display_write(comp + (ULONG)r.y0 * LINE + r.x0, LINE, r.x0, r.y0, (WORD)(r.x1 - r.x0), (WORD)(r.y1 - r.y0));
+        stats.chip_bytes += (ULONG)(r.x1 - r.x0) * (r.y1 - r.y0);
+    }
+    if (shake_x || shake_y || (ndirty && was_shaken)) { /* the whole screen moved by the shake */
+        static UBYTE black[BGFX_W];
+        WORD sx = shake_x, sy = shake_y, y;
+        display_write(comp + (ULONG)(sy < 0 ? -sy : 0) * LINE + (sx < 0 ? -sx : 0), LINE, (WORD)(sx > 0 ? sx : 0),
+                      (WORD)(sy > 0 ? sy : 0), (WORD)(BGFX_W - (sx < 0 ? -sx : sx)), (WORD)(BGFX_H - (sy < 0 ? -sy : sy)));
+        for (y = 0; y < (sy < 0 ? -sy : sy); y++)
+            display_write(black, 0, 0, sy > 0 ? y : (WORD)(BGFX_H - 1 - y), BGFX_W, 1);
+        was_shaken = shake_x || shake_y;
+    }
+    ndirty = 0;
+    cycle_colours(cycle_step);
+    display_pointer_show(use_pointer);
+    display_pointer_update();
+    shown_at = display_frames();
+    showing = TRUE;
+    frame_at = display_frames();
+    us = us_since(t0);
+    prof_end();
+    stats.frames++;
+    if (load_log && us > 40000)
+        Printf("battle: frame %ld took %ld ms (%ld K pixels)\n", stats.frames, us / 1000, frame_px / 1000);
+    stats.us += us;
+    if (us > stats.worst_us)
+        stats.worst_us = us;
+    if (us > budget_ms * 1000UL || display_frames() - f0 > (ULONG)(budget_ms / 20)) {
+        stats.late++;
+        fps_tick(TRUE);
+    } else
+        fps_tick(FALSE);
+}
+#else
 void bgfx_frame(UWORD budget_ms)
 {
     ULONG t0, us, f0, sig, frame_px, t_items, t_comp, t_copy = 0, t_list = 0, mir0 = stats.mirrored;
@@ -3470,6 +3796,8 @@ void bgfx_frame(UWORD budget_ms)
         fps_tick(FALSE);
 }
 
+#endif
+
 /* ---------------------------------------------------------------- controls, overlay */
 
 /* The status bar buttons, where Interface::Interface puts them. */
@@ -3535,8 +3863,13 @@ void bgfx_grab(UBYTE *const plane[8], UWORD bpr, WORD x, WORD y, UWORD w, UWORD 
         WORD sy = (WORD)(y + row);
         if (sy < 0 || sy >= BGFX_H)
             continue;
+#ifdef H2_RTG
+        for (p = 0; p < 1; p++)
+            CopyMem(comp + (ULONG)sy * LINE + x, plane[0] + (ULONG)row * bpr, (ULONG)w);
+#else
         for (p = 0; p < 8; p++)
             CopyMem(comp + (ULONG)sy * LINE + p * PROW + (x >> 3), plane[p] + (ULONG)row * bpr, (ULONG)(w >> 3));
+#endif
     }
 }
 
@@ -3638,7 +3971,7 @@ static BYTE wave_curve[WAVE_LEN];
 static WORD wave_x, wave_strength;
 
 static BYTE sin_q[256]; /* sin * 127, by 1/256 turns */
-static UBYTE tint_map[2][128];
+static UBYTE tint_map[2][256]; /* (AGA: the first 128 entries) */
 static UBYTE tint_ready[2];
 
 static const UBYTE bayer[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
@@ -4013,7 +4346,13 @@ static void make_tint_map(int tint)
     int i;
     if (tint_ready[tint])
         return;
+#ifdef H2_RTG
+    for (i = 128; i < 256; i++) /* (the original palette: all 256 tinted, below) */
+        tint_map[tint][i] = (UBYTE)i;
+    for (i = 0; i < 256; i++) {
+#else
     for (i = 0; i < 128; i++) {
+#endif
         const UBYTE *c = palette + i * 3;
         LONG l = (c[0] * 77L + c[1] * 151L + c[2] * 28L) >> 8, r, g, b;
         if (tint == BGFX_TINT_RED) {
@@ -4077,6 +4416,20 @@ void bgfx_unit_tint(int ui, int tint, int level)
     if (ui < 0 || ui >= nunits || tint < 0 || tint > 1)
         return;
     u = &units[ui];
+#ifdef H2_RTG /* drawn through the map where the dither lets the level through (draw_unit_fx) */
+    if (u->ufx != UFX_TINT) {
+        if (!ufx_start(ui, UFX_TINT, 0))
+            return;
+        make_tint_map(tint);
+        u->ufx_img = *u->ufx_base;
+        u->ufx_img.map = tint_map[tint];
+    }
+    if (level < 0) level = 0;
+    if (level > 16) level = 16;
+    u->ufx_level = (UBYTE)level;
+    (void)img, (void)mask, (void)shadow;
+    return;
+#endif
     if (u->ufx != UFX_TINT) {
         if (!ufx_start(ui, UFX_TINT, 0))
             return;
@@ -4099,6 +4452,12 @@ void bgfx_unit_tint(int ui, int tint, int level)
  * shown, made again when the frame changes. */
 static Img *stone_view(BUnit *u, Img *im)
 {
+#ifdef H2_RTG /* the same runs through the grey map */
+    make_tint_map(BGFX_TINT_GRAY);
+    u->stone_img = *im;
+    u->stone_img.map = tint_map[BGFX_TINT_GRAY];
+    return &u->stone_img;
+#endif
     if (u->stone_src != im || u->stone_flip != u->reflect) {
         if (u->stone_mem)
             FreeVec(u->stone_mem);
@@ -4135,6 +4494,18 @@ void bgfx_unit_fade(int ui, int level)
     if (ui < 0 || ui >= nunits)
         return;
     u = &units[ui];
+#ifdef H2_RTG /* drawn where the dither lets the level through (draw_unit_fx) */
+    if (u->ufx != UFX_FADE) {
+        Img *im = unit_img(u);
+        if (!im || !im->img || !ufx_start(ui, UFX_FADE, 0))
+            return;
+    }
+    if (level < 0) level = 0;
+    if (level > 16) level = 16;
+    u->ufx_level = (UBYTE)level;
+    (void)img, (void)mask, (void)shadow;
+    return;
+#endif
     if (u->ufx != UFX_FADE) {
         Img *im = unit_img(u);
         if (!im || !im->img || !ufx_start(ui, UFX_FADE, (ULONG)im->srow * im->h))
@@ -4211,6 +4582,42 @@ static void draw_unit_fx(const Item *it, const BRect *c)
     const UBYTE *img, *mask, *shadow;
     if (!im)
         return;
+#ifdef H2_RTG
+    {
+        SpriteRec sr;
+        Chunky k = buf_ck(comp);
+        BOOL flip = (u->ufx_flip ? 1 : 0) ^ im->native_flip;
+        img_sr(im, &sr);
+        (void)img, (void)mask, (void)shadow;
+        switch (u->ufx) {
+        case UFX_TINT:
+            ck_sprite(&k, (const CkClip *)c, &sr, it->x, it->y, flip);
+            ck_sprite_fx(&k, (const CkClip *)c, &sr, it->x, it->y, flip, u->ufx_img.map, u->ufx_level, FALSE);
+            break;
+        case UFX_FADE:
+            ck_sprite_fx(&k, (const CkClip *)c, &sr, it->x, it->y, flip, NULL, u->ufx_level, u->ufx_level >= 16);
+            break;
+        case UFX_RIPPLE: {
+            WORD r;
+            for (r = (WORD)(u->ufx_cut > 0 ? (LONG)im->h * u->ufx_cut / 256 : 0); r < (WORD)im->h; r++) {
+                BRect rc = *c;
+                WORD yy = (WORD)(it->y + r), off;
+                int a = (int)((((LONG)r * 256 / 60) + u->ufx_phase) & 255);
+                if (yy < rc.y0 || yy >= rc.y1)
+                    continue;
+                rc.y0 = yy;
+                rc.y1 = (WORD)(yy + 1);
+                off = (WORD)((u->ufx_amp * (sin_q[a] + 127) + 63) / 127 - u->ufx_amp);
+                ck_sprite(&k, (const CkClip *)&rc, &sr, (WORD)(it->x + off), it->y, flip);
+            }
+            break;
+        }
+        default:
+            break;
+        }
+        return;
+    }
+#endif
     img_view(im, u->ufx_flip, &img, &mask, &shadow);
     switch (u->ufx) {
     case UFX_TINT:
@@ -4363,12 +4770,21 @@ static int half_arc(UWORD *arc, int n, int max, LONG width, LONG height, int p1,
     return n;
 }
 
+#ifdef H2_RTG
+static UBYTE *rain_pix, *rain_kind; /* RTG: the rainbow drawn chunky, then made runs */
+#endif
 static void rain_plot(Img *im, WORD x, WORD y, UBYTE colour)
 {
     UBYTE *row, bit;
     int p;
     if (x < 0 || y < 0 || x >= (WORD)im->w || y >= (WORD)im->h)
         return;
+#ifdef H2_RTG
+    (void)row, (void)bit, (void)p;
+    rain_pix[(ULONG)y * im->w + x] = colour;
+    rain_kind[(ULONG)y * im->w + x] = 1;
+    return;
+#endif
     row = im->img + (ULONG)y * im->srow * 8;
     bit = (UBYTE)(0x80 >> (x & 7));
     for (p = 0; p < 8; p++)
@@ -4398,6 +4814,31 @@ int bgfx_rainbow(int ui, BOOL from_right)
         return 0;
     }
     /* the rainbow's colours: a column from the middle of the good luck picture */
+#ifdef H2_RTG
+    {
+        ULONG ps = (ULONG)ex->w * ex->h;
+        UBYTE *t = AllocVec(ps * 2 + 4, MEMF_ANY | MEMF_CLEAR);
+        SpriteRec sr;
+        Chunky k;
+        WORD cx = (WORD)(ex->w / 2);
+        if (!t) {
+            bank_free(&src);
+            return 0;
+        }
+        img_sr(ex, &sr);
+        k.pitch = ex->w, k.w = (WORD)ex->w, k.h = (WORD)ex->h;
+        k.base = t;
+        ck_sprite(&k, NULL, &sr, 0, 0, FALSE);
+        k.base = t + ps;
+        ck_sprite_colour(&k, NULL, &sr, 0, 0, FALSE, 1);
+        for (j = 0; j < 15; j++) {
+            opq[j] = (UBYTE)(j < (int)ex->h && t[ps + (ULONG)j * ex->w + cx]);
+            col[j] = j < (int)ex->h ? t[(ULONG)j * ex->w + cx] : 0;
+        }
+        FreeVec(t);
+    }
+    if (0)
+#endif
     for (j = 0; j < 15; j++) {
         WORD cx = (WORD)(ex->w / 2);
         UBYTE c = 0;
@@ -4451,12 +4892,19 @@ int bgfx_rainbow(int ui, BOOL from_right)
     rain_img.w = (UWORD)w;
     rain_img.h = (UWORD)h;
     rain_img.srow = (UWORD)(((w + 15) >> 4) * 2);
+#ifdef H2_RTG /* chunky first (rain_plot), the runs after */
+    rain_len = (ULONG)w * h * 2;
+    if (!(rain_mem = alloc_spare(rain_len + 8, MEMF_ANY | MEMF_CLEAR)))
+        return 0;
+    rain_pix = rain_mem, rain_kind = rain_mem + (ULONG)w * h;
+#else
     rain_len = (ULONG)rain_img.srow * h * 9;
     if (!(rain_mem = alloc_spare(rain_len + 8, MEMF_ANY | MEMF_CLEAR)))
         return 0;
     rain_img.img = rain_mem;
     rain_img.mask = rain_mem + (ULONG)rain_img.srow * h * 8;
     rain_img.len = rain_len;
+#endif
     for (i = 0; i < n; i++)
         for (j = 0; j < 15; j++) {
             if (vert) {
@@ -4466,6 +4914,23 @@ int bgfx_rainbow(int ui, BOOL from_right)
             } else if (opq[j])
                 rain_plot(&rain_img, (WORD)(from_right ? w - i : i), (WORD)(arc[i] + j), col[j]);
         }
+#ifdef H2_RTG
+    {
+        ULONG len = ck_encode(rain_pix, rain_kind, (UWORD)w, (UWORD)h, NULL);
+        UBYTE *runs = alloc_spare(len + 8, MEMF_ANY);
+        if (!runs) {
+            FreeVec(rain_mem);
+            rain_mem = NULL;
+            return 0;
+        }
+        ck_encode(rain_pix, rain_kind, (UWORD)w, (UWORD)h, runs);
+        FreeVec(rain_mem); /* (the chunky picture goes: the runs are the image) */
+        rain_mem = runs;
+        rain_img.img = runs;
+        rain_img.len = rain_len = len;
+        rain_pix = rain_kind = NULL;
+    }
+#endif
     rain_vertical = vert;
     rain_right = from_right;
     rain_length = (WORD)n;
@@ -4535,6 +5000,23 @@ void bgfx_wave(int x, int strength)
 }
 
 /* Columns x0..x1 of the composite moved up by s rows, the bottom s rows mirrored. */
+#ifdef H2_RTG
+static void wave_run(WORD x0, WORD x1, int s)
+{
+    static UBYTE t[BGFX_W];
+    const WORD H = BGFX_FIELD_H;
+    WORD y, i;
+    ULONG n = (ULONG)(x1 - x0);
+    for (y = 0; y < H - s; y++)
+        CopyMem(comp + (ULONG)(y + s) * LINE + x0, comp + (ULONG)y * LINE + x0, n);
+    for (i = 0; i < s / 2; i++) {
+        UBYTE *u = comp + (ULONG)(H - s + i) * LINE + x0, *v = comp + (ULONG)(H - 1 - i) * LINE + x0;
+        CopyMem(u, t, n);
+        CopyMem(v, u, n);
+        CopyMem(t, v, n);
+    }
+}
+#else
 static void wave_run(WORD x0, WORD x1, int s)
 {
     WORD l0 = (WORD)(x0 >> 5), l1 = (WORD)((x1 - 1) >> 5), li;
@@ -4556,6 +5038,8 @@ static void wave_run(WORD x0, WORD x1, int s)
         }
     }
 }
+
+#endif
 
 static void apply_wave(const BRect *r)
 {
@@ -4631,6 +5115,10 @@ void bgfx_palette_fx(int kind, int level)
 
 void bgfx_shake(WORD dx, WORD dy)
 {
+#ifdef H2_RTG
+    if (dx != shake_x || dy != shake_y)
+        mark(&screen_rect); /* (the whole screen is written moved, or back in place) */
+#endif
     shake_x = dx;
     shake_y = dy;
 }

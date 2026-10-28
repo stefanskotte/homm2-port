@@ -1487,11 +1487,18 @@ ULONG battlescreen_need_chip(void) { return NEED_CHIP; }
 
 BOOL battlescreen_chip_ok(void)
 {
+#ifdef H2_RTG
+    return TRUE; /* (the screen is on the card) */
+#endif
     return AvailMem(MEMF_CHIP | MEMF_LARGEST) >= SCREEN_BYTES && AvailMem(MEMF_CHIP) >= NEED_CHIP + 4096;
 }
 
 static void show_blank(void)
 {
+#ifdef H2_RTG
+    display_blank();
+    return;
+#endif
     if (!blank_mem && (blank_mem = AllocMem(256, MEMF_CHIP | MEMF_CLEAR))) {
         Cop c;
         int n;

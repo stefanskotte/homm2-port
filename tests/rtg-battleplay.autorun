@@ -1,0 +1,5 @@
+FailAt 1000
+CD HOMM2:
+Stack 65536
+battleplay-rtg data-rtg MAPCHIP 748 >HOMM2:out/bench.txt
+Echo >HOMM2:out/done "ok"
