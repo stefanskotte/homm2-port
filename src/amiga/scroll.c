@@ -1285,6 +1285,7 @@ static void set_marks(int i)
 }
 
 static void open_hero_screen(int i);
+static ULONG stopped_at; /* when a hero last stopped (stop_hero; the route log) */
 
 /* Click on map tile (tx, ty): select a hero, plan a route, or start walking it. */
 static void map_click(LONG tx, LONG ty)
@@ -1328,10 +1329,12 @@ static void map_click(LONG tx, LONG ty)
         return;
     }
     {
-        ULONG t0 = now(), us;
+        /* (the tiles the spare time explored already, prefetch_route: when the search is this one) */
+        ULONG t0 = now(), us, ahead = pf.start == world_index(&world, h->x, h->y) && pf.start_points == h->move_points ? pf.qdone : 0;
         path_update(&pf, &world, h);
         if ((us = us_since(t0)) >= 50000)
-            Printf("route: the search from (%ld,%ld) took %ld ms\n", (LONG)h->x, (LONG)h->y, us / 1000);
+            Printf("route: the search from (%ld,%ld) took %ld ms (%ld of its %ld tiles explored ahead, %ld ms after the hero stopped)\n",
+                   (LONG)h->x, (LONG)h->y, us / 1000, ahead, (ULONG)pf.qn, us_since(stopped_at) / 1000);
     }
     path_build(&pf, &world, (int32_t)ti, &h->path);
     set_marks(sel);
@@ -2012,6 +2015,7 @@ static void visit(int i, LONG tile)
 
 static void stop_hero(Hero *h)
 {
+    stopped_at = now();
     h->moving = 0;
     h->sprite = dir_frame0(h->dir);
 }
