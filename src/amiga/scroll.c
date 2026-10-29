@@ -1327,7 +1327,12 @@ static void map_click(LONG tx, LONG ty)
             h->moving = 1; /* the second click on the destination: go */
         return;
     }
-    path_update(&pf, &world, h);
+    {
+        ULONG t0 = now(), us;
+        path_update(&pf, &world, h);
+        if ((us = us_since(t0)) >= 50000)
+            Printf("route: the search from (%ld,%ld) took %ld ms\n", (LONG)h->x, (LONG)h->y, us / 1000);
+    }
     path_build(&pf, &world, (int32_t)ti, &h->path);
     set_marks(sel);
 }
@@ -3595,7 +3600,21 @@ static void adv_test(const char *kind)
         /* a voyage: the water tile 5 to 8 steps away the route reaches first, then a coast */
         end_turn();
         at_frames(4);
-        path_update(&pf, &world, h);
+        {
+            /* the route search from the water, in the frames' spare time (prefetch_route), then the
+             * click's share */
+            ULONG t0 = now();
+            int f;
+            path_reset(&pf);
+            path_update(&pf, &world, h);
+            Printf("adv test: the search from the water %ld ms\n", us_since(t0) / 1000);
+            path_reset(&pf);
+            for (f = 0; f < 1000 && (pf.start < 0 || pf.pending); f++)
+                at_frames(1);
+            t0 = now();
+            path_update(&pf, &world, h);
+            Printf("adv test: the search from the water in the spare time of %ld frames, then %ld ms\n", (LONG)f, us_since(t0) / 1000);
+        }
         for (t = 0, b = -1; t < (LONG)map_w * map_h && b < 0; t++)
             if (world.types[t] == OBJ_NONE && tile_is_water(&world.map, (int)t) && path_build(&pf, &world, (int32_t)t, &p) >= 5 && p.len <= 8 &&
                 path_cost(&pf, (int32_t)t) <= h->move_points)
@@ -5757,6 +5776,19 @@ static BOOL prefetch_anims(LONG vx, LONG vy, int mode, ULONG t0, ULONG before)
     return TRUE;
 }
 
+/* The selected hero's route search (path.h), ahead of the player's click: over a sea it takes
+ * seconds on a 68030. FALSE: out of time. */
+static BOOL prefetch_route(ULONG t0, ULONG before)
+{
+    Hero *h;
+    if (sel < 0 || in_ai_turn || (h = &world.heroes[sel])->moving || h->gone || h->color != world.human)
+        return TRUE;
+    while (path_update_step(&pf, &world, h, 32))
+        if (us_since(t0) >= PREFETCH_UNTIL_US || display_frames() != before)
+            return FALSE;
+    return TRUE;
+}
+
 static void prefetch(LONG vx, LONG vy, int mode, ULONG t0, ULONG before)
 {
     LONG tx0 = floor_div(c0, TILE), tx1 = floor_div(c0 + RING_PX - 1, TILE);
@@ -5786,8 +5818,10 @@ static void prefetch(LONG vx, LONG vy, int mode, ULONG t0, ULONG before)
     if (vy != pf_vy)
         pf_dy = vy > pf_vy ? 1 : -1;
     pf_vx = vx, pf_vy = vy;
-    if (c0 == pf_c0 && r0 == pf_r0 && anim_tick == pf_tick)
+    if (c0 == pf_c0 && r0 == pf_r0 && anim_tick == pf_tick) {
+        prefetch_route(t0, before);
         return; /* nothing new since everything was done */
+    }
     if (c0 != pf_c0 || r0 != pf_r0)
         pf_layers = 0;
     /* pass 0: the sides the view moves to, two tiles deep; pass 1: the other sides, one deep */
@@ -5802,6 +5836,8 @@ static void prefetch(LONG vx, LONG vy, int mode, ULONG t0, ULONG before)
                 if (!prefetch_tile(t, ry, t0, before))
                     return;
         }
+    if (!prefetch_route(t0, before))
+        return;
     /* Then the standing heroes' flags and the animated tiles on screen for the next tick
      * (animate() only copies them then; no ticks: none). */
     if (anim_frames && (!prefetch_flags(t0, before) || !prefetch_monsters(t0, before) || !prefetch_anims(vx, vy, mode, t0, before)))

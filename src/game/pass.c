@@ -1097,61 +1097,13 @@ int pass_can_disembark(const uint16_t *pass, const uint16_t *types, int i)
     return (pass[i] & PF_PARTS_CLEAR) != 0;
 }
 
-/* Tile::isPassableFrom(direction, fromWater, ignoreFog = false, color) */
-static int passable_from(const uint16_t *pass, const uint16_t *types, int to, unsigned dir, int from_water)
-{
-    int to_water = (pass[to] & PF_WATER) != 0;
-    /* TODO: fog - if (isFog(color)) return 0; */
-    if (from_water) {
-        if (to_water) {
-            if (types ? types[to] == OBJ_BOAT : (pass[to] & PF_BOAT) != 0)
-                return 0;
-        } else if (!pass_can_disembark(pass, types, to)) {
-            return 0;
-        }
-    } else if (to_water) {
-        if (types ? (types[to] != OBJ_SHIPWRECK && types[to] != OBJ_HERO && types[to] != OBJ_BOAT) : !(pass[to] & (PF_SHIPWRECK | PF_BOAT)))
-            return 0;
-    }
-    /* TODO: a tile with an allied hero (other colour) or an allied castle's entrance is inaccessible. */
-    return (dir & pass[to] & DIRECTION_ALL) != 0;
-}
-
 int pass_can_move_ex(const Map *m, const uint16_t *pass, const uint16_t *types, int from, unsigned dir, uint8_t color)
 {
-    int w = m->w, to = dir_neighbour(m, from, dir), from_water;
+    int to = dir_neighbour(m, from, dir);
     (void)color;
     if (to < 0)
         return 0;
-    from_water = (pass[from] & PF_WATER) != 0;
-    if (from_water) {
-        /* A boat cannot sail diagonally through a corner formed by land. */
-#define WAT(i) ((pass[i] & PF_WATER) != 0)
-        switch (dir) {
-        case D_TOP_LEFT:
-            if (WAT(from - w - 1) && (!WAT(from - 1) || !WAT(from - w)))
-                return 0;
-            break;
-        case D_TOP_RIGHT:
-            if (WAT(from - w + 1) && (!WAT(from + 1) || !WAT(from - w)))
-                return 0;
-            break;
-        case D_BOTTOM_RIGHT:
-            if (WAT(from + w + 1) && (!WAT(from + 1) || !WAT(from + w)))
-                return 0;
-            break;
-        case D_BOTTOM_LEFT:
-            if (WAT(from + w - 1) && (!WAT(from - 1) || !WAT(from + w)))
-                return 0;
-            break;
-        default:
-            break;
-        }
-#undef WAT
-    }
-    if (!(pass[from] & dir & DIRECTION_ALL))
-        return 0;
-    return passable_from(pass, types, to, dir_reflect(dir), from_water);
+    return pass_can_move_to(m, pass, types, from, to, dir);
 }
 
 int pass_can_move(const Map *m, const uint16_t *pass, int from, unsigned dir)
