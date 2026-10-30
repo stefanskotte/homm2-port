@@ -19,6 +19,7 @@
 
 #define OBJ_HERO_TILE (55 + 128) /* MP2 OBJ_HERO */
 #define HERO_BLOCK_SIZE 76
+#define MAX_JAILS 64
 
 /* The random objects' results of the last load (the artifacts already given out). */
 static RandObjInfo randinfo;
@@ -120,6 +121,23 @@ static void place_hero(World *w, int index, unsigned sprite_index)
     h->portrait = h->st.portrait;
     memcpy(h->name, h->st.name, sizeof h->name);
     w->hero_at[index] = (int16_t)(++w->nheroes);
+}
+
+/* A jailed hero (World::LoadMapMP2, OBJ_JAIL): the hero the jail's block names (its custom
+ * portrait) or one of its race from the pool, taken out of it until a hero frees him
+ * (action.c: his stats are made then, from the same block). Returns the hero id, -1 if none. */
+static int jail_pick(World *w, int index)
+{
+    unsigned q = w->map.tiles[index].quantity;
+    const uint8_t *b;
+    int id;
+    if (q < 1 || (int)q > w->map.num_blocks || w->map.blocks[q - 1].size != HERO_BLOCK_SIZE)
+        return -1;
+    b = w->map.blob + w->map.blocks[q - 1].offset;
+    id = heropool_pick_mp2(w->taken, b, hero_mp2_jail_race(b), &w->seed);
+    if (id >= 0)
+        w->taken[id] |= HP_TAKEN;
+    return id;
 }
 
 /* The mage guilds (Castle::_postLoad's MageGuild::initialize), once every race is known. Each
@@ -259,7 +277,9 @@ int world_load(World *w, const uint8_t *mp2, size_t len, int expansion, uint32_t
 
 int world_load_setup(World *w, const uint8_t *mp2, size_t len, int expansion, uint32_t seed, const WorldSetup *setup)
 {
-    int i, n;
+    int i, n, njails = 0;
+    static int32_t jail_tile[MAX_JAILS];
+    static int16_t jail_id[MAX_JAILS];
 
     memset(w, 0, sizeof *w);
     w->seed = seed ? seed : 1;
@@ -303,6 +323,12 @@ int world_load_setup(World *w, const uint8_t *mp2, size_t len, int expansion, ui
     for (i = 0; i < n; i++) {
         const MapTile *t = &w->map.tiles[i];
         const MapPart *p;
+        if (t->object_type == OBJ_JAIL && njails < MAX_JAILS) {
+            int id = jail_pick(w, i);
+            if (id >= 0)
+                jail_tile[njails] = i, jail_id[njails++] = (int16_t)id;
+            continue;
+        }
         if (t->object_type != OBJ_HERO_TILE)
             continue; /* (the main part only for hero tiles) */
         p = mp2_main_part(&w->map, t);
@@ -322,6 +348,13 @@ int world_load_setup(World *w, const uint8_t *mp2, size_t len, int expansion, ui
             return -1;
         }
         advmap_init(w, randinfo.ultimate_tile, randinfo.ultimate_radius, campaign_ultimate_artifact(randinfo.ultimate_artifact));
+    }
+    for (i = 0; i < njails; i++) { /* the prisoner: hero id + 1 */
+        TileMeta *m = tilestate_get(w, jail_tile[i]);
+        if (m)
+            m->m0 = (uint32_t)jail_id[i] + 1;
+        else
+            w->taken[jail_id[i]] &= (uint8_t)~HP_TAKEN;
     }
     for (i = 0; i < w->nheroes; i++)
         w->heroes[i].move_points = world_max_move_points(w, &w->heroes[i]);
@@ -368,6 +401,38 @@ void world_kingdom_income(const World *w, uint8_t color, int32_t out[RS_COUNT])
     action_mines_owned(w, color, mines);
     kingdom_income(&w->kingdoms[color], w->castles, w->ncastles, mines, 0, out);
     campaign_income(w, color, out);
+}
+
+static int32_t le32(const uint8_t *p) { return (int32_t)((uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24); }
+
+int world_day_events(World *w, uint8_t color, int computer, DayEventFn fn, void *user)
+{
+    Kingdom *k = &w->kingdoms[color < 6 ? color : 0];
+    int b, rs, n = 0;
+    if (color >= 6 || !k->playing)
+        return 0;
+    for (b = 0; b < w->map.num_blocks; b++) {
+        const uint8_t *p = w->map.blob + w->map.blocks[b].offset;
+        int32_t delta[RS_COUNT];
+        unsigned first, period;
+        if (w->map.blocks[b].size < EVENT_BLOCK_MIN || p[0] != 0 || p[42] != 1 || !p[43 + color])
+            continue;
+        if (computer && !(p[31] | p[32])) /* isApplicableForAIPlayers */
+            continue;
+        first = p[33] | (unsigned)p[34] << 8, period = p[35] | (unsigned)p[36] << 8;
+        /* EventDate::isAllow */
+        if (first > w->day || (first != w->day && (!period || (w->day - first) % period)))
+            continue;
+        for (rs = 0; rs < RS_COUNT; rs++) { /* Resource::CalculateEventResourceUpdate: never below 0 */
+            int32_t now = k->res[rs], then = now + le32(p + 1 + 4 * rs);
+            delta[rs] = (then < 0 ? 0 : then) - now;
+            k->res[rs] += delta[rs];
+        }
+        n++;
+        if (fn)
+            fn(memchr(p + 49, 0, w->map.blocks[b].size - 49) ? (const char *)p + 49 : "", delta, user);
+    }
+    return n;
 }
 
 void world_new_day(World *w)

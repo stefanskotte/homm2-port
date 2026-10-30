@@ -52,6 +52,11 @@ typedef struct {
      * sel_index image), *chosen holds the selection (in: the first one selected). */
     UBYTE choice;
     UBYTE *chosen;
+    /* A line typed in (Dialog::inputString, the Sphinx's riddle): shown under the body with a
+     * cursor, edited by the keys (at most edit_max - 1 characters); Return ends the dialog.
+     * NULL: none (the map's run_dialog only). */
+    char *edit;
+    UWORD edit_max;
 } DlgSpec;
 
 typedef struct {
@@ -61,6 +66,7 @@ typedef struct {
     WORD area_w, area_h;
     int nlines;
     char lines[DLG_MAX_LINES][64];
+    WORD line_h, font;   /* the body's: the normal font, the small one when that does not fit */
     WORD title_h, body_y, icons_y, icon_h;
     WORD top_y;          /* canvas line where the top_h picture room starts */
     WORD button_x[2], button_y, button_w, button_h;

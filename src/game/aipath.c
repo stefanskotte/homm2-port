@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "advmap.h"
 #include "ground.h"
 #include "herodata.h"
 #include "monster.h"
@@ -312,6 +313,12 @@ int aipath_init(AiPath *p, const World *w)
     }
     memcpy(p->snap_pass, w->pass, (size_t)p->n * sizeof *p->snap_pass);
     memcpy(p->snap_types, w->types, (size_t)p->n * sizeof *p->snap_types);
+    {
+        static AdvTeleport tp[256];
+        int n = advmap_teleports(w, tp, 256);
+        if (n && (p->tp = malloc((size_t)n * sizeof *p->tp)) != NULL)
+            memcpy(p->tp, tp, (size_t)n * sizeof *p->tp), p->ntp = n;
+    }
     return 0;
 }
 
@@ -330,6 +337,7 @@ void aipath_free(AiPath *p)
     free(p->snap_types);
     free(p->nodes);
     free(p->queue);
+    free(p->tp);
     memset(p, 0, sizeof *p);
 }
 
@@ -552,10 +560,13 @@ static int walk_through_rule(AiPath *p, const World *w, int32_t i, int from_wate
             return 0; /* the planner decides about paying / skills */
         return beats(artifact_guard_strength(m->m2), p->adv10, p->strength);
     }
-    if (t == OBJ_MONSTER)
-        return 1; /* accessible() already compared the strengths */
-    if (t == OBJ_BARRIER)
-        return 0; /* TODO: barriers whose tent the kingdom visited */
+    if (t == OBJ_MONSTER) /* the stack itself (accessible() lets every monster tile in: next to the
+                           * start, after stone liths, nothing else compared it) */
+        return beats(aipath_monster_strength(p, w, i), p->adv10, p->strength);
+    if (t == OBJ_BARRIER) { /* the kingdom may have the word */
+        const TileMeta *m = tilestate_get(w, i);
+        return m && p->color < 6 && (w->kingdoms[p->color].visited_tents & 1u << m->m0) != 0;
+    }
     if (t == OBJ_BOAT)
         return !from_water; /* boats overcome the water: boarding is a step of the route */
     if (tclass(t) & TC_STAY_FRONT)
@@ -877,6 +888,36 @@ static void search(AiPath *p, const World *w)
                 }
             }
         }
+        if (cur != start && p->ntp && (types[cur] == OBJ_STONE_LITHS || types[cur] == OBJ_WHIRLPOOL)) {
+            /* processCurrentNode: the other ends at the same cost; past the tile only for a route
+             * that came out of it */
+            int32_t ends[16];
+            int ne = advmap_teleport_ends_in(w, p->tp, p->ntp, cur, ends, 16), e, came_out = 0;
+            if (qn + (size_t)ne > p->qcap) {
+                size_t ncap = p->qcap * 2;
+                int32_t *nq = realloc(p->queue, ncap * sizeof *nq);
+                if (!nq)
+                    break;
+                p->queue = queue = nq;
+                p->qcap = ncap;
+            }
+            for (e = 0; e < ne; e++) {
+                int32_t to = ends[e];
+                AiNode *t = &nodes[to];
+                if (to == c->from)
+                    came_out = 1;
+                if (to == start)
+                    continue;
+                if (t->gen != gen)
+                    t->gen = gen, t->flags = 0, p->reached++;
+                else if (t->from != -1 && t->cost <= c->cost)
+                    continue;
+                t->from = cur, t->cost = c->cost, t->remaining = c->remaining;
+                queue[qn++] = to;
+            }
+            if (ne && !came_out)
+                continue;
+        }
         expanded++;
         aipath_ensure(p, w, cur);
         m = m0 = p->mask[cur];
@@ -999,12 +1040,18 @@ int aipath_build(const AiPath *p, const World *w, int32_t target, int nearest_ob
         int len = n - i, s;
         for (s = 0; s < len; s++) {
             int32_t to = chain[n - 1 - s], from = p->nodes[to].from;
+            if (abs(p->xs[to] - p->xs[from]) > 1 || abs(p->ys[to] - p->ys[from]) > 1) {
+                last_valid = from; /* through stone liths / a whirlpool: the route ends on it */
+                break;
+            }
             out->steps[s].dir = (uint8_t)pass_dirs[k_between(p, from, to)];
             out->steps[s].penalty = (uint16_t)(p->nodes[to].cost - (from == p->start ? 0 : p->nodes[from].cost));
         }
-        out->len = (int16_t)len;
+        if (!s)
+            return 0;
+        out->len = (int16_t)s;
         out->dest = last_valid;
-        return len;
+        return s;
     }
 }
 

@@ -280,6 +280,7 @@ BOOL dialog_layout(Dialog *d, const DlgSpec *s, WORD screen_h)
     d->spec = s;
     d->pressed = DLG_NONE;
     d->nlines = wrap(d, s->body ? s->body : "", BOX_W, UI_FONT_NORMAL);
+    d->line_h = NORMAL_LINE, d->font = UI_FONT_NORMAL;
     d->title_h = s->title ? NORMAL_LINE + SPACER : 0;
     for (i = 0; i < s->nicons; i++) {
         WORD ih = hgt(s->icons[i].bank, s->icons[i].index) + SMALL_LINE + 4;
@@ -289,11 +290,18 @@ BOOL dialog_layout(Dialog *d, const DlgSpec *s, WORD screen_h)
     d->icon_h = icon_h;
     if (s->icons_wrap && s->nicons > 4)
         icon_h = (WORD)(2 * icon_h + 4);
-    /* The text height, as fheroes2 sizes a Dialog::Message box. */
-    h = (WORD)(s->top_h + d->title_h + d->nlines * NORMAL_LINE + (icon_h ? SPACER + icon_h : 0) + SPACER);
-    if (s->buttons != DLG_NO_BUTTONS)
-        h += BUTTON_AREA_H;
-    middle = h <= 2 * ACTIVE_H ? 0 : (WORD)(h - 2 * ACTIVE_H);
+    for (;;) {
+        /* The text height, as fheroes2 sizes a Dialog::Message box. */
+        h = (WORD)(s->top_h + d->title_h + d->nlines * d->line_h + (icon_h ? SPACER + icon_h : 0) + SPACER);
+        if (s->buttons != DLG_NO_BUTTONS)
+            h += BUTTON_AREA_H;
+        middle = h <= 2 * ACTIVE_H ? 0 : (WORD)(h - 2 * ACTIVE_H);
+        if (top + middle + bottom <= screen_h || d->font == UI_FONT_SMALL)
+            break;
+        /* taller than the screen (the map above the panel): a long map text in the small font */
+        d->nlines = wrap(d, s->body ? s->body : "", BOX_W, UI_FONT_SMALL);
+        d->line_h = SMALL_LINE, d->font = UI_FONT_SMALL;
+    }
 
     d->cv.w = (UWORD)(((lw + rw) + 8 + 15) & ~15); /* room to align x to a byte */
     d->cv.h = (UWORD)(top + middle + bottom);
@@ -312,7 +320,7 @@ BOOL dialog_layout(Dialog *d, const DlgSpec *s, WORD screen_h)
     d->area_h = (WORD)(2 * ACTIVE_H + middle);
     d->top_y = (WORD)(d->area_y + 2);
     d->body_y = (WORD)(d->area_y + s->top_h + d->title_h + 2);
-    d->icons_y = (WORD)(d->body_y + d->nlines * NORMAL_LINE + SPACER);
+    d->icons_y = (WORD)(d->body_y + d->nlines * d->line_h + SPACER);
 
     d->nbuttons = s->buttons == DLG_NO_BUTTONS ? 0 : s->buttons == DLG_OK ? 1 : 2;
     d->button_w = wid(BANK_SYSTEM, s->buttons == DLG_YES_NO ? 5 : s->buttons == DLG_LEARN ? 9 : 1);
@@ -379,8 +387,8 @@ void dialog_render(Dialog *d)
         text_draw_box(d->cv.plane, d->cv.bpr, d->area_x, (WORD)(d->area_y + 2 + s->top_h), BOX_W, NORMAL_LINE, s->title,
                       UI_FONT_NORMAL, UI_TEXT_YELLOW, UI_ALIGN_CENTRE);
     for (i = 0; i < d->nlines; i++)
-        text_draw_box(d->cv.plane, d->cv.bpr, d->area_x, (WORD)(d->body_y + i * NORMAL_LINE), BOX_W, NORMAL_LINE,
-                      d->lines[i], UI_FONT_NORMAL, UI_TEXT_WHITE, UI_ALIGN_CENTRE);
+        text_draw_box(d->cv.plane, d->cv.bpr, d->area_x, (WORD)(d->body_y + i * d->line_h), BOX_W, d->line_h,
+                      d->lines[i], d->font, UI_TEXT_WHITE, UI_ALIGN_CENTRE);
     /* Icons spread evenly across the box, captions centred under them. */
     for (i = 0; i < s->nicons; i++) {
         const SpriteRec *r = piece(s->icons[i].bank, s->icons[i].index);

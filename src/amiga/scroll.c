@@ -778,6 +778,7 @@ static World world;
 static LONG view_x, view_y; /* where the view is: dialogs sit on it */
 static int view_mode;
 static BOOL auto_dialogs;   /* test rig: dialogs answer themselves (Yes / OK) */
+static const char *sphinx_answer; /* test rig: what it types for the Sphinx (NULL: nothing) */
 static BOOL hide_map;       /* hot seat: between two players' turns the fog covers everything,
                              * the radar and the panel's lists are empty */
 
@@ -1921,14 +1922,15 @@ static void msg_audio(const ActMessage *m)
 static BattleOpts *battle_opts_get(void);
 static void battle_opts_put(const BattleScreenCtx *c);
 
-/* Hero i visits tile (fheroes2 Heroes::Action), with all its dialogs. */
-static void visit(int i, LONG tile)
+/* Hero i visits tile (fheroes2 Heroes::Action), with all its dialogs. FALSE if nothing happens
+ * there. */
+static BOOL visit(int i, LONG tile)
 {
     static ActionResult r; /* 3.4 KB: not on the stack */
     visit_r = &r, visit_shown = 0;
     if (!action_visit(&world, i, (int)tile, &r)) {
         visit_r = NULL;
-        return;
+        return FALSE;
     }
     for (;;) {
         int k;
@@ -1948,6 +1950,34 @@ static void visit(int i, LONG tile)
         if (r.event == AE_MEET_HERO && world.heroes[i].color == world.human && !auto_dialogs)
             open_meeting(i, r.event_arg);
         r.event = AE_NONE;
+        if (r.hero_lost) { /* the Daemon Cave, the Sphinx: BattleLose without a battle */
+            world_remove_hero(&world, i);
+            if (sel == i)
+                sel = -1;
+            update_hero(i);
+            update_lists(TRUE);
+            break;
+        }
+        if (r.q.kind == AQ_TEXT) { /* Dialog::inputString: the Sphinx's riddle */
+            static char answer[32];
+            static DlgSpec ds;
+            msg_audio(&r.q.msg);
+            answer[0] = 0;
+            if (auto_dialogs && sphinx_answer)
+                snprintf(answer, sizeof answer, "%s", sphinx_answer);
+            memset(&ds, 0, sizeof ds);
+            ds.title = r.q.msg.title;
+            ds.body = r.q.msg.text;
+            ds.buttons = DLG_OK;
+            ds.edit = answer;
+            ds.edit_max = 13; /* the map editor's answers are 12 letters at most */
+            run_dialog(&ds);
+            Printf("sphinx: answered \"%s\"\n", (ULONG)answer);
+            visit_shown = 0;
+            if (!action_answer_text(&world, &r, answer))
+                break;
+            continue;
+        }
         if (r.q.kind != AQ_NONE) {
             int choice;
             msg_audio(&r.q.msg);
@@ -2011,6 +2041,7 @@ static void visit(int i, LONG tile)
     apply_changes(&r);
     update_hero(i);
     set_marks(i);
+    return TRUE;
 }
 
 static void stop_hero(Hero *h)
@@ -2089,6 +2120,13 @@ static void walk(int i)
             visit(i, to);
             game_over_check();
             return;
+        } else if (h->under == OBJ_EVENT && visit(i, to)) {
+            /* Heroes::Move runs Action on every step: an event for this colour stops the hero
+             * (ActionToEvent's SetMove( false ); the rest of the route stays) */
+            if (!h->gone)
+                stop_hero(h), set_marks(i), update_hero(i);
+            game_over_check();
+            return;
         } else if (h->path.steps[h->path.done].dir == h->dir && h->move_points >= h->path.steps[h->path.done].penalty) {
             LONG ax = nx + tile_step_x(h->dir), ay = ny + tile_step_y(h->dir);
             if (!action_stay_in_front(&world, i, (int)(ay * map_w + ax))) {
@@ -2118,6 +2156,8 @@ static int dialog_shot_n;
 static int run_dialog(const DlgSpec *spec)
 {
     static Dialog d; /* 1.7 KB: not on the stack */
+    static DlgSpec cur;
+    static char edit_body[ACT_TEXT + 64];
     struct Window *w = display_window();
     LONG mx, my;
     int result = DLG_NONE;
@@ -2126,7 +2166,10 @@ static int run_dialog(const DlgSpec *spec)
         panel_pending = FALSE;
         update_panel();
     }
-    if (!dialog_layout(&d, spec, (WORD)band_px[view_mode]))
+    cur = *spec;
+    if (spec->edit) /* the line typed so far, with a cursor */
+        snprintf(edit_body, sizeof edit_body, "%s\n\n%s_", spec->body, spec->edit), cur.body = edit_body;
+    if (!dialog_layout(&d, &cur, (WORD)band_px[view_mode]))
         return DLG_NONE;
     mx = floor_div(view_x, 8) * 8 + d.x; /* byte aligned in the map */
     my = view_y + d.y;
@@ -2160,9 +2203,36 @@ static int run_dialog(const DlgSpec *spec)
         display_wait_frame();
         while ((m = (struct IntuiMessage *)GetMsg(w->UserPort))) {
             ULONG cls = m->Class;
-            UWORD code = m->Code;
+            UWORD code = m->Code, qual = m->Qualifier;
             WORD px = (WORD)(m->MouseX + (view_x - floor_div(view_x, 8) * 8)), py = m->MouseY;
             ReplyMsg((struct Message *)m);
+            if (spec->edit && cls == IDCMP_RAWKEY && !(code & IECODE_UP_PREFIX) && (code & 0x7F) != 0x44 && (code & 0x7F) != 0x43) {
+                size_t l = strlen(spec->edit);
+                int ch = fs_key_char(code, qual);
+                if (code == FS_K_BACKSPACE && l)
+                    spec->edit[l - 1] = 0;
+                else if (ch >= 32 && ch < 127 && l + 1 < spec->edit_max)
+                    spec->edit[l] = (char)ch, spec->edit[l + 1] = 0;
+                else
+                    continue;
+                /* the dialog again with the new line (it may need another height) */
+                {
+                    RClip c = { (WORD)mx, (WORD)my, (WORD)(mx + d.cv.w), (WORD)(my + d.cv.h) };
+                    c.x0 &= ~15;
+                    c.x1 = (WORD)((c.x1 + 15) & ~15);
+                    put_region(&c);
+                }
+                dialog_free(&d);
+                snprintf(edit_body, sizeof edit_body, "%s\n\n%s_", spec->body, spec->edit);
+                if (!dialog_layout(&d, &cur, (WORD)band_px[view_mode]))
+                    return DLG_NONE;
+                mx = floor_div(view_x, 8) * 8 + d.x;
+                my = view_y + d.y;
+                ring_copy_rect(&ring, mx, my, d.cv.bpr, d.cv.h, d.cv.plane, d.cv.bpr, FALSE);
+                dialog_render(&d);
+                ring_copy_rect(&ring, mx, my, d.cv.bpr, d.cv.h, d.cv.plane, d.cv.bpr, TRUE);
+                continue;
+            }
             if (have_pointer && (cls == IDCMP_MOUSEMOVE || cls == IDCMP_MOUSEBUTTONS))
                 pointer_move(m->MouseX, m->MouseY);
             if (spec->buttons == DLG_NO_BUTTONS && ((cls == IDCMP_MOUSEBUTTONS && (code == MENUUP || code == SELECTDOWN)) ||
@@ -2732,6 +2802,19 @@ static void adv_event(int i, ActionResult *r)
     case AE_DISEMBARK:
     case AE_HERO_MOVED:
         hero_relocated(i);
+        break;
+    case AE_TELEPORT: /* ActionToTeleports / Whirlpools: fades out and in (SIMPLIFIED: the sound only) */
+        act_sound(ASND_KILLFADE);
+        hero_relocated(i);
+        break;
+    case AE_PRISONER: /* Heroes::Recruit: the freed hero, his Scout, the kingdom's list */
+        if (r->event_arg >= 0 && r->event_arg < world.nheroes) {
+            const Hero *p = &world.heroes[r->event_arg];
+            update_mover((UWORD)r->event_arg);
+            reveal(p->x, p->y, fog_hero_scout_radius(&p->st), p->color);
+            panelinfo_invalidate();
+            update_lists(TRUE);
+        }
         break;
     case AE_MAGI_EYES:
         adv_magi_eyes(i);
@@ -3388,6 +3471,149 @@ static BOOL at_walk(int i, LONG t, const char *mid)
     return TRUE;
 }
 
+/* ADVTEST=OBJECTS helpers: the first tile of an object type (with tilestate's m0 set if
+ * need_meta), -1 if none. */
+static LONG at_find(unsigned type, BOOL need_meta)
+{
+    LONG t;
+    for (t = 0; t < (LONG)map_w * map_h; t++)
+        if (world.types[t] == type && !world.hero_at[t]) {
+            const TileMeta *m = tilestate_get(&world, (int)t);
+            if (!need_meta || (m && m->m0))
+                return t;
+        }
+    return -1;
+}
+
+/* Hero i put on a free tile next to t (on water if water) from which a step onto t is allowed;
+ * FALSE if there is none. */
+static BOOL at_next_to(int i, LONG t, BOOL water)
+{
+    static const UBYTE dirs[8] = { D_TOP_LEFT, D_TOP, D_TOP_RIGHT, D_RIGHT, D_BOTTOM_RIGHT, D_BOTTOM, D_BOTTOM_LEFT, D_LEFT };
+    Hero *h = &world.heroes[i];
+    int k;
+    for (k = 0; k < 8; k++) {
+        int n = dir_neighbour(&world.map, (int)t, dirs[k]), j;
+        unsigned back = dirs[(k + 4) % 8];
+        if (n < 0 || world.hero_at[n] || world.types[n] >= 128 || !(world.pass[n] & D_CENTER) || tile_is_water(&world.map, n) != water)
+            continue;
+        j = dir_neighbour(&world.map, n, back);
+        if (j != (int)t || !pass_can_move_ex(&world.map, world.pass, world.types, n, back, h->color))
+            continue;
+        advmap_move_hero(&world, i, n);
+        h->move_points = 3000;
+        h->path.len = h->path.done = 0, h->path.dest = -1;
+        hero_relocated(i);
+        at_frames(4);
+        return TRUE;
+    }
+    Printf("adv test: no tile next to (%ld,%ld)\n", t % map_w, t / map_w);
+    return FALSE;
+}
+
+/* ADVTEST=OBJECTS (ColosCav has all of them): a map event on the way (the hero stops on it), then
+ * the hero next to stone liths, a whirlpool, a Daemon Cave, a Sphinx (the right answer typed),
+ * the Alchemist's Tower (with a cursed artifact), the Sirens, a jail, a Traveller's Tent and a
+ * barrier of its colour, stepping onto / up to each; every dialog a screenshot (obj-1...). */
+static void at_objects(int i)
+{
+    Hero *h = &world.heroes[i];
+    static const UBYTE dirs[4] = { D_TOP, D_RIGHT, D_BOTTOM, D_LEFT };
+    LONG t;
+    int k, before;
+    char pre[40];
+    snprintf(pre, sizeof pre, "%sobj-", at_prefix);
+    dialog_shot_prefix = pre;
+    dialog_shot_n = 0;
+    for (k = 0; k < ARMY_SLOTS; k++) /* enough for the Daemon's servants */
+        if (h->st.army.t[k].count)
+            h->st.army.t[k].count = (UWORD)(h->st.army.t[k].count * 20 < 60000 ? h->st.army.t[k].count * 20 : 60000);
+    world.kingdoms[world.human].res[RS_GOLD] += 5000;
+    /* a map event for this colour, crossed on a straight route of 2 steps */
+    for (t = 0; t < (LONG)map_w * map_h; t++) {
+        const TileMeta *m = tilestate_get(&world, (int)t);
+        if (world.types[t] != OBJ_EVENT || !m || !(m->m0 & 1u << world.human))
+            continue;
+        for (k = 0; k < 4; k++) {
+            int a = dir_neighbour(&world.map, (int)t, dirs[k]), b = dir_neighbour(&world.map, (int)t, dirs[(k + 2) % 4]);
+            if (a < 0 || b < 0 || world.types[a] >= 128 || world.types[b] >= 128 || world.hero_at[a] || world.hero_at[b] ||
+                tile_is_water(&world.map, a) || tile_is_water(&world.map, b) || !(world.pass[a] & D_CENTER) || !(world.pass[b] & D_CENTER))
+                continue;
+            advmap_move_hero(&world, i, a);
+            h->move_points = 3000;
+            hero_relocated(i);
+            at_frames(4);
+            map_click(b % map_w, b / map_w);
+            if (h->path.dest != b || h->path.len != 2)
+                continue;
+            map_click(b % map_w, b / map_w);
+            for (before = 0; before < 400 && h->moving; before++)
+                at_frames(1);
+            Printf("adv test: event at (%ld,%ld): the hero stopped at (%ld,%ld), %ld of %ld steps\n", t % map_w, t / map_w, (LONG)h->x,
+                   (LONG)h->y, (LONG)h->path.done, (LONG)h->path.len);
+            at_shot("event");
+            break;
+        }
+        if (k < 4)
+            break;
+    }
+    if (t == (LONG)map_w * map_h)
+        Printf("adv test: no event to cross\n");
+    if ((t = at_find(OBJ_STONE_LITHS, FALSE)) >= 0 && at_next_to(i, t, FALSE) && at_walk(i, t, NULL))
+        Printf("adv test: stone liths at (%ld,%ld): the hero came out at (%ld,%ld)\n", t % map_w, t / map_w, (LONG)h->x, (LONG)h->y);
+    if ((t = at_find(OBJ_WHIRLPOOL, FALSE)) >= 0 && at_next_to(i, t, TRUE) && at_walk(i, t, NULL))
+        Printf("adv test: whirlpool at (%ld,%ld): the hero came out at (%ld,%ld)\n", t % map_w, t / map_w, (LONG)h->x, (LONG)h->y);
+    if ((t = at_find(OBJ_SIRENS, FALSE)) >= 0 && at_next_to(i, t, TRUE)) {
+        ULONG exp = h->st.experience;
+        at_walk(i, t, NULL);
+        Printf("adv test: sirens: experience %ld -> %ld\n", (LONG)exp, (LONG)h->st.experience);
+    }
+    /* back on land for the rest */
+    if ((t = at_find(OBJ_DAEMON_CAVE, FALSE)) >= 0 && at_next_to(i, t, FALSE)) {
+        LONG gold = world.kingdoms[world.human].res[RS_GOLD];
+        at_walk(i, t, NULL);
+        Printf("adv test: daemon cave: gold %ld -> %ld, the hero %s\n", gold, (LONG)world.kingdoms[world.human].res[RS_GOLD],
+               (ULONG)(h->gone ? "died" : "lives"));
+    }
+    if (!h->gone && (t = at_find(OBJ_SPHINX, TRUE)) >= 0 && at_next_to(i, t, FALSE)) {
+        unsigned size;
+        const uint8_t *b = tilestate_block(&world, (int)t, &size);
+        static char answer[16];
+        snprintf(answer, sizeof answer, "%s", b && size >= SPHINX_BLOCK_MIN ? (const char *)b + 32 : "");
+        sphinx_answer = answer;
+        at_walk(i, t, NULL);
+        sphinx_answer = NULL;
+        Printf("adv test: sphinx answered \"%s\": the hero %s\n", (ULONG)answer, (ULONG)(h->gone ? "died" : "lives"));
+    }
+    if (!h->gone && (t = at_find(OBJ_ALCHEMIST_TOWER, FALSE)) >= 0 && at_next_to(i, t, FALSE)) {
+        herostats_add_artifact(&h->st, ART_TAX_LIEN);
+        at_walk(i, t, NULL);
+        Printf("adv test: alchemist: %ld cursed artifacts left\n", (LONG)action_cursed_artifacts(&h->st));
+    }
+    if (!h->gone && (t = at_find(OBJ_JAIL, TRUE)) >= 0 && at_next_to(i, t, FALSE)) {
+        before = kingdom_hero_count(&world, world.human);
+        at_walk(i, t, NULL);
+        Printf("adv test: jail: heroes %ld -> %ld\n", (LONG)before, (LONG)kingdom_hero_count(&world, world.human));
+        at_shot("jail");
+    }
+    if (!h->gone && (t = at_find(OBJ_TRAVELLER_TENT, TRUE)) >= 0 && at_next_to(i, t, FALSE)) {
+        unsigned colour = tilestate_get(&world, (int)t)->m0;
+        LONG bar;
+        at_walk(i, t, NULL);
+        for (bar = 0; bar < (LONG)map_w * map_h; bar++)
+            if (world.types[bar] == OBJ_BARRIER && tilestate_get(&world, (int)bar) && tilestate_get(&world, (int)bar)->m0 == colour)
+                break;
+        if (bar < (LONG)map_w * map_h && at_next_to(i, bar, FALSE)) {
+            at_walk(i, bar, NULL);
+            Printf("adv test: barrier of colour %ld at (%ld,%ld): %s\n", (LONG)colour, bar % map_w, bar / map_w,
+                   (ULONG)(world.types[bar] == OBJ_BARRIER ? "still there" : "gone"));
+            at_shot("barrier");
+        }
+    }
+    dialog_shot_prefix = NULL;
+    Printf("adv test: objects done, %ld dialogs\n", (LONG)dialog_shot_n);
+}
+
 /* ADVTEST=QINFO: the right-click information by script, each window a screenshot (qi_shot):
  * the player's hero, an enemy hero brought next to it (limited, then after Identify Hero), the
  * player's castle, an enemy castle in sight (without, then with a Thieves' Guild), the nearest
@@ -3578,6 +3804,8 @@ static void adv_test(const char *kind)
     adv_auto = TRUE;
     if (!gf_stricmp(kind, "QINFO")) /* the right-click information */
         qi_test(i);
+    else if (!gf_stricmp(kind, "OBJECTS"))
+        at_objects(i);
     else if (!gf_stricmp(kind, "WORLD")) { /* View All on this map, zoomed */
         at_spells(h, spells, 10);
         at_start(s_viewall);
@@ -3990,7 +4218,8 @@ static void ai_visit(World *w, int hero, int tile, const ActionResult *r, void *
     (void)tile, (void)user;
     cp = *r;
     apply_changes(&cp);
-    if ((r->event == AE_BOARD_BOAT || r->event == AE_DISEMBARK || r->event == AE_HERO_MOVED) && hero >= 0 && hero < w->nheroes) {
+    if ((r->event == AE_BOARD_BOAT || r->event == AE_DISEMBARK || r->event == AE_HERO_MOVED || r->event == AE_TELEPORT) && hero >= 0 &&
+        hero < w->nheroes) {
         /* AIToBoat / AIToCoast, Dimension Door, Town Gate / Town Portal: the hero is on its new
          * tile (SIMPLIFIED: no fading); the boats again; shown a moment where the player sees it */
         const Hero *h = &w->heroes[hero];
@@ -4000,7 +4229,7 @@ static void ai_visit(World *w, int hero, int tile, const ActionResult *r, void *
         extras_sync();
         update_mover((UWORD)hero);
         if (r->event_arg >= 0 && ai_visible(r->event_arg, to))
-            ai_frames(hero, r->event == AE_HERO_MOVED ? 12 : 4);
+            ai_frames(hero, r->event == AE_HERO_MOVED || r->event == AE_TELEPORT ? 12 : 4);
     }
     ai_status(FALSE);
 }
@@ -4214,6 +4443,60 @@ static void hot_seat_ai_view(void)
 
 static void turn_start_warnings(void);
 
+/* Kingdom::ActionNewDayResourceUpdate's dialogs: an event with resources shows them
+ * (showResourceMessage), one without only its text, if it has one. */
+static void day_event_shown(const char *text, const int32_t delta[RS_COUNT], void *user)
+{
+    static DlgSpec ds;
+    ActMessage m;
+    int rs, any = 0;
+    (void)user;
+    memset(&m, 0, sizeof m);
+    for (rs = 0; rs < RS_COUNT && m.nrewards < ACT_REWARDS; rs++)
+        if (delta[rs]) {
+            m.rewards[m.nrewards].kind = AR_RESOURCE, m.rewards[m.nrewards].id = (uint8_t)rs;
+            m.rewards[m.nrewards++].value = delta[rs];
+            any = 1;
+        }
+    Printf("day event: %s\n", (ULONG)text);
+    if (!any && !text[0])
+        return;
+    memset(&ds, 0, sizeof ds);
+    ds.body = text;
+    ds.buttons = DLG_OK;
+    ds.icons_wrap = m.nrewards > 4;
+    reward_icons(&m, &ds);
+    run_dialog(&ds);
+}
+
+static void day_event_logged(const char *text, const int32_t delta[RS_COUNT], void *user)
+{
+    (void)delta, (void)user;
+    Printf("day event (no dialog): %.60s\n", (ULONG)text);
+}
+
+/* The map's daily events at the beginning of human player colour's turn (not after a load). */
+static void day_events(int colour)
+{
+    if (colour < 0 || colour >= 6 || game_over_done)
+        return;
+    frame(view_x, view_y, view_mode);
+    if (world_day_events(&world, (uint8_t)colour, 0, auto_dialogs ? day_event_logged : day_event_shown, NULL)) {
+        panelinfo_invalidate();
+        update_panel();
+    }
+}
+
+/* The first day's events of a new game; a game the test rig started by script (MAP and a test)
+ * gets them without the dialogs. */
+static void day_events_start(BOOL scripted)
+{
+    BOOL a = auto_dialogs;
+    auto_dialogs = auto_dialogs || scripted;
+    day_events(world.human);
+    auto_dialogs = a;
+}
+
 /* The turn of human player colour in a hot seat game (see above). */
 static void hot_seat_turn(int colour)
 {
@@ -4359,6 +4642,7 @@ static void end_turn(void)
             return;
         if ((next = world_next_human(&world, world.human)) != C_NONE) {
             hot_seat_turn(next);
+            day_events(next);
             if (!game_over_check()) /* the beginning of a human player's turn */
                 turn_start_warnings();
             return;
@@ -4379,6 +4663,7 @@ static void end_turn(void)
     path_reset(&pf);
     if (hot) {
         hot_seat_turn(world_next_human(&world, C_NONE));
+        day_events(world.human);
         if (game_over_check())
             return;
     } else {
@@ -4387,6 +4672,8 @@ static void end_turn(void)
     }
     if (date_begin_week(world.day) && date_week_count(world.day) > 1)
         music_play_event(date_begin_month(world.day) ? MUS_NEW_MONTH : MUS_NEW_WEEK);
+    if (!hot)
+        day_events(world.human);
     if (sel >= 0)
         set_marks(sel);
     turn_start_warnings();
@@ -8707,9 +8994,14 @@ int main(void)
         if (world_hot_seat(&world) && !args[21] && !args[24] && !args[25] && !args[26]) {
             view_x = vx, view_y = vy, view_mode = mode;
             hot_seat_turn(world.human); /* a new or loaded game: that player's dialog first */
+            if (fresh)
+                day_events_start(from_args);
             vx = view_x, vy = view_y;
             want_vx = -1;
             turn_start_warnings();
+        } else if (fresh && !args[21] && !args[24] && !args[25] && !args[26]) {
+            view_x = vx, view_y = vy, view_mode = mode;
+            day_events_start(from_args); /* the first day's events */
         }
 
         if (from_args && args[21]) {

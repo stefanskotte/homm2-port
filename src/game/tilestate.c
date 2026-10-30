@@ -283,6 +283,43 @@ static void setup_monster(World *w, TileMeta *t, int defined)
 }
 
 /* setInitialObjectInfo for one action tile. quantity: the MP2 metadata[0]. */
+const uint8_t *tilestate_block(const World *w, int tile, unsigned *size)
+{
+    unsigned q = w->map.tiles[tile].quantity;
+    if (q < 1 || q > (unsigned)w->map.num_blocks)
+        return NULL;
+    *size = w->map.blocks[q - 1].size;
+    return w->map.blob + w->map.blocks[q - 1].offset;
+}
+
+unsigned tilestate_barrier_color(const World *w, int tile, unsigned type)
+{
+    const MapPart *p = mp2_main_part(&w->map, &w->map.tiles[tile]);
+    if (!p || p->icn_type != ICN_X_LOC3)
+        return 0;
+    if (type == OBJ_BARRIER && p->index >= 60 && p->index <= 102)
+        return (p->index - 60u) / 6 + 1;
+    if (type == OBJ_TRAVELLER_TENT && p->index >= 110 && p->index <= 138)
+        return (p->index - 110u) / 4 + 1;
+    return 0;
+}
+
+/* MapSphinx::validate: a reward, a riddle and an answer. */
+static int sphinx_valid(const uint8_t *b, unsigned size)
+{
+    int k, any = 0;
+    if (!b || size < SPHINX_BLOCK_MIN || b[0] != 0 || !b[SPHINX_RIDDLE])
+        return 0;
+    for (k = 0; k < RS_COUNT; k++)
+        any |= b[1 + 4 * k] | b[2 + 4 * k] | b[3 + 4 * k] | b[4 + 4 * k];
+    if (!any && !artifact_is_valid((unsigned)(b[29] | b[30] << 8) + 1u))
+        return 0;
+    for (k = 0; k < b[31] && k < 8; k++)
+        if (b[32 + 13 * k])
+            return 1;
+    return 0;
+}
+
 static void setup_tile(World *w, TileMeta *t, int defined_count)
 {
     unsigned type = t->type, q = w->map.tiles[t->tile].quantity;
@@ -297,6 +334,29 @@ static void setup_tile(World *w, TileMeta *t, int defined_count)
         t->m0 = q && q < SK_COUNT ? q : skills[rnd(w, 0, 11)]; /* set by the map maker, else random */
         break;
     }
+    case OBJ_EVENT: { /* MapEvent::LoadFromMP2 (no data: an event that never happens) */
+        unsigned size;
+        const uint8_t *b = tilestate_block(w, t->tile, &size);
+        int c;
+        if (b && size >= EVENT_BLOCK_MIN && b[0] == 1) {
+            for (c = 0; c < 6; c++)
+                if (b[43 + c])
+                    t->m0 |= 1u << c;
+            t->m1 = b[31] != 0;
+            t->m2 = b[32] != 0;
+        }
+        break;
+    }
+    case OBJ_SPHINX: {
+        unsigned size;
+        const uint8_t *b = tilestate_block(w, t->tile, &size);
+        t->m0 = (uint32_t)sphinx_valid(b, size);
+        break;
+    }
+    case OBJ_BARRIER:
+    case OBJ_TRAVELLER_TENT:
+        t->m0 = tilestate_barrier_color(w, t->tile, type); /* setBarrierColorOnTile */
+        break;
     case OBJ_SHRINE_FIRST_CIRCLE:
     case OBJ_SHRINE_SECOND_CIRCLE:
     case OBJ_SHRINE_THIRD_CIRCLE:
@@ -532,6 +592,8 @@ TileState *tilestate_init(World *w, int pol, const uint8_t *art_status, const ui
             defined = (((mt[5] << 8) + mt[4]) >> 3) != 0;
         }
         setup_tile(w, t, defined);
+        if (type == OBJ_LIGHTHOUSE && s->nlight < 32)
+            s->light[s->nlight++] = i;
     }
     return s;
 }

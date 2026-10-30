@@ -102,6 +102,8 @@ typedef struct TileState {
     uint8_t art_status[RT_ARTIFACTS];       /* Artifact::Rand status, see randobj.h */
     uint8_t pol;                          /* Price of Loyalty map */
     AdvState adv;                         /* advmap.h */
+    uint8_t nlight;                       /* the map's lighthouses (their tiles; they never come or go) */
+    int32_t light[32];
 } TileState;
 
 /* Set up the object state of a freshly loaded World (after world_load): every action tile gets
@@ -153,6 +155,22 @@ void tilestate_new_day(World *w);
 void tilestate_new_week(World *w, unsigned week);
 
 /* --- helpers shared with action.c --- */
+
+/* The map's info block of an object (signs, events, the Sphinx, jails...: MapTile.quantity), NULL
+ * if it has none; *size its length. */
+const uint8_t *tilestate_block(const World *w, int tile, unsigned *size);
+/* The barrier colour (1 aqua .. 8 red, 0 none) of a Barrier or Traveller's Tent: fheroes2
+ * getColorFromBarrierSprite / getColorFromTravellerTentSprite. */
+unsigned tilestate_barrier_color(const World *w, int tile, unsigned type);
+
+/* Info blocks (World::LoadMapMP2): a map event (byte 0 = 1; resources i32 x 7 from 1, artifact
+ * u16 at 29, computer players 31, once only 32, colours 43..48, text from 49), a daily event
+ * (byte 0 = 0, byte 42 = 1; computer players u16 at 31, first day 33, period 35), the Sphinx
+ * (byte 0 = 0; resources, artifact, answers 31, 8 answers of 13 bytes from 32, the riddle from
+ * 136). */
+#define EVENT_BLOCK_MIN 50
+#define SPHINX_BLOCK_MIN 137
+#define SPHINX_RIDDLE 136
 
 /* Artifact::Rand(level) with the state's status (0 if none). level: RT_ART_* bits (randtab.h). */
 unsigned tilestate_rand_artifact(World *w, unsigned level);

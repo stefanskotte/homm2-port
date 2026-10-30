@@ -258,8 +258,8 @@ void path_free(Pathfinder *pf)
 static void search_for(Pathfinder *pf, const World *w, const Hero *h)
 {
     int32_t start = world_index(w, h->x, h->y);
-    uint32_t max = h->move_points; /* TODO: GetMaxMovePoints once armies and skills exist */
-    uint8_t skill = 0;             /* TODO: the hero's Pathfinding level */
+    uint32_t max = world_max_move_points(w, h); /* GetMaxMovePoints: a whole day's on this ground */
+    uint8_t skill = (uint8_t)herostats_skill_level(&h->st, SK_PATHFINDING);
     if (pf->start == start && pf->start_points == h->move_points && pf->max_points == max && pf->color == h->color &&
         pf->skill == skill)
         return;

@@ -27,7 +27,7 @@ typedef struct {
     uint8_t difficulty; /* DIFF_*, as given to kingdom_start_resources */
     uint8_t playing;    /* Players::GetPlayerInGame */
     uint8_t lost_town_days; /* days left without a town before the kingdom is lost */
-    uint8_t visited_tents;  /* colours of the visited Tents (keymaster tents), bit per C_* */
+    uint16_t visited_tents; /* the Traveller's Tents visited: bit per barrier colour 1..8 (tilestate_barrier_color) */
     uint8_t recruit[2];     /* the heroes for hire (HERO_*, 0: to be chosen), townrules.h */
     int32_t res[RS_COUNT];  /* funds */
     int16_t focus;          /* fheroes2 Player::Focus, what the player had selected at the end of

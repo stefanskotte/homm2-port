@@ -1,0 +1,8 @@
+FailAt 1000
+CD HOMM2:
+Stack 65536
+; the map objects by script on ColosCav (ADVTEST=OBJECTS): a map event on the way, stone liths,
+; a whirlpool, the Sirens, a Daemon Cave, a Sphinx, the Alchemist's Tower, a jail, a Traveller's
+; Tent and its barrier
+scroll data MAP=maps/ColosCav.MX2 ADVTEST=OBJECTS >HOMM2:out/objects.txt
+Echo >HOMM2:out/done "ok"

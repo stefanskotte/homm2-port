@@ -549,6 +549,29 @@ static unsigned vlen(uint32_t v) /* bytes of a save.c variable-length number */
     return n;
 }
 
+/* The kingdoms' visited tents as versions before 7 wrote them (u8, not u16): the 'K' section
+ * after the header and 'G' (save.c's layouts). Returns the bytes removed (6), 0 if the layout
+ * is not the expected one. */
+static uint32_t old_tents(uint8_t *b, uint32_t n)
+{
+    uint32_t p = 7, k;
+    p += 1 + b[p] + 4 + 4 + 4 + 2 + 2 + 4; /* name, map CRC, length, seed, width, height, day */
+    if (b[6] & 8)
+        p += 1 + b[p]; /* the campaign's state */
+    if (p >= n || b[p] != 'G')
+        return 0;
+    p += 1 + 4 + 4 + 6 + 1 + 1 + 4 + 1 + 1;
+    p += 1 + b[p]; /* taken[HERO_COUNT] */
+    if (p >= n || b[p] != 'K')
+        return 0;
+    p++;
+    for (k = 0; k < 6; k++, p += 39) { /* u8 x 6, tents, u8 recruit[2], u32 res[7], i16 focus */
+        memmove(b + p + 6, b + p + 7, n - (p + 7)); /* the high byte goes */
+        n--;
+    }
+    return 6;
+}
+
 /* The same save as version 3 wrote it (no 'A' before the end): it loads, with the state the map
  * starts with. (The 'A' section's length is version 5's.) */
 static void test_old_save(const uint8_t *s, uint32_t slen, const uint8_t *d, size_t len, const AdvState *a)
@@ -576,6 +599,15 @@ static void test_old_save(const uint8_t *s, uint32_t slen, const uint8_t *d, siz
     memcpy(old, s, slen - 5 - alen);
     old[slen - 5 - alen] = 'E';
     old[4] = 0, old[5] = 3; /* version 3 */
+    {
+        uint32_t cut = old_tents(old, slen - 4 - alen);
+        if (!cut) {
+            CHECK(0, "old save: the 'K' section is not where expected");
+            free(old);
+            return;
+        }
+        alen += cut;
+    }
     crc = save_crc32(0, old, slen - 4 - alen);
     old[slen - 4 - alen] = (uint8_t)(crc >> 24), old[slen - 3 - alen] = (uint8_t)(crc >> 16);
     old[slen - 2 - alen] = (uint8_t)(crc >> 8), old[slen - 1 - alen] = (uint8_t)crc;

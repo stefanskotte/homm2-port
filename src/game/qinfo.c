@@ -16,7 +16,6 @@
 #include "objinfo.h"
 #include "tilestate.h"
 
-#define ICN_X_LOC3_TYPE 63
 
 static const char *const resource_names[RS_COUNT] = { "Wood", "Mercury", "Ore", "Sulfur", "Crystal", "Gems", "Gold" };
 /* fheroes2::getBarrierColorName / getTentColorName (BarrierColor 1..8) */
@@ -353,18 +352,6 @@ static void ground_text(const World *w, int focus, int tile, unsigned type, char
     }
 }
 
-static unsigned barrier_color(const World *w, int tile, unsigned type) /* getColorFromBarrierSprite / ...TravellerTentSprite */
-{
-    const MapPart *p = mp2_main_part(&w->map, &w->map.tiles[tile]);
-    if (!p || p->icn_type != ICN_X_LOC3_TYPE)
-        return 0;
-    if (type == OBJ_BARRIER && p->index >= 60 && p->index <= 102)
-        return (p->index - 60u) / 6 + 1;
-    if (type == OBJ_TRAVELLER_TENT && p->index >= 110 && p->index <= 138)
-        return (p->index - 110u) / 4 + 1;
-    return 0;
-}
-
 static void visit_text(const char *name, int visited, char *out, int n) /* showObjectVisitInfo */
 {
     snprintf(out, (size_t)n, "%s\n\n%s", name, visited ? "(already visited)" : "(not visited)");
@@ -518,14 +505,14 @@ static void quick_info_text(World *w, uint8_t viewer, int focus, int tile, char 
         }
         return;
     case OBJ_BARRIER: { /* showBarrierInfo */
-        unsigned c = barrier_color(w, tile, type);
+        unsigned c = tilestate_barrier_color(w, tile, type);
         snprintf(out, (size_t)n, "%s Barrier", barrier_names[c]);
         if (viewer < 6 && (w->kingdoms[viewer].visited_tents & (1u << c)))
             cat(out, n, "\n\n(tent visited)");
         return;
     }
     case OBJ_TRAVELLER_TENT: { /* showTentInfo */
-        unsigned c = barrier_color(w, tile, type);
+        unsigned c = tilestate_barrier_color(w, tile, type);
         snprintf(out, (size_t)n, "%s Tent", barrier_names[c]);
         if (viewer < 6 && (w->kingdoms[viewer].visited_tents & (1u << c)))
             cat(out, n, "\n\n(already visited)");

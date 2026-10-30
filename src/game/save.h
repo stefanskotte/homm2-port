@@ -38,8 +38,9 @@
 /* 2: the kingdoms' heroes for hire; 3: their focus (hot seat: each player's selection);
  * 4: the adventure map state of advmap.h ('A': puzzles, boats, the Ultimate Artifact, mine
  * guardians); 5: the monsters under the Visions spell ('A'); 6: campaign games (flag 8 and the
- * campaign's state after the header). Versions 1 to 5 are read too. */
-#define SAVE_VERSION 6
+ * campaign's state after the header); 7: the kingdoms' visited tents as u16 (the eighth barrier
+ * colour). Versions 1 to 6 are read too. */
+#define SAVE_VERSION 7
 
 enum {
     SAVE_OK = 0,

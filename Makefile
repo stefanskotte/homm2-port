@@ -441,10 +441,12 @@ installtimetest: package build/cd/CD01.cue build/hd/cdtest/MountList
 
 # The adventure map's spells, world view, puzzle, digging and boats by script on Alteris
 # (ADVTEST=SPELLS, BOATS; screenshots in emu/shots/adv-s-*.png, adv-b-*.png), then the view world
-# on a small and an extra large map (emu/shots/advw-*.png).
+# on a small and an extra large map (emu/shots/advw-*.png), then the map objects on ColosCav
+# (ADVTEST=OBJECTS: events, stone liths, whirlpools, the Sphinx...; emu/shots/advo-o-*.png).
 advtest: all
 	emu/run.sh tests/advmap.autorun 1200 adv
 	emu/run.sh tests/advworld.autorun 600 advw
+	emu/run.sh tests/advobjects.autorun 900 advo
 
 # The right-click information on the map, the panel's lists, the radar and the buttons by script
 # (ADVTEST=QINFO on BROKENA and Alteris; screenshots in emu/shots/qi-q-*.png, qi-alt-q-*.png).

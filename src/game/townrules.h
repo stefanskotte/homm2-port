@@ -49,6 +49,12 @@ int castle_hire_status(const World *w, int castle);
  * the hero's index in w->heroes (a gone hero's entry is reused, his own first), -1 if not
  * possible. The caller reveals the fog around him (Heroes::Scout). */
 int castle_hire_hero(World *w, int castle, unsigned id);
+/* Heroes::Recruit( colour, tile ) without the payment: the hero with stats st (an empty army
+ * already made minimal by the caller) stands on tile for the colour, facing right with full move
+ * points, and leaves the pool; the kingdom's offers are filled in again. Returns his index in
+ * w->heroes (a gone hero's entry is reused, his own first), -1 if there is no room. The caller
+ * reveals the fog around him (Heroes::Scout). */
+int world_place_hero(World *w, const HeroStats *st, uint8_t color, int tile);
 /* The kingdom's heroes on the map. */
 int kingdom_hero_count(const World *w, uint8_t color);
 

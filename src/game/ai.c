@@ -241,6 +241,34 @@ static void army_merge(Army *a)
     }
 }
 
+/* Army::ArrangeForWhirlpool: unless the army fills every slot with different troops, the troops
+ * are merged and packed (GetOptimized) and one unit of the weakest kind gets a slot of its own:
+ * a whirlpool takes from the weakest troop. */
+static void arrange_for_whirlpool(Army *a)
+{
+    Army o;
+    int i, n = 0, weak = -1;
+    o = *a;
+    army_merge(&o);
+    for (i = 0; i < ARMY_SLOTS; i++)
+        if (troop_is_valid(&o.t[i]))
+            n++;
+    if (!n || n == ARMY_SLOTS)
+        return;
+    army_clear(a);
+    for (i = n = 0; i < ARMY_SLOTS; i++)
+        if (troop_is_valid(&o.t[i]))
+            a->t[n++] = o.t[i];
+    for (i = 0; i < n; i++)
+        if (weak < 0 || monster_info(a->t[weak].monster)->strength100 > monster_info(a->t[i].monster)->strength100)
+            weak = i;
+    if (a->t[weak].count == 1)
+        return;
+    a->t[weak].count--;
+    a->t[n].monster = a->t[weak].monster;
+    a->t[n].count = 1;
+}
+
 static int is_friend_color(const AiCtx *c, uint8_t color) { return color == c->color; } /* no alliances */
 
 static int castle_index_at(const World *w, int32_t tile)
@@ -287,6 +315,21 @@ static int kvisited_tile(const AiCtx *c, int32_t tile, unsigned type)
     l = &ts->kingdom_visits[c->color];
     for (i = 0; i < l->n; i++)
         if (l->v[i].tile == tile && l->v[i].type == type)
+            return 1;
+    return 0;
+}
+
+/* Kingdom::isVisited( type ): any object of the type. */
+static int kvisited_type(const AiCtx *c, unsigned type)
+{
+    const TileState *ts = tilestate_of(c->w);
+    const VisitList *l;
+    int i;
+    if (!ts)
+        return 0;
+    l = &ts->kingdom_visits[c->color];
+    for (i = 0; i < l->n; i++)
+        if (l->v[i].type == type)
             return 1;
     return 0;
 }
@@ -544,6 +587,18 @@ static int valuable(const AiCtx *c, int32_t tile, unsigned type)
     case OBJ_PYRAMID:
     case OBJ_SHIPWRECK:
         return !kvisited_tile(c, tile, type) && tile_has_items(w, tile, type);
+    case OBJ_DAEMON_CAVE:
+        return tile_has_items(w, tile, type);
+    case OBJ_MAGELLANS_MAPS:
+        return !kvisited_type(c, type);
+    case OBJ_TRAVELLER_TENT: {
+        const TileMeta *t = tilestate_get(w, tile);
+        return t && !(c->k->visited_tents & 1u << t->m0);
+    }
+    case OBJ_HUT_OF_MAGI: {
+        int32_t eye[1];
+        return !kvisited_type(c, type) && advmap_eyes_of_magi(w, eye, 1) > 0;
+    }
     /* Not valuable for fheroes2's AI: */
     case OBJ_BOAT:
     case OBJ_EYE_OF_MAGI:
@@ -551,17 +606,7 @@ static int valuable(const AiCtx *c, int32_t tile, unsigned type)
     case OBJ_SIGN:
     case OBJ_STONE_LITHS:
     case OBJ_WHIRLPOOL:
-    /* Not supported by action.c yet (TODO): the AI leaves them alone. */
-    case OBJ_DAEMON_CAVE:
-    case OBJ_MAGELLANS_MAPS:
-    case OBJ_HUT_OF_MAGI:
-    case OBJ_TRAVELLER_TENT:
-    case OBJ_BARRIER:
-    case OBJ_JAIL:
-    case OBJ_EVENT:
-    case OBJ_SPHINX:
-    case OBJ_ALCHEMIST_TOWER:
-    case OBJ_SIRENS:
+    /* (valid_object refuses the Sirens and the Sphinx) */
     case OBJ_TRADING_POST:
     case OBJ_BLACK_CAT:
     case OBJ_BARREL:
@@ -644,6 +689,9 @@ static uint32_t tile_army_strength(AiCtx *c, int32_t tile, unsigned type)
         break;
     case OBJ_PYRAMID:
         army_add(&a, MON_VAMPIRE_LORD, 20), army_add(&a, MON_ROYAL_MUMMY, 30);
+        break;
+    case OBJ_DAEMON_CAVE: /* Army( tile ): 4 x 2 Earth Elementals */
+        army_add(&a, MON_EARTH_ELEMENT, 8);
         break;
     default:
         return 0;
@@ -1809,6 +1857,30 @@ static int valid_object(AiCtx *c, int hero, int32_t tile, unsigned type)
     }
     case OBJ_CASTLE:
         return ai_should_visit_castle(c, hi, tile, hs);
+    case OBJ_MAGELLANS_MAPS: {
+        int32_t f[RS_COUNT] = { 0 };
+        f[RS_GOLD] = MAGELLAN_GOLD;
+        return !kvisited_type(c, type) && kingdom_can_pay(c->k, f);
+    }
+    case OBJ_BARRIER:
+        return t && (c->k->visited_tents & 1u << t->m0) != 0;
+    case OBJ_TRAVELLER_TENT:
+        return t && !(c->k->visited_tents & 1u << t->m0);
+    case OBJ_DAEMON_CAVE: /* the AI always fights the servants */
+        return tile_has_items(w, tile, type) && stronger_than(c, hs, tile, type, AI_ADV_MEDIUM);
+    case OBJ_JAIL:
+        return kingdom_hero_count(w, c->color) < KINGDOM_HEROES_MAX;
+    case OBJ_HUT_OF_MAGI: {
+        int32_t eye[1];
+        return !kvisited_type(c, type) && advmap_eyes_of_magi(w, eye, 1) > 0;
+    }
+    case OBJ_ALCHEMIST_TOWER: {
+        int32_t f[RS_COUNT] = { 0 };
+        f[RS_GOLD] = 750; /* PaymentConditions::ForAlchemist */
+        return action_cursed_artifacts(&h->st) > 0 && kingdom_can_pay(c->k, f);
+    }
+    case OBJ_SIRENS: /* no brains for these yet (fheroes2 neither) */
+    case OBJ_SPHINX:
     default:
         return 0; /* objects the AI does not use (see valuable()) */
     }
@@ -2117,6 +2189,24 @@ static int32_t general_value(AiCtx *c, int hero, int32_t tile, unsigned type, ui
         int l = hero_luck(c, hero);
         return l >= 3 ? -DANGER_PENALTY : l == 2 ? -4000 : l == 1 ? -2000 : l == 0 ? 50 : 100;
     }
+    case OBJ_DAEMON_CAVE: /* always 2500 gold after the battle */
+        return tile_has_items(w, tile, type) ? funds1(c, RS_GOLD, 2500) : -DANGER_PENALTY;
+    case OBJ_MAGELLANS_MAPS:
+        return 5000;
+    case OBJ_BARRIER:
+    case OBJ_TRAVELLER_TENT:
+        return 1000; /* most likely more land to explore */
+    case OBJ_JAIL:
+        return 3000;
+    case OBJ_HUT_OF_MAGI: {
+        int32_t eyes[64];
+        int n = advmap_eyes_of_magi(w, eyes, 64), i, fog = 0;
+        for (i = 0; i < n; i++)
+            fog += aipath_fog_count(c->pf, eyes[i], FOG_DIST_MAGI_EYES, 1000);
+        return fog;
+    }
+    case OBJ_ALCHEMIST_TOWER:
+        return action_cursed_artifacts(&h->st) ? 0 : -DANGER_PENALTY;
     default:
         return is_ingame_action(type) ? -DANGER_PENALTY : 0;
     }
@@ -2237,6 +2327,8 @@ static int32_t fighter_value(AiCtx *c, int hero, int32_t tile, unsigned type, ui
     }
     case OBJ_PYRAMID:
         return 10000;
+    case OBJ_HUT_OF_MAGI:
+        return general_value(c, hero, tile, type, dist, ignore) / 2;
     default:
         break;
     }
@@ -2790,6 +2882,8 @@ static void reveal(AiCtx *c, int hero, int32_t tile, int radius)
     }
 }
 
+static void hero_joined(AiCtx *c, int h);
+
 static void apply_result(AiCtx *c, int hero, ActionResult *r)
 {
     int i;
@@ -2798,13 +2892,19 @@ static void apply_result(AiCtx *c, int hero, ActionResult *r)
     for (i = 0; i < r->nchanged; i++)
         touched(c, r->changed[i]);
     r->nchanged = 0;
-    if ((r->event == AE_BOARD_BOAT || r->event == AE_DISEMBARK) && hero >= 0) {
-        /* AIToBoat / AIToCoast: the hero is on the new tile (Move2Dest), Scout */
+    if (r->event == AE_PRISONER && r->event_arg >= 0 && r->event_arg < c->w->nheroes) { /* AIToJail */
+        army_merge(&c->w->heroes[r->event_arg].st.army); /* OptimizeTroopsOrder */
+        hero_joined(c, r->event_arg);
+        logf_(c, "  %s is freed from the jail", c->w->heroes[r->event_arg].name);
+    }
+    if ((r->event == AE_BOARD_BOAT || r->event == AE_DISEMBARK || r->event == AE_TELEPORT) && hero >= 0) {
+        /* AIToBoat / AIToCoast / AIToTeleports / AIToWhirlpools: the hero is on the new tile
+         * (Move2Dest), Scout */
         const Hero *h = &c->w->heroes[hero];
         int32_t to = tile_of(c->w, h);
         if (r->event == AE_BOARD_BOAT)
             c->st.boarded++;
-        else
+        else if (r->event == AE_DISEMBARK)
             c->st.disembarked++;
         aipath_hero_moved(c->pf, c->w, r->event_arg);
         aipath_hero_moved(c->pf, c->w, to);
@@ -2910,6 +3010,10 @@ static int answer(AiCtx *c, int hero, const ActionResult *r)
             f[t->m0 - 1] = (int32_t)t->m1;
         return kingdom_can_pay(c->k, f);
     }
+    case OBJ_DAEMON_CAVE: /* AIToDaemonCave: in only if it is worth it, then always the servants */
+        return variant == 0 ? valid_object(c, hero, r->tile, type) : 1;
+    case OBJ_SPHINX: /* AI has no use for the Sphinx */
+        return 0;
     default:
         return 1; /* artifacts (buy / fight), dwellings, genie lamps... */
     }
@@ -3033,6 +3137,8 @@ static int visit(AiCtx *c, int hero, int32_t tile)
         type = w->heroes[hero].under;
     owner = obj_is_capture(type) ? action_owner(w, tile) : (uint8_t)C_NONE;
     mark_tried(c, hero, tile);
+    if (type == OBJ_WHIRLPOOL)
+        arrange_for_whirlpool(&w->heroes[hero].st.army);
     if (!action_visit(w, hero, tile, &r)) {
         action_complete(c, hero, tile);
         return hero;
@@ -3041,6 +3147,10 @@ static int visit(AiCtx *c, int hero, int32_t tile)
     logf_(c, "  %s visits %s at (%d,%d)", w->heroes[hero].name, action_object_name(type), (int)(tile % w->map.w), (int)(tile / w->map.w));
     for (;;) {
         apply_result(c, hero, &r);
+        if (r.hero_lost) { /* the Daemon Cave: no gold to buy his life back */
+            remove_hero(c, hero);
+            return -1;
+        }
         if (r.event == AE_MEET_HERO && r.event_arg >= 0 && r.event_arg < w->nheroes)
             meeting(c, hero, r.event_arg);
         r.event = AE_NONE;
@@ -3366,6 +3476,11 @@ static int move_hero(AiCtx *c, int hero, int32_t target, unsigned adv, uint32_t 
             hero = visit(c, hero, to);
             break;
         }
+        if (h->under == OBJ_EVENT) { /* Heroes::Move runs Action on every step (AIToEvent: on it goes) */
+            hero = visit(c, hero, to);
+            if (hero < 0)
+                break;
+        }
         if (c->moved_stop)
             break; /* something new came into view: re-plan */
     }
@@ -3577,6 +3692,26 @@ static int32_t recruit_value(const World *w, unsigned id) /* Heroes::getRecruitV
 }
 
 /* recruitHero */
+/* A new hero of the kingdom on the map (hired, freed from a jail): a hunter for now, its Scout. */
+static void hero_joined(AiCtx *c, int h)
+{
+    World *w = c->w;
+    int id;
+    c->role[h] = ROLE_HUNTER;
+    c->sleeper[h] = c->done[h] = 0;
+    c->dirty[h] = 1;
+    c->ntried[h] = 0;
+    c->reach[h] = 2 * world_max_move_points(w, &w->heroes[h]) / 100 + 2;
+    memset(c->met[h], 0, sizeof c->met[h]);
+    for (id = 0; id < MAX_HEROES; id++)
+        c->met[id][h] = 0;
+    if (c->hk->hero_added)
+        c->hk->hero_added(w, h, c->hk->user);
+    aipath_hero_moved(c->pf, w, tile_of(w, &w->heroes[h]));
+    c->version++;
+    reveal(c, h, tile_of(w, &w->heroes[h]), (int)fog_hero_scout_radius(&w->heroes[h].st));
+}
+
 static int recruit_hero(AiCtx *c, int k, int buy_army)
 {
     World *w = c->w;
@@ -3595,20 +3730,8 @@ static int recruit_hero(AiCtx *c, int k, int buy_army)
     if (h < 0)
         return 0;
     c->st.hired++;
-    c->role[h] = ROLE_HUNTER;
-    c->sleeper[h] = c->done[h] = 0;
-    c->dirty[h] = 1;
-    c->ntried[h] = 0;
-    c->reach[h] = 2 * world_max_move_points(w, &w->heroes[h]) / 100 + 2;
-    memset(c->met[h], 0, sizeof c->met[h]);
-    for (id = 0; id < MAX_HEROES; id++)
-        c->met[id][h] = 0;
     logf_(c, "  %s hires %s", w->castles[k].name, w->heroes[h].name);
-    if (c->hk->hero_added)
-        c->hk->hero_added(w, h, c->hk->user);
-    aipath_hero_moved(c->pf, w, tile_of(w, &w->heroes[h]));
-    c->version++;
-    reveal(c, h, tile_of(w, &w->heroes[h]), (int)fog_hero_scout_radius(&w->heroes[h].st));
+    hero_joined(c, h);
     if (buy_army)
         reinforce_castle(c, k);
     else
@@ -3751,6 +3874,7 @@ void ai_kingdom_turn(World *w, uint8_t color, const AiHooks *hooks)
     int i, k, loop, available = 0, more = 0, castles_before;
     if (color >= 6 || !w->kingdoms[color].playing || !shared_path(w))
         return;
+    world_day_events(w, color, 1, NULL, NULL); /* Kingdom::ActionNewDayResourceUpdate */
     c = g_buf.ctx;
     memset(c, 0, sizeof *c);
     c->w = w;

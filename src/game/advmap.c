@@ -421,6 +421,72 @@ void advmap_move_hero(World *w, int i, int tile)
     h->y = (int16_t)(tile / w->map.w);
 }
 
+/* Maps::getObjectPartByActionType: the tile's main part, else one of its other parts below the
+ * top layer, whose sprite is an object of type; NULL if none. */
+static const MapPart *action_part(const World *w, int tile, unsigned type)
+{
+    const MapTile *t = &w->map.tiles[tile];
+    const MapPart *mp = mp2_main_part(&w->map, t);
+    int k;
+    if (mp && obj_type_by_icn(mp->icn_type, mp->index) == type)
+        return mp;
+    for (k = 0; k < t->num_parts; k++) {
+        const MapPart *p = &w->map.parts[t->first_part + k];
+        if (p->layer != L_TOP && obj_type_by_icn(p->icn_type, p->index) == type)
+            return p;
+    }
+    return NULL;
+}
+
+int advmap_teleports(const World *w, AdvTeleport *out, int max)
+{
+    int i, n = 0, k;
+    static const uint16_t types[2] = { OBJ_STONE_LITHS, OBJ_WHIRLPOOL };
+    for (i = 0; i < w->map.w * w->map.h && n < max; i++)
+        for (k = 0; k < 2 && n < max; k++) {
+            const MapPart *p = action_part(w, i, types[k]);
+            if (!p)
+                continue;
+            out[n].tile = i;
+            out[n].type = types[k];
+            out[n].icn = p->icn_type;
+            out[n].index = p->index;
+            out[n].water = (uint8_t)tile_is_water(&w->map, i);
+            out[n++].uid = p->uid;
+        }
+    return n;
+}
+
+int advmap_teleport_ends_in(const World *w, const AdvTeleport *list, int n, int tile, int32_t *out, int max)
+{
+    const AdvTeleport *in = NULL;
+    int i, m = 0;
+    for (i = 0; i < n && !in; i++)
+        if (list[i].tile == tile)
+            in = &list[i];
+    if (!in)
+        return 0;
+    for (i = 0; i < n && m < max; i++) {
+        const AdvTeleport *o = &list[i];
+        if (o->tile == tile || o->type != in->type || o->icn != in->icn || o->index != in->index || w->types[o->tile] != in->type)
+            continue;
+        if (in->type == OBJ_STONE_LITHS ? o->water != in->water : o->uid == in->uid)
+            continue;
+        out[m++] = o->tile;
+    }
+    return m;
+}
+
+int advmap_teleport_ends(const World *w, int tile, unsigned type, int32_t *out, int max)
+{
+    static AdvTeleport list[256];
+    int n = advmap_teleports(w, list, 256), i;
+    for (i = 0; i < n; i++)
+        if (list[i].tile == tile && list[i].type == type)
+            return advmap_teleport_ends_in(w, list, n, tile, out, max);
+    return 0;
+}
+
 static void reset_route(Hero *h)
 {
     h->path.len = h->path.done = 0;

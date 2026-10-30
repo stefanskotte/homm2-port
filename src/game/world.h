@@ -106,6 +106,13 @@ int world_load_setup(World *w, const uint8_t *mp2, size_t len, int expansion, ui
 uint32_t world_max_move_points(const World *w, const Hero *h);
 /* The next day begins (fheroes2 World::NewDay): weekly growth, income, rested heroes. */
 void world_new_day(World *w);
+/* Kingdom::ActionNewDayResourceUpdate's events (EventDate): the map's daily events for colour on
+ * day w->day, at the beginning of its turn (not when a save is loaded): each changes the funds
+ * (Resource::CalculateEventResourceUpdate: never below 0). computer: a computer player (only
+ * the events meant for them too). fn (may be NULL) gets each event's text and the change, for
+ * the message a human player sees. Returns how many there were. */
+typedef void (*DayEventFn)(const char *text, const int32_t delta[7], void *user);
+int world_day_events(World *w, uint8_t color, int computer, DayEventFn fn, void *user);
 /* Hero i is gone (lost a battle): off the map, back in the pool. */
 void world_remove_hero(World *w, int i);
 /* The Ultimate Artifact (UltimateArtifact::getPosition, GetArtifact; advmap.h placed it): its

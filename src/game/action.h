@@ -42,7 +42,7 @@
 #include "world.h"
 
 #define ACT_TEXT 512     /* longest message text including the terminator */
-#define ACT_REWARDS 6
+#define ACT_REWARDS 8
 #define ACT_MESSAGES 4
 #define ACT_CHANGED 48
 
@@ -77,7 +77,7 @@ enum {
     ASND_GOODMORALE, /* M82::GOODMRLE */
     ASND_BADMORALE,  /* M82::BADMRLE */
     ASND_KILLFADE,   /* M82::KILLFADE: a monster stack or hero fades away */
-    ASND_TELEPORT,   /* M82::RSBRYFZL: stone liths / whirlpool with nowhere to go (not produced yet) */
+    ASND_TELEPORT,   /* M82::RSBRYFZL: stone liths / whirlpool with nowhere to go */
     ASND_DIG,        /* M82::DIGSOUND: digging for the Ultimate Artifact */
     ASND_COUNT
 };
@@ -106,7 +106,8 @@ enum {
     AQ_YES_NO,       /* choice 1 = yes, 0 = no */
     AQ_GOLD_OR_EXP,  /* Dialog::SelectGoldOrExp: choice 1 = keep the gold (value_a), 0 = experience (value_b) */
     AQ_RECRUIT,      /* Dialog::RecruitMonster: choice = how many (0..max) of monster to recruit; cost per unit in cost[] */
-    AQ_SKILL         /* Arena: choice = PS_ATTACK, PS_DEFENSE or PS_POWER */
+    AQ_SKILL,        /* Arena: choice = PS_ATTACK, PS_DEFENSE or PS_POWER */
+    AQ_TEXT          /* Dialog::inputString (the Sphinx's riddle): answered with action_answer_text */
 };
 
 typedef struct {
@@ -142,7 +143,11 @@ enum {
     AE_HERO_MOVED,     /* the hero was moved elsewhere (a spell); event_arg: the tile it left */
     AE_VIEW_WORLD,     /* the view world screen (a View spell); event_arg: VW_* (advspell.h) */
     AE_MAGI_EYES,      /* Hut of the Magi: ClearFog(each Eye of the Magi, 9 (MAGI_EYES), colour) (advmap_eyes_of_magi) */
-    AE_MAGELLAN        /* Magellan's Maps bought: the fog of every water tile goes for the colour */
+    AE_MAGELLAN,       /* Magellan's Maps bought: the fog of every water tile goes for the colour */
+    AE_PRISONER,       /* a hero freed from a jail joins the kingdom; event_arg: his index (Heroes::Recruit:
+                        * the caller reveals the fog around him and adds him to the lists) */
+    AE_TELEPORT        /* stone liths / a whirlpool took the hero elsewhere (fade out, in); event_arg: the
+                        * tile it left */
 };
 
 #define MAGELLAN_GOLD 1000 /* PaymentConditions::getMagellansMapsPurchasePrice */
@@ -159,6 +164,8 @@ typedef struct {
     int32_t changed[ACT_CHANGED]; /* map tiles to redraw */
     uint8_t hero_changed;   /* the hero's stats, army, artifacts or move points changed */
     uint8_t object_gone;    /* the object was removed from the map */
+    uint8_t hero_lost;      /* the hero dies without a battle (the Daemon Cave, the Sphinx: BattleLose):
+                             * the caller removes him as after a lost battle, once the messages are shown */
     uint8_t sound;          /* ASND_* to play once after this step's messages (see Sounds) */
     /* Private: where the visit continues. */
     uint8_t pend;
@@ -180,6 +187,10 @@ static inline int action_pending(const ActionResult *r) { return r->pend != 0; }
 /* The player's answer to r->q (see AQ_*). Clears r's messages, changed tiles and event and
  * continues the visit. Returns 1 if it continued. */
 int action_answer(World *w, ActionResult *r, int choice);
+
+/* The text typed for an AQ_TEXT question (the Sphinx's riddle; may be empty). Continues the
+ * visit as action_answer does. */
+int action_answer_text(World *w, ActionResult *r, const char *text);
 
 /* The battle of r->battle is over. won: the attacking hero won. left: what remains of the
  * defenders (NULL = nothing). The battle's experience, casualties and a lost hero are the
@@ -225,6 +236,9 @@ void action_new_week(World *w);
 
 /* Map::info sign / bottle text (MapSign::LoadFromMP2), or one of fheroes2's default texts. */
 const char *action_sign_text(const World *w, int tile);
+
+/* The artifacts with a curse (Artifact::containsCurses) the hero carries: the Alchemist's Tower. */
+unsigned action_cursed_artifacts(const HeroStats *s);
 
 /* The object's name (MP2::StringObject). */
 const char *action_object_name(unsigned type);

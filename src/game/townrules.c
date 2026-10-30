@@ -153,7 +153,6 @@ int castle_hire_hero(World *w, int castle, unsigned id)
 {
     Castle *c = &w->castles[castle];
     Kingdom *k;
-    Hero *h;
     HeroStats st;
     int i, tile;
     if (castle < 0 || castle >= w->ncastles || castle_hire_status(w, castle) != HIRE_OK || !available(w, id))
@@ -161,36 +160,44 @@ int castle_hire_hero(World *w, int castle, unsigned id)
     k = &w->kingdoms[c->color];
     if (k->recruit[0] != id && k->recruit[1] != id)
         return -1;
-    i = gone_entry(w, id);
+    recruit_stats(w, id, &st);
+    tile = world_index(w, c->x, c->y);
+    if ((i = world_place_hero(w, &st, c->color, tile)) < 0)
+        return -1;
+    k->res[RS_GOLD] -= RECRUIT_HERO_COST;
+    castle_train_hero(c, &w->heroes[i].st);
+    return i;
+}
+
+int world_place_hero(World *w, const HeroStats *st, uint8_t color, int tile)
+{
+    Hero *h;
+    int i = gone_entry(w, st->id);
     if (i < 0)
         for (i = 0; i < w->nheroes && !w->heroes[i].gone; i++)
             ;
     if (i == w->nheroes && w->nheroes >= MAX_HEROES)
         return -1;
-    recruit_stats(w, id, &st);
-    k->res[RS_GOLD] -= RECRUIT_HERO_COST;
-    tile = world_index(w, c->x, c->y);
     h = &w->heroes[i];
     memset(h, 0, sizeof *h);
-    h->st = st;
-    h->x = c->x;
-    h->y = c->y;
-    h->color = c->color;
-    h->race = st.race;
-    h->portrait = st.portrait;
+    h->st = *st;
+    h->x = (int16_t)(tile % w->map.w);
+    h->y = (int16_t)(tile / w->map.w);
+    h->color = color;
+    h->race = st->race;
+    h->portrait = st->portrait;
     h->dir = D_RIGHT;
     h->sprite = 18;
     h->path.dest = -1;
-    memcpy(h->name, st.name, sizeof h->name);
+    memcpy(h->name, st->name, sizeof h->name);
     h->under = w->types[tile];
     w->types[tile] = OBJ_HERO;
     w->hero_at[tile] = (int16_t)(i + 1);
-    w->taken[id] = (uint8_t)((w->taken[id] | HP_TAKEN) & ~HP_RECRUIT);
+    w->taken[st->id] = (uint8_t)((w->taken[st->id] | HP_TAKEN) & ~HP_RECRUIT);
     if (i == w->nheroes)
         w->nheroes++;
     h->move_points = world_max_move_points(w, h);
-    castle_train_hero(c, &h->st);
-    kingdom_recruits(w, c->color, NULL); /* a new offer in his place */
+    kingdom_recruits(w, color, NULL); /* a new offer in his place (Kingdom::GetRecruits) */
     return i;
 }
 

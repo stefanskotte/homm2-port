@@ -23,7 +23,11 @@
  *    the spell's move points (processWorldMap's processTownPortal); the route's first step is then
  *    not a neighbour (aipath_first_step);
  *  - aipath_dd_path: buildDimensionDoorPath.
- * Not ported (TODO): Stone Liths / Whirlpools, patrol limits, barriers with visited tents.
+ *  - Stone Liths / Whirlpools: a route that enters one goes on from its other ends (at no cost;
+ *    which one the hero comes out of is chance), not past it; one that came out of one goes on
+ *    around it (AIWorldPathfinder::processCurrentNode);
+ *  - a barrier whose tent the kingdom visited is walked through (the hero speaks the word).
+ * Not ported (TODO): patrol limits.
  *
  * Speed (68030 target): the passability of each step (pass_can_move_ex) is cached per tile as an
  * 8-bit direction mask, the straight ground penalty per Pathfinding level, "a monster is next to
@@ -94,6 +98,9 @@ typedef struct {
     uint8_t ntown;          /* castles reached by Town Gate / Town Portal from the start */
     int32_t town[72];
     uint32_t town_cost;     /* their spell's move points */
+    /* the map's stone liths and whirlpools (advmap_teleports), made by aipath_init */
+    struct AdvTeleport *tp;
+    int ntp;
     /* statistics */
     unsigned long searches, expanded, reached;
 } AiPath;

@@ -50,7 +50,9 @@ static const uint16_t test_types[] = {
     OBJ_GRAVEYARD, OBJ_SHIPWRECK, OBJ_DERELICT_SHIP, OBJ_PYRAMID, OBJ_GENIE_LAMP, OBJ_ABANDONED_MINE, OBJ_OBELISK,
     OBJ_OBSERVATION_TOWER, OBJ_ORACLE, OBJ_TRADING_POST, OBJ_PEASANT_HUT, OBJ_ARCHER_HOUSE, OBJ_GOBLIN_HUT, OBJ_DWARF_COTTAGE,
     OBJ_HALFLING_HOLE, OBJ_TREE_HOUSE, OBJ_WATCH_TOWER, OBJ_EXCAVATION, OBJ_CAVE, OBJ_RUINS, OBJ_TREE_CITY, OBJ_WAGON_CAMP,
-    OBJ_DESERT_TENT, OBJ_TROLL_BRIDGE, OBJ_CITY_OF_DEAD, OBJ_DRAGON_CITY, OBJ_MONSTER, OBJ_CASTLE
+    OBJ_DESERT_TENT, OBJ_TROLL_BRIDGE, OBJ_CITY_OF_DEAD, OBJ_DRAGON_CITY, OBJ_MONSTER, OBJ_CASTLE,
+    OBJ_EVENT, OBJ_STONE_LITHS, OBJ_WHIRLPOOL, OBJ_DAEMON_CAVE, OBJ_SPHINX, OBJ_ALCHEMIST_TOWER, OBJ_SIRENS, OBJ_JAIL,
+    OBJ_TRAVELLER_TENT, OBJ_BARRIER
 };
 
 static int is_pol(const char *path)
@@ -146,7 +148,18 @@ static const struct {
     { OBJ_ARENA, 0, ASND_EXPERIENCE, 0 }, { OBJ_ARENA, 1, 0, 0 },
     { OBJ_OBELISK, 0, ASND_EXPERIENCE, 0 }, { OBJ_OBELISK, 1, 0, 0 },
     { OBJ_OBSERVATION_TOWER, 0, 0, MUS_WATCHTOWER }, { OBJ_ORACLE, 0, 0, MUS_WATERSPRING },
-    { OBJ_SIGN, 0, 0, 0 }, { OBJ_BOTTLE, 0, 0, 0 }
+    { OBJ_SIGN, 0, 0, 0 }, { OBJ_BOTTLE, 0, 0, 0 },
+    { OBJ_WHIRLPOOL, 0, 0, 0 },
+    { OBJ_DAEMON_CAVE, 0, 0, MUS_DEMONCAVE }, { OBJ_DAEMON_CAVE, 1, 0, MUS_DEMONCAVE }, { OBJ_DAEMON_CAVE, 2, 0, MUS_DEMONCAVE },
+    { OBJ_DAEMON_CAVE, 3, 0, MUS_DEMONCAVE }, { OBJ_DAEMON_CAVE, 4, 0, MUS_DEMONCAVE }, { OBJ_DAEMON_CAVE, 5, 0, MUS_DEMONCAVE },
+    { OBJ_DAEMON_CAVE, 6, 0, MUS_DEMONCAVE }, { OBJ_DAEMON_CAVE, 7, 0, MUS_DEMONCAVE }, { OBJ_DAEMON_CAVE, 8, 0, 0 },
+    { OBJ_SPHINX, 0, 0, MUS_ARABIAN }, { OBJ_SPHINX, 1, 0, MUS_ARABIAN }, { OBJ_SPHINX, 2, 0, MUS_ARABIAN },
+    { OBJ_SPHINX, 3, 0, MUS_ARABIAN }, { OBJ_SPHINX, 4, 0, MUS_ARABIAN },
+    { OBJ_ALCHEMIST_TOWER, 0, 0, 0 }, { OBJ_ALCHEMIST_TOWER, 1, ASND_EXPERIENCE, 0 }, { OBJ_ALCHEMIST_TOWER, 2, ASND_GOODLUCK, 0 },
+    { OBJ_ALCHEMIST_TOWER, 3, 0, 0 },
+    { OBJ_SIRENS, 0, 0, 0 }, { OBJ_SIRENS, 1, 0, 0 }, { OBJ_SIRENS, 2, ASND_EXPERIENCE, 0 },
+    { OBJ_JAIL, 0, ASND_EXPERIENCE, 0 }, { OBJ_JAIL, 1, 0, 0 },
+    { OBJ_BARRIER, 0, ASND_EXPERIENCE, 0 }, { OBJ_BARRIER, 1, 0, 0 }, { OBJ_TRAVELLER_TENT, 0, ASND_EXPERIENCE, 0 }
 };
 static int sound_ok, sound_bad;
 
@@ -228,7 +241,11 @@ static void print_result(const World *w, const ActionResult *r)
     for (k = 0; k < r->nmsg; k++)
         print_msg("msg", &r->msg[k]);
     if (r->q.kind != AQ_NONE) {
-        print_msg(r->q.kind == AQ_YES_NO ? "ask yes/no" : r->q.kind == AQ_GOLD_OR_EXP ? "ask gold/exp" : r->q.kind == AQ_RECRUIT ? "ask recruit" : "ask skill",
+        print_msg(r->q.kind == AQ_YES_NO       ? "ask yes/no"
+                  : r->q.kind == AQ_GOLD_OR_EXP ? "ask gold/exp"
+                  : r->q.kind == AQ_RECRUIT     ? "ask recruit"
+                  : r->q.kind == AQ_TEXT        ? "ask text"
+                                                : "ask skill",
                   &r->q.msg);
         if (r->q.kind == AQ_GOLD_OR_EXP)
             printf("      gold %lu or exp %lu\n", (unsigned long)r->q.value_a, (unsigned long)r->q.value_b);
@@ -237,6 +254,12 @@ static void print_result(const World *w, const ActionResult *r)
     }
     if (r->sound)
         printf("    step sound %s\n", snd_names[r->sound % ASND_COUNT]);
+    if (r->hero_lost)
+        printf("    the hero dies\n");
+    if (r->event == AE_TELEPORT)
+        printf("    teleported from %d to (%d,%d)\n", (int)r->event_arg, w->heroes[r->hero].x, w->heroes[r->hero].y);
+    if (r->event == AE_PRISONER)
+        printf("    prisoner %s freed (hero %d, colour %u)\n", w->heroes[r->event_arg].name, (int)r->event_arg, w->heroes[r->event_arg].color);
     if (r->battle.active) {
         printf("    battle at %d:", (int)r->battle.tile);
         for (k = 0; k < ARMY_SLOTS; k++)
@@ -350,8 +373,18 @@ static void visit(World *w, int tile)
             action_battle_done(w, r, 1, NULL);
         } else {
             int choice = r->q.kind == AQ_RECRUIT ? (int)r->q.max : r->q.kind == AQ_SKILL ? PS_ATTACK : 1;
-            printf("   -> answer %d\n", choice);
-            action_answer(w, r, choice);
+            if (r->q.kind == AQ_TEXT) { /* the Sphinx: its first answer, or a wrong one every other time */
+                static int wrong;
+                unsigned size;
+                const uint8_t *b = tilestate_block(w, tile, &size);
+                char answer[16];
+                snprintf(answer, sizeof answer, "%s", (wrong ^= 1) || !b ? "zzzz" : (const char *)b + 32);
+                printf("   -> answer \"%s\"\n", answer);
+                action_answer_text(w, r, answer);
+            } else {
+                printf("   -> answer %d\n", choice);
+                action_answer(w, r, choice);
+            }
         }
         print_result(w, r);
         check_step_sound(type, r);
@@ -404,9 +437,21 @@ static int run(const char *path, uint32_t seed, int all)
         free(w);
         return 1;
     }
-    if (!tilestate_init(w, is_pol(path), NULL, d, len)) {
-        fprintf(stderr, "%s: tilestate_init failed\n", path);
-        return 1;
+    {
+        /* again, without the random objects' artifact status; the prisoners world_load put in the
+         * jails stay */
+        static int32_t jail[64], prisoner[64];
+        int nj = 0;
+        TileState *ts = tilestate_of(w);
+        for (i = 0; i < ts->n && nj < 64; i++)
+            if (ts->meta[i].type == OBJ_JAIL)
+                jail[nj] = ts->meta[i].tile, prisoner[nj++] = (int32_t)ts->meta[i].m0;
+        if (!tilestate_init(w, is_pol(path), NULL, d, len)) {
+            fprintf(stderr, "%s: tilestate_init failed\n", path);
+            return 1;
+        }
+        for (i = 0; i < nj; i++)
+            tilestate_get(w, jail[i])->m0 = (uint32_t)prisoner[i];
     }
     printf("== %s: %dx%d, %d heroes, %d object entries; hero %s (%s colour %u)\n", path, w->map.w, w->map.h, w->nheroes,
            tilestate_of(w)->n, w->heroes[0].name, "", w->heroes[0].color);

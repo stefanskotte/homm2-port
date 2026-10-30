@@ -21,6 +21,7 @@
 #include "randtab.h"
 #include "rnd.h"
 #include "tilestate.h"
+#include "townrules.h"
 
 /* Continuations. */
 enum {
@@ -52,7 +53,14 @@ enum {
     P_CASTLE_BATTLE,
     P_HERO_BATTLE,
     P_MINE_BATTLE,    /* the guardians of a mine (isCaptureObjectProtected) */
-    P_MAGELLAN        /* buy the maps? */
+    P_MAGELLAN,       /* buy the maps? */
+    P_DAEMON,         /* enter the Daemon Cave? */
+    P_DAEMON_SERVANTS,/* fight the daemon's servants (else the daemon)? */
+    P_DAEMON_PAY,     /* buy your life back? */
+    P_DAEMON_BATTLE,  /* after the servants' battle */
+    P_SPHINX,         /* accept the Sphinx's challenge? */
+    P_SPHINX_ANSWER,  /* the answer (AQ_TEXT) */
+    P_ALCHEMIST       /* pay to lose the cursed artifacts? */
 };
 
 /* ---- text helpers ---- */
@@ -511,9 +519,11 @@ unsigned action_lighthouses_owned(const World *w, uint8_t color)
     TileState *s = tilestate_of(w);
     unsigned n = 0;
     int k;
-    for (k = 0; s && k < s->n; k++)
-        if (s->meta[k].color == color && type_under(w, s->meta[k].tile) == OBJ_LIGHTHOUSE)
+    for (k = 0; s && k < s->nlight; k++) {
+        const TileMeta *m = tilestate_get(w, s->light[k]);
+        if (m && m->color == color && type_under(w, s->light[k]) == OBJ_LIGHTHOUSE)
             n++;
+    }
     return n;
 }
 
@@ -1743,6 +1753,377 @@ static void visit_magellan(World *w, ActionResult *r, unsigned type, int tile)
             ASND_NONE, MUS_WATCHTOWER);
 }
 
+/* ActionToEvent: an event's resources, artifact and message, for the colours it names (computer
+ * players only when it says so: AIToEvent). Returns 0 if nothing happens for this hero (it walks
+ * on). AV 0 the event's message. */
+static int visit_event(World *w, ActionResult *r, int tile)
+{
+    TileMeta *t = tilestate_get(w, tile);
+    Hero *h = hero_of(w, r);
+    Kingdom *k = kingdom_of(w, h);
+    unsigned size, art;
+    const uint8_t *b = tilestate_block(w, tile, &size);
+    ActMessage *m;
+    int32_t f[RS_COUNT];
+    int rs;
+    if (!t || !b || size < EVENT_BLOCK_MIN || b[0] != 1 || h->color >= 6 || !(t->m0 & 1u << h->color))
+        return 0;
+    if (k->control != CONTROL_HUMAN && !t->m1)
+        return 0;
+    for (rs = 0; rs < RS_COUNT; rs++) { /* Resource::CalculateEventResourceUpdate: never below 0 */
+        int32_t v = (int32_t)((uint32_t)b[1 + 4 * rs] | (uint32_t)b[2 + 4 * rs] << 8 | (uint32_t)b[3 + 4 * rs] << 16 |
+                              (uint32_t)b[4 + 4 * rs] << 24);
+        int32_t now = k->res[rs], then = now + v;
+        f[rs] = (then < 0 ? 0 : then) - now;
+    }
+    add_funds(w, r, f);
+    m = msg(r, OBJ_EVENT, 0, "", memchr(b + 49, 0, size - 49) ? (const char *)b + 49 : "");
+    reward_funds(m, f);
+    art = (b[29] | (unsigned)b[30] << 8) + 1u;
+    if (artifact_is_valid(art)) {
+        reward(snd(m, ASND_TREASURE, MUS_UNUSED), AR_ARTIFACT, art, 0, 0);
+        pickup_artifact(w, r, art);
+    }
+    if (t->m2) { /* SetVisited of a single time event, then RemoveMapObject and setObjectTypeUnderHero */
+        int32_t one = tile;
+        t->m0 = 0;
+        w->map.tiles[tile].object_type = OBJ_NONE;
+        map_update_object_type(&w->map, tile);
+        map_refresh_tiles(w, &one, 1);
+    }
+    return 1;
+}
+
+/* ActionToTeleports / ActionToWhirlpools: the hero comes out of another of them, chosen at
+ * random (World::NextTeleport); a whirlpool may take part of the weakest troop
+ * (WhirlpoolTroopLoseEffect). AV 0 troops lost. */
+static void visit_teleport(World *w, ActionResult *r, unsigned type, int tile)
+{
+    Hero *h = hero_of(w, r);
+    int32_t ends[64];
+    int n = advmap_teleport_ends(w, tile, type, ends, 64);
+    if (!n) {
+        r->sound = ASND_TELEPORT; /* nowhere to go */
+        return;
+    }
+    advmap_move_hero(w, r->hero, ends[n > 1 ? rnd_range(&w->seed, 0, (uint32_t)n - 1) : 0]);
+    h->path.len = h->path.done = 0;
+    h->path.dest = -1;
+    r->event = AE_TELEPORT;
+    r->event_arg = tile;
+    r->hero_changed = 1;
+    if (type == OBJ_WHIRLPOOL) {
+        Army *a = &h->st.army;
+        int k, weak = -1;
+        uint32_t ws = 0;
+        for (k = 0; k < ARMY_SLOTS; k++) { /* Troops::GetWeakestTroop: the first of the weakest */
+            uint32_t sk;
+            if (!troop_is_valid(&a->t[k]))
+                continue;
+            sk = (uint32_t)a->t[k].count * monster_info(a->t[k].monster)->strength100;
+            if (weak < 0 || sk < ws)
+                weak = k, ws = sk;
+        }
+        if (weak < 0 || (army_troop_count(a) == 1 && a->t[weak].count == 1))
+            return;
+        if (rnd_range(&w->seed, 1, 3) == 1) {
+            Troop *tr = &a->t[weak];
+            msg(r, OBJ_WHIRLPOOL, 0, action_object_name(OBJ_WHIRLPOOL), "A whirlpool engulfs your ship. Some of your army has fallen overboard.");
+            if (tr->count == 1) {
+                tr->count = 0;
+            } else { /* Monster::GetCountFromHitPoints of half the troop's hit points (GetLostOnWhirlpoolPercent) */
+                uint32_t hp = monster_info(tr->monster)->hp, total = (uint32_t)tr->count * hp, left = total - total * 50 / 100;
+                tr->count = (uint16_t)((left + hp - 1) / hp);
+            }
+        }
+    }
+}
+
+/* ActionToDaemonCave. AV 0 enter? (question), 1 empty, 2 fight the servants? (question), 3 the
+ * daemon slain: experience, 4 experience and gold, 5 experience and an artifact, 6 your life for
+ * gold? (question), 7 no gold: death, 8 the servants beaten: the cache, 9 refused to pay: death. */
+#define DAEMON_EXP 1000
+
+static void visit_daemon_cave(World *w, ActionResult *r, unsigned type, int tile)
+{
+    (void)w;
+    (void)tile;
+    snd(ask(r, AQ_YES_NO, P_DAEMON, type, 0, action_object_name(type),
+            "The entrance to the cave is dark, and a foul, sulfurous smell issues from the cave mouth. Will you enter?"),
+        ASND_NONE, MUS_DEMONCAVE);
+}
+
+/* The end of a visit that went in: the cave is emptied (resetObjectMetadata) and the kingdom
+ * knows it (Kingdom::SetVisited). */
+static void daemon_done(World *w, ActionResult *r, int tile, unsigned type)
+{
+    tilemeta_reset(tilestate_get(w, tile));
+    visit_set(w, r->hero, tile, type, 1);
+}
+
+static void hero_dies(ActionResult *r) /* BattleLose without a battle */
+{
+    r->hero_lost = 1;
+    r->sound = ASND_KILLFADE;
+}
+
+static void daemon_bonus(World *w, ActionResult *r, unsigned type, int tile, TileMeta *t)
+{
+    const char *title = action_object_name(type);
+    char text[ACT_TEXT];
+    unsigned bonus = t->m2;
+    ActMessage *m;
+    int32_t pay[RS_COUNT] = { 0 };
+    if (bonus == 3 && bag_full(hero_of(w, r)))
+        bonus = 2; /* a full bag: the gold instead (the tile has none: 0) */
+    switch (bonus) {
+    case 1:
+        scopy(text, sizeof text, "The Demon screams its challenge and attacks! After a short, desperate battle, you slay the monster and receive %{exp} experience points.");
+        subst_u(text, sizeof text, "%{exp}", DAEMON_EXP);
+        reward(snd(msg(r, type, 3, title, text), ASND_NONE, MUS_DEMONCAVE), AR_EXPERIENCE, 0, DAEMON_EXP, 0);
+        add_exp(w, r, DAEMON_EXP);
+        break;
+    case 2:
+        scopy(text, sizeof text, "The Demon screams its challenge and attacks! After a short, desperate battle, you slay the monster and receive %{exp} experience points and %{count} gold.");
+        subst_u(text, sizeof text, "%{exp}", DAEMON_EXP);
+        subst_u(text, sizeof text, "%{count}", t->m1);
+        m = snd(msg(r, type, 4, title, text), ASND_NONE, MUS_DEMONCAVE);
+        reward(m, AR_EXPERIENCE, 0, DAEMON_EXP, 0);
+        reward(m, AR_RESOURCE, RS_GOLD, (int32_t)t->m1, 0);
+        add_exp(w, r, DAEMON_EXP);
+        add_gold(w, r, (int32_t)t->m1);
+        break;
+    case 3:
+        if (!artifact_is_valid(t->m0))
+            return; /* Outcome::Invalid */
+        scopy(text, sizeof text, "The Demon screams its challenge and attacks! After a short, desperate battle, you slay the monster and find the %{art} in the back of the cave.");
+        subst(text, sizeof text, "%{art}", art_name(t->m0));
+        m = snd(msg(r, type, 5, title, text), ASND_NONE, MUS_DEMONCAVE);
+        reward(m, AR_EXPERIENCE, 0, DAEMON_EXP, 0);
+        reward(m, AR_ARTIFACT, t->m0, 0, 0);
+        add_exp(w, r, DAEMON_EXP);
+        pickup_artifact(w, r, t->m0);
+        break;
+    case 4:
+        pay[RS_GOLD] = (int32_t)t->m1;
+        if (!kingdom_can_pay(kingdom_of(w, hero_of(w, r)), pay)) {
+            scopy(text, sizeof text, "Seeing that you do not have %{count} gold, the demon slashes you with its claws, and the last thing you see is a red haze.");
+            subst_u(text, sizeof text, "%{count}", t->m1);
+            snd(msg(r, type, 7, title, text), ASND_NONE, MUS_DEMONCAVE);
+            hero_dies(r);
+            break;
+        }
+        scopy(text, sizeof text, "The Demon leaps upon you and has its claws at your throat before you can even draw your sword. \"Your life is mine,\" it says. \"I will sell it back to you for %{count} gold.\"");
+        subst_u(text, sizeof text, "%{count}", t->m1);
+        snd(ask(r, AQ_YES_NO, P_DAEMON_PAY, type, 6, title, text), ASND_NONE, MUS_DEMONCAVE);
+        return; /* the cave is done after the answer */
+    default:
+        return;
+    }
+    daemon_done(w, r, tile, type);
+}
+
+/* ActionToSphinx. AV 0 quiet (no riddle), 1 the challenge (question), 2 the riddle (AQ_TEXT),
+ * 3 wrong: death, 4 right: the reward. */
+static void visit_sphinx(World *w, ActionResult *r, unsigned type, int tile)
+{
+    TileMeta *t = tilestate_get(w, tile);
+    const char *title = action_object_name(type);
+    if (!t || !t->m0) {
+        snd(msg(r, type, 0, title, "You come across a giant Sphinx. The Sphinx remains strangely quiet."), ASND_NONE, MUS_ARABIAN);
+        visit_set(w, r->hero, tile, type, 1);
+        return;
+    }
+    snd(ask(r, AQ_YES_NO, P_SPHINX, type, 1, title,
+            "\"I have a riddle for you,\" the Sphinx says. \"Answer correctly, and you shall be rewarded. Answer incorrectly, and you shall be eaten. Do you accept the challenge?\""),
+        ASND_NONE, MUS_ARABIAN);
+}
+
+/* MapSphinx::isCorrectAnswer: the first 4 letters of one of its answers, any case (the original
+ * game's truncation). */
+static int sphinx_correct(const uint8_t *b, const char *answer)
+{
+    int k, i;
+    for (k = 0; k < b[31] && k < 8; k++) {
+        const uint8_t *a = b + 32 + 13 * k;
+        if (!a[0])
+            continue;
+        for (i = 0; i < 4; i++) {
+            int x = a[i], y = (unsigned char)answer[i];
+            if (x >= 'A' && x <= 'Z')
+                x += 'a' - 'A';
+            if (y >= 'A' && y <= 'Z')
+                y += 'a' - 'A';
+            if (x != y)
+                break;
+            if (!x)
+                return 1; /* both shorter than 4 */
+        }
+        if (i == 4)
+            return 1;
+    }
+    return 0;
+}
+
+/* ActionToAlchemistTower: the cursed artifacts (Artifact::containsCurses) taken away for 750
+ * gold (PaymentConditions::ForAlchemist). AV 0 nothing cursed, 1 the offer (question), 2 done,
+ * 3 no gold. */
+#define ALCHEMIST_GOLD 750
+
+static int cursed(unsigned art)
+{
+    switch (art) {
+    case ART_FIZBIN_MISFORTUNE: case ART_TAX_LIEN: case ART_HIDEOUS_MASK: case ART_ARM_MARTYR:
+    case ART_BROACH_SHIELDING: case ART_HEART_FIRE: case ART_HEART_ICE:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+unsigned action_cursed_artifacts(const HeroStats *s)
+{
+    unsigned n = 0;
+    int i;
+    for (i = 0; i < HERO_ARTIFACTS; i++)
+        n += (unsigned)cursed(s->artifacts[i]);
+    return n;
+}
+
+static void visit_alchemist(World *w, ActionResult *r, unsigned type)
+{
+    const char *title = action_object_name(type);
+    unsigned n = action_cursed_artifacts(&hero_of(w, r)->st);
+    char text[ACT_TEXT];
+    if (!n) {
+        msg(r, type, 0, title, "You hear a voice from high above in the tower, \"Go away! I can't help you!\"");
+        return;
+    }
+    scopy(text, sizeof text, "As you enter the Alchemist's Tower, a hobbled, graying man in a brown cloak makes his way towards you.\n");
+    sappend(text, sizeof text, n == 1 ? "He checks your pack, and sees that you have 1 cursed item.\n"
+                                      : "He checks your pack, and sees that you have %{count} cursed items.\n");
+    sappend(text, sizeof text, n == 1 ? "For %{gold} gold, the alchemist will remove it for you. Do you pay?"
+                                      : "For %{gold} gold, the alchemist will remove them for you. Do you pay?");
+    subst_u(text, sizeof text, "%{count}", n);
+    subst_u(text, sizeof text, "%{gold}", ALCHEMIST_GOLD);
+    r->pend_a = n;
+    snd(ask(r, AQ_YES_NO, P_ALCHEMIST, type, 1, title, text), ASND_EXPERIENCE, MUS_UNUSED);
+}
+
+/* ActionToSirens: 30% of each stack of more than one (at least one) drowns for experience (Army::
+ * ActionToSirens), once per hero. AV 0 visited, 1 nobody lost, 2 experience. */
+static void visit_sirens(World *w, ActionResult *r, unsigned type, int tile)
+{
+    Hero *h = hero_of(w, r);
+    const char *title = action_object_name(type);
+    uint32_t exp = 0;
+    int k;
+    if (visit_type(w, r->hero, type, 0)) {
+        msg(r, type, 0, title, "You have your crew stop up their ears with wax before the sirens' eerie song has any chance of luring them to a watery grave.");
+        return;
+    }
+    for (k = 0; k < ARMY_SLOTS; k++) {
+        Troop *tr = &h->st.army.t[k];
+        uint32_t gone;
+        if (!troop_is_valid(tr) || tr->count == 1)
+            continue;
+        gone = tr->count * 3u / 10;
+        if (!gone)
+            gone = 1;
+        tr->count = (uint16_t)(tr->count - gone);
+        exp += gone * monster_info(tr->monster)->hp;
+    }
+    if (!exp) {
+        msg(r, type, 1, title, "As the sirens sing their eerie song, your small, determined army manages to overcome the urge to dive headlong into the sea.");
+    } else {
+        char text[ACT_TEXT];
+        scopy(text, sizeof text, "An eerie wailing song emanates from the sirens perched upon the rocks. Many of your crew fall under its spell, and dive into the water where they drown. You are now wiser for the visit, and gain %{exp} experience.");
+        subst_u(text, sizeof text, "%{exp}", exp);
+        reward(snd(msg(r, type, 2, title, text), ASND_EXPERIENCE, MUS_UNUSED), AR_EXPERIENCE, 0, (int32_t)exp, 0);
+        add_exp(w, r, exp);
+        r->hero_changed = 1;
+    }
+    visit_set(w, r->hero, tile, type, 0);
+}
+
+/* ActionToJail: the prisoner (tilestate: hero id + 1, picked at load) joins the kingdom if it
+ * has room for another hero; the jail goes and he stands where it was (Heroes::Recruit). AV 0
+ * freed, 1 too many heroes. */
+static void visit_jail(World *w, ActionResult *r, unsigned type, int tile)
+{
+    Hero *h = hero_of(w, r);
+    TileMeta *t = tilestate_get(w, tile);
+    const char *title = action_object_name(type);
+    unsigned size;
+    const uint8_t *b = tilestate_block(w, tile, &size);
+    HeroStats st;
+    int id, i;
+    if (kingdom_hero_count(w, h->color) >= KINGDOM_HEROES_MAX) {
+        char text[ACT_TEXT];
+        scopy(text, sizeof text, "You already have %{count} heroes, and regretfully must leave the prisoner in this jail to languish in agony for untold days.");
+        subst_u(text, sizeof text, "%{count}", KINGDOM_HEROES_MAX);
+        msg(r, type, 1, title, text);
+        return;
+    }
+    snd(msg(r, type, 0, title,
+            "In a dazzling display of daring, you break into the local jail and free the hero imprisoned there, who, in return, pledges loyalty to your cause."),
+        ASND_EXPERIENCE, MUS_UNUSED);
+    id = t && t->m0 ? (int)t->m0 - 1 : -1;
+    remove_object(w, r, tile, type);
+    if (id < 0 || !b || size != 76)
+        return;
+    for (i = 0; i < w->nheroes; i++) /* a save of before jails: the hero may be on the map */
+        if (!w->heroes[i].gone && w->heroes[i].st.id == (unsigned)id)
+            return;
+    herostats_new(&st, (unsigned)id, &w->seed);
+    herostats_from_mp2(&st, b, hero_mp2_jail_race(b), 1, &w->seed);
+    st.modes &= (uint8_t)~HM_JAIL;
+    if (st.modes & HM_CUSTOM)
+        w->taken[st.portrait] |= HP_PORTRAIT_SHOWN;
+    if (army_is_empty(&st.army))
+        army_hero_minimal(&st.army, st.race);
+    if ((i = world_place_hero(w, &st, h->color, tile)) >= 0) {
+        r->event = AE_PRISONER;
+        r->event_arg = i;
+        note_changed(r, tile);
+    }
+}
+
+/* ActionToBarrier: a barrier whose tent the kingdom visited dissolves. AV 0 dissolves, 1 stays. */
+static void visit_barrier(World *w, ActionResult *r, unsigned type, int tile)
+{
+    TileMeta *t = tilestate_get(w, tile);
+    const Kingdom *k = kingdom_of(w, hero_of(w, r));
+    const char *title = action_object_name(type);
+    if (t && (k->visited_tents & 1u << t->m0)) {
+        snd(msg(r, type, 0, title,
+                "A magical barrier stands tall before you, blocking your way. Runes on the arch read,\n\"Speak the key and you may pass.\"\nAs you speak the magic word, the glowing barrier dissolves into nothingness."),
+            ASND_EXPERIENCE, MUS_UNUSED);
+        r->sound = ASND_KILLFADE;
+        remove_object(w, r, tile, type);
+    } else {
+        msg(r, type, 1, title,
+            "A magical barrier stands tall before you, blocking your way. Runes on the arch read,\n\"Speak the key and you may pass.\"\nYou speak, and nothing happens.");
+    }
+}
+
+/* ActionToTravellersTent: the kingdom learns the word of the barriers of the tent's colour. */
+static void visit_tent(World *w, ActionResult *r, unsigned type, int tile)
+{
+    static const char *const names[9] = { "None", "Aqua", "Blue", "Brown", "Gold", "Green", "Orange", "Purple", "Red" };
+    TileMeta *t = tilestate_get(w, tile);
+    unsigned c = t && t->m0 < 9 ? t->m0 : 0;
+    char title[48];
+    scopy(title, sizeof title, action_object_name(type));
+    sappend(title, sizeof title, " (");
+    sappend(title, sizeof title, names[c]);
+    sappend(title, sizeof title, ")");
+    snd(msg(r, type, 0, title,
+            "You enter the tent and see an old woman gazing into a magic gem. She looks up and says,\n\"In my travels, I have learned much in the way of arcane magic. A great oracle taught me his skill. I have the answer you seek.\""),
+        ASND_EXPERIENCE, MUS_UNUSED);
+    kingdom_of(w, hero_of(w, r))->visited_tents |= (uint16_t)(1u << c);
+}
+
 /* ---- monsters ---- */
 
 static void destroy_monster(World *w, ActionResult *r, int tile)
@@ -1941,6 +2322,7 @@ static void clear_output(ActionResult *r)
     memset(r->res_delta, 0, sizeof r->res_delta);
     r->hero_changed = 0;
     r->object_gone = 0;
+    r->hero_lost = 0;
     r->sound = ASND_NONE;
 }
 
@@ -2056,8 +2438,19 @@ int action_visit(World *w, int hero, int tile, ActionResult *r)
     case OBJ_HUT_OF_MAGI: visit_hut_magi(w, r, type, tile); break;
     case OBJ_EYE_OF_MAGI: msg(r, type, 0, action_object_name(type), "This eye seems to be intently studying its surroundings."); break;
     case OBJ_MAGELLANS_MAPS: visit_magellan(w, r, type, tile); break;
-    /* TODO: OBJ_EVENT, OBJ_DAEMON_CAVE, OBJ_STONE_LITHS, OBJ_WHIRLPOOL, OBJ_SPHINX,
-     * OBJ_ALCHEMIST_TOWER, OBJ_SIRENS, OBJ_JAIL, OBJ_BARRIER, OBJ_TRAVELLER_TENT. */
+    case OBJ_EVENT:
+        if (!visit_event(w, r, tile))
+            return 0;
+        break;
+    case OBJ_STONE_LITHS:
+    case OBJ_WHIRLPOOL: visit_teleport(w, r, type, tile); break;
+    case OBJ_DAEMON_CAVE: visit_daemon_cave(w, r, type, tile); break;
+    case OBJ_SPHINX: visit_sphinx(w, r, type, tile); break;
+    case OBJ_ALCHEMIST_TOWER: visit_alchemist(w, r, type); break;
+    case OBJ_SIRENS: visit_sirens(w, r, type, tile); break;
+    case OBJ_JAIL: visit_jail(w, r, type, tile); break;
+    case OBJ_BARRIER: visit_barrier(w, r, type, tile); break;
+    case OBJ_TRAVELLER_TENT: visit_tent(w, r, type, tile); break;
     default:
         return 0;
     }
@@ -2242,8 +2635,119 @@ int action_answer(World *w, ActionResult *r, int choice)
             r->event = AE_MAGELLAN;
         }
         break;
+    case P_DAEMON:
+        if (!choice || !t)
+            break; /* Outcome::Ignore */
+        if (!t->m2) { /* nothing valuable left */
+            snd(msg(r, type, 1, title, "Except for evidence of a terrible battle, the cave is empty."), ASND_NONE, MUS_DEMONCAVE);
+            visit_set(w, r->hero, tile, type, 1);
+            break;
+        }
+        snd(ask(r, AQ_YES_NO, P_DAEMON_SERVANTS, type, 2, title,
+                "You find a powerful and grotesque Demon in the cave. \"Today,\" it rasps, \"you will fight and surely die. But I will give you a choice of deaths. You may fight me, or you may fight my servants. Do you prefer to fight my servants?\""),
+            ASND_NONE, MUS_DEMONCAVE);
+        break;
+    case P_DAEMON_SERVANTS:
+        if (!t)
+            break;
+        if (choice) { /* Army( tile ): 4 x 2 Earth Elementals */
+            static const uint8_t m[5] = { MON_EARTH_ELEMENT, MON_EARTH_ELEMENT, MON_EARTH_ELEMENT, MON_EARTH_ELEMENT, 0 };
+            static const uint16_t c[5] = { 2, 2, 2, 2, 0 };
+            Army a;
+            army_set(&a, m, c);
+            visit_set(w, r->hero, tile, type, 1); /* now: a hero who loses is gone (his kingdom knows it all the same) */
+            start_battle(r, P_DAEMON_BATTLE, &a, tile);
+        } else {
+            daemon_bonus(w, r, type, tile, t);
+        }
+        break;
+    case P_DAEMON_PAY:
+        if (choice && t) {
+            int32_t f[RS_COUNT] = { 0 };
+            f[RS_GOLD] = (int32_t)t->m1;
+            pay(w, r, f);
+        } else {
+            hero_dies(r);
+        }
+        daemon_done(w, r, tile, type);
+        break;
+    case P_SPHINX:
+        if (choice && t && t->m0) {
+            unsigned size;
+            const uint8_t *b = tilestate_block(w, tile, &size);
+            char text[ACT_TEXT];
+            if (!b || size < SPHINX_BLOCK_MIN)
+                break;
+            scopy(text, sizeof text, "The Sphinx asks you the following riddle:\n\n'");
+            if (memchr(b + SPHINX_RIDDLE, 0, size - SPHINX_RIDDLE))
+                sappend(text, sizeof text, (const char *)b + SPHINX_RIDDLE);
+            sappend(text, sizeof text, "'\n\nYour answer?");
+            snd(ask(r, AQ_TEXT, P_SPHINX_ANSWER, type, 2, title, text), ASND_NONE, MUS_ARABIAN);
+        }
+        break;
+    case P_ALCHEMIST:
+        if (choice) {
+            int32_t f[RS_COUNT] = { 0 };
+            f[RS_GOLD] = ALCHEMIST_GOLD;
+            if (kingdom_can_pay(kingdom_of(w, h), f)) {
+                int i;
+                pay(w, r, f);
+                for (i = 0; i < HERO_ARTIFACTS; i++)
+                    if (cursed(h->st.artifacts[i]))
+                        h->st.artifacts[i] = ART_UNKNOWN;
+                r->hero_changed = 1;
+                snd(msg(r, type, 2, title,
+                        r->pend_a == 1 ? "After you consent to pay the requested amount of gold, the alchemist grabs the cursed artifact and throws it into his magical cauldron."
+                                       : "After you consent to pay the requested amount of gold, the alchemist grabs all cursed artifacts and throws them into his magical cauldron."),
+                    ASND_GOODLUCK, MUS_UNUSED);
+            } else {
+                msg(r, type, 3, title, "You hear a voice from behind the locked door, \"You don't have enough gold to pay for my services.\"");
+            }
+        }
+        break;
     default:
         break;
+    }
+    return 1;
+}
+
+int action_answer_text(World *w, ActionResult *r, const char *text)
+{
+    unsigned type = r->pend_type, size;
+    int tile = r->tile;
+    TileMeta *t = tilestate_get(w, tile);
+    const uint8_t *b = tilestate_block(w, tile, &size);
+    const char *title = action_object_name(type);
+
+    if (r->pend != P_SPHINX_ANSWER || r->q.kind != AQ_TEXT)
+        return 0;
+    clear_output(r);
+    r->pend = P_NONE;
+    if (!t || !t->m0 || !b || size < SPHINX_BLOCK_MIN)
+        return 1;
+    if (!sphinx_correct(b, text ? text : "")) {
+        snd(msg(r, type, 3, title,
+                "\"You guessed incorrectly,\" the Sphinx says, smiling. The Sphinx swipes at you with a paw, knocking you to the ground. Another blow makes the world go black, and you know no more."),
+            ASND_NONE, MUS_ARABIAN);
+        hero_dies(r);
+    } else {
+        ActMessage *m = snd(msg(r, type, 4, title,
+                                "Looking somewhat disappointed, the Sphinx sighs. \"You've answered my riddle so here's your reward. Now begone.\""),
+                            ASND_NONE, MUS_ARABIAN);
+        int32_t f[RS_COUNT];
+        unsigned art = (b[29] | (unsigned)b[30] << 8) + 1u;
+        int rs;
+        for (rs = 0; rs < RS_COUNT; rs++)
+            f[rs] = (int32_t)((uint32_t)b[1 + 4 * rs] | (uint32_t)b[2 + 4 * rs] << 8 | (uint32_t)b[3 + 4 * rs] << 16 |
+                              (uint32_t)b[4 + 4 * rs] << 24);
+        reward_funds(m, f);
+        add_funds(w, r, f);
+        if (artifact_is_valid(art)) {
+            reward(m, AR_ARTIFACT, art, 0, 0);
+            pickup_artifact(w, r, art);
+        }
+        t->m0 = 0; /* MapSphinx::reset */
+        visit_set(w, r->hero, tile, type, 1);
     }
     return 1;
 }
@@ -2371,6 +2875,13 @@ int action_battle_done(World *w, ActionResult *r, int won, const Army *left)
     case P_CASTLE_BATTLE:
         if (won && castle >= 0) /* captureCastle */
             action_capture(w, world_index(w, w->castles[castle].x, w->castles[castle].y), h->color, r);
+        break;
+    case P_DAEMON_BATTLE:
+        if (won) { /* the cache: always 2500 gold */
+            reward(msg(r, type, 8, title, "Upon defeating the daemon's servants, you find a hidden cache with 2500 gold."), AR_RESOURCE, RS_GOLD, 2500, 0);
+            add_gold(w, r, 2500);
+        }
+        tilemeta_reset(t);
         break;
     case P_HERO_BATTLE:
     default:

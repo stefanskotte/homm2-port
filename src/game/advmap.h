@@ -68,6 +68,21 @@ int advmap_can_disembark(const World *w, int hero, int tile);
 
 /* Move hero i to tile (types, hero_at, under, x, y), as Heroes::Move2Dest does. */
 void advmap_move_hero(World *w, int i, int tile);
+/* World::GetTeleportEndPoints / GetWhirlpoolEndPoints: where a hero comes out of the stone liths
+ * or whirlpool (type OBJ_STONE_LITHS / OBJ_WHIRLPOOL) on tile: the others of the same sprite
+ * (stone liths: on land or water as this one; a whirlpool: another whirlpool object) that nobody
+ * stands on. Returns how many, at most max, in map order. */
+int advmap_teleport_ends(const World *w, int tile, unsigned type, int32_t *out, int max);
+/* The same from a list made once (the map's stone liths and whirlpools do not change): every
+ * tile with a part of either (World::_allTeleports / _allWhirlpools), at most max. */
+typedef struct AdvTeleport {
+    int32_t tile;
+    uint16_t type; /* OBJ_STONE_LITHS or OBJ_WHIRLPOOL */
+    uint8_t icn, index, water;
+    uint32_t uid;
+} AdvTeleport;
+int advmap_teleports(const World *w, AdvTeleport *out, int max);
+int advmap_teleport_ends_in(const World *w, const AdvTeleport *list, int n, int tile, int32_t *out, int max);
 
 /* --- puzzle --- */
 
