@@ -63,7 +63,8 @@ enum {
     BS_PHASE_BOOK,   /* the spell book is open */
     BS_PHASE_HERO,   /* the hero dialog (or the surrender offer) is open */
     BS_PHASE_SPELL,  /* a human turn, choosing the target of a spell */
-    BS_PHASE_OPTIONS /* the battle options dialog is open */
+    BS_PHASE_OPTIONS,/* the battle options dialog is open */
+    BS_PHASE_INFO    /* a troop's info window is open */
 };
 
 /* Test hook: called every frame; may fill *in with one input event and return 1 (it is

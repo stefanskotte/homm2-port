@@ -640,6 +640,8 @@ uint32_t u_apply_damage_raw(Battle *b, int ui, uint32_t dmg)
         u->hp = 0;
     else
         u->hp -= dmg < u->hp ? dmg : u->hp;
+    if ((u->modes & BU_MIRROR_OWNER) && u->count == 0 && u->mirror >= 0 && b->u[(int)u->mirror].count)
+        u_apply_damage_raw(b, u->mirror, 1); /* the image goes with its owner */
     return killed;
 }
 
@@ -697,6 +699,8 @@ unsigned battle_unit_speed(const Battle *b, int unit) { return u_speed2(&b->u[un
 unsigned battle_unit_attack(const Battle *b, int unit) { return u_attack(b, &b->u[unit]); }
 unsigned battle_unit_defense(const Battle *b, int unit) { return u_defense(b, &b->u[unit]); }
 int battle_unit_flying(const Battle *b, int unit) { return u_flying(&b->u[unit]); }
+int battle_unit_morale(const Battle *b, int unit) { return u_morale(b, &b->u[unit]); }
+int battle_unit_luck(const Battle *b, int unit) { return u_luck(b, &b->u[unit]); }
 
 unsigned battle_unit_top_hp(const Battle *b, int unit)
 {

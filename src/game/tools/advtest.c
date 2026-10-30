@@ -391,7 +391,7 @@ static void test_spells(World *w, int hi)
         CHECK(!advspell_can_cast(w, NULL, hi, SPELL_SETFGUARDIAN, why, sizeof why) && strstr(why, "already at least as many"), "guardian again: %s", why);
         /* another colour's hero attacks it */
         for (o = 0; o < w->nheroes; o++)
-            if (!w->heroes[o].gone && w->heroes[o].color != h->color && w->heroes[o].color < 6)
+            if (!w->heroes[o].gone && w->heroes[o].color < 6 && !world_friends(w, h->color, w->heroes[o].color))
                 other = o;
         for (k = 0; k < 8 && other >= 0; k++) /* the caster steps off the mine for the visitor */
             if (free_land(w, step(w, t, dirs[k]))) {
@@ -549,9 +549,9 @@ static unsigned vlen(uint32_t v) /* bytes of a save.c variable-length number */
     return n;
 }
 
-/* The kingdoms' visited tents as versions before 7 wrote them (u8, not u16): the 'K' section
- * after the header and 'G' (save.c's layouts). Returns the bytes removed (6), 0 if the layout
- * is not the expected one. */
+/* The kingdoms as versions before 7 wrote them (the visited tents u8, not u16; no handicap):
+ * the 'K' section after the header and 'G' (save.c's layouts). Returns the bytes removed (12),
+ * 0 if the layout is not the expected one. */
 static uint32_t old_tents(uint8_t *b, uint32_t n)
 {
     uint32_t p = 7, k;
@@ -565,11 +565,13 @@ static uint32_t old_tents(uint8_t *b, uint32_t n)
     if (p >= n || b[p] != 'K')
         return 0;
     p++;
-    for (k = 0; k < 6; k++, p += 39) { /* u8 x 6, tents, u8 recruit[2], u32 res[7], i16 focus */
+    for (k = 0; k < 6; k++, p += 39) { /* u8 x 6, tents, u8 recruit[2], u32 res[7], i16 focus, u8 handicap */
         memmove(b + p + 6, b + p + 7, n - (p + 7)); /* the high byte goes */
         n--;
+        memmove(b + p + 39, b + p + 40, n - (p + 40)); /* and the handicap (version 8) */
+        n--;
     }
-    return 6;
+    return 12;
 }
 
 /* The same save as version 3 wrote it (no 'A' before the end): it loads, with the state the map

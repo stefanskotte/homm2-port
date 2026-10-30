@@ -37,7 +37,19 @@ void kingdom_start_resources(Kingdom *k, int difficulty, int is_ai)
     for (i = 0; i < 6; i++)
         k->res[i] = s[i + 1]; /* Cost order after gold = RS order */
     k->res[RS_GOLD] = s[0];
-    /* TODO: getHandicapDependentIncome for human players with a handicap. */
+    kingdom_handicap(k->handicap, k->res);
+}
+
+void kingdom_handicap(int handicap, int32_t res[RS_COUNT])
+{
+    int32_t pct = handicap == HANDICAP_MILD ? 85 : handicap == HANDICAP_SEVERE ? 70 : 100;
+    int i;
+
+    for (i = 0; pct < 100 && i < RS_COUNT; i++) {
+        int32_t v = (res[i] * pct + 99) / 100;
+        if (v < res[i])
+            res[i] = v;
+    }
 }
 
 int32_t mine_income(int rs)
@@ -133,6 +145,7 @@ void kingdom_income(const Kingdom *k, const Castle *cs, int n, const uint8_t min
         if (k->difficulty == DIFF_EASY)
             out[RS_GOLD] += -(out[RS_GOLD] / 4);
     }
+    kingdom_handicap(k->handicap, out);
 }
 
 int kingdom_can_pay(const Kingdom *k, const int32_t cost[RS_COUNT])

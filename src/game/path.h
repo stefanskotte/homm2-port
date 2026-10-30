@@ -27,6 +27,7 @@ typedef struct {
     int32_t start;
     uint32_t start_points, max_points;
     uint8_t color, skill;
+    uint8_t allies;    /* the colour's allies (their heroes and castle entrances are closed) */
 } Pathfinder;
 
 int path_init(Pathfinder *pf, const World *w);

@@ -618,7 +618,7 @@ static void visit_object_resource(World *w, ActionResult *r, unsigned type, int 
         add_funds(w, r, f);
     }
     tilemeta_reset(t);
-    visit_set(w, r->hero, tile, type, 1); /* setVisitedForAllies */
+    visit_set_allies(w, r->hero, tile, type);
 }
 
 /* ActionToSkeleton. AV 0 artifact, 1 gold (full bag), 2 nothing. */
@@ -769,7 +769,7 @@ static void visit_witchs_hut(World *w, ActionResult *r, unsigned type, int tile)
                     "As you approach, she turns and speaks.\n\"You already know that which I would teach you. I can help you no further.\"");
             msg(r, type, 2, action_object_name(type), text);
         } else {
-            herostats_add_skill(&h->st, sk, SKL_BASIC); /* TODO: Scouting reveals the fog around the hero */
+            herostats_add_skill(&h->st, sk, SKL_BASIC); /* (Scouting: the caller scouts after the visit) */
             r->hero_changed = 1;
             sappend(text, sizeof text,
                     "An ancient and immortal witch living in a hut with bird's legs for stilts teaches you %{skill} for her own inscrutable purposes.");
@@ -1234,8 +1234,8 @@ static void capture_object(World *w, ActionResult *r, unsigned type, int tile)
 static void visit_capture(World *w, ActionResult *r, unsigned type, int tile)
 {
     const AdvGuard *g;
-    if (action_owner(w, tile) == hero_of(w, r)->color)
-        return; /* isFriends: already ours */
+    if (world_friends(w, hero_of(w, r)->color, action_owner(w, tile)))
+        return; /* isFriends: ours or an ally's */
     /* isCaptureObjectProtected: on MP2 maps only the Haunt and Set Guardian spells put guards on
      * mines. The battle comes at once, the capture after it. */
     if (type == OBJ_MINE && (g = advmap_guard(w, tile)) != NULL && g->count) {
@@ -2340,6 +2340,17 @@ int action_visit(World *w, int hero, int tile, ActionResult *r)
         advmap_disembark(w, hero, tile, r);
         return 1;
     }
+    if (type == OBJ_HERO || type == OBJ_CASTLE) { /* "not allowed to meet / visit the allied ..." */
+        uint8_t hc = w->heroes[hero].color, oc = C_NONE;
+        if (type == OBJ_HERO && w->hero_at[tile])
+            oc = w->heroes[w->hero_at[tile] - 1].color;
+        else if (type == OBJ_CASTLE) {
+            int k = castle_find_entrance(w->castles, w->ncastles, OBJ_CASTLE, tile % w->map.w, tile / w->map.w);
+            oc = k >= 0 ? w->castles[k].color : (uint8_t)C_NONE;
+        }
+        if (oc != hc && world_friends(w, hc, oc))
+            return 0;
+    }
     switch (type) {
     case OBJ_MONSTER: visit_monster(w, r, tile); break;
     case OBJ_CASTLE: visit_castle(w, r, tile); break;
@@ -2631,7 +2642,7 @@ int action_answer(World *w, ActionResult *r, int choice)
             int32_t f[RS_COUNT] = { 0 };
             f[RS_GOLD] = MAGELLAN_GOLD;
             pay(w, r, f);
-            visit_set(w, r->hero, tile, type, 1);
+            visit_set_allies(w, r->hero, tile, type);
             r->event = AE_MAGELLAN;
         }
         break;

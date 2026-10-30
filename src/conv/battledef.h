@@ -14,7 +14,8 @@
  *   *MSL        the missiles of the shooters
  *   battle_fx_icn(0..)  the spell effects, MORALEG/B, CLOUDLUK, EXPMRL (the rainbow), LICHCLOD,
  *               the spell book (BOOK, SPELLS) and the hero / surrender dialogs (VGENBKG, VIEWGEN,
- *               SURDRBKG, SURRENDR; the hero portraits are the castle step's PORT*), the
+ *               SURDRBKG, SURRENDR; the hero portraits are the castle step's PORT*), the troop
+ *               info window's spell icons (SPELLINL; its VIEWARMY is the hero screen's), the
  *               sieges (CASTLE*, CASTBKG*, MOATWHOL, CATAPULT, BOULDER, SMALCLOD)
  *
  * Each monster's battle sprites and animation table go to <ICN>.mon (e.g. PEASANT.mon):

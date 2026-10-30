@@ -55,8 +55,23 @@ static inline unsigned tile_info(Pathfinder *pf, const World *w, int32_t i)
     return t != TILE_UNKNOWN ? t : tile_info_make(pf, w, i);
 }
 
-static __attribute__((noinline)) int can_step(const World *w, int32_t from, int32_t to, unsigned d)
+/* Tile::isPassableFrom(.., heroColor): an ally's hero and its castle entrance are closed */
+static int allied_tile(const Pathfinder *pf, const World *w, int32_t to)
 {
+    unsigned t = w->types[to];
+    if (t == OBJ_HERO && w->hero_at[to])
+        return pf->allies >> w->heroes[w->hero_at[to] - 1].color & 1;
+    if (t == OBJ_CASTLE) {
+        int k = castle_find_entrance(w->castles, w->ncastles, OBJ_CASTLE, to % w->map.w, to / w->map.w);
+        return k >= 0 && w->castles[k].color < 6 && (pf->allies >> w->castles[k].color & 1);
+    }
+    return 0;
+}
+
+static __attribute__((noinline)) int can_step(const Pathfinder *pf, const World *w, int32_t from, int32_t to, unsigned d)
+{
+    if (pf->allies && allied_tile(pf, w, to))
+        return 0;
     return pass_can_move_to(&w->map, w->pass, w->types, from, to, d);
 }
 
@@ -221,7 +236,7 @@ static int search_run(Pathfinder *pf, const World *w, size_t limit)
                 nn = &pf->nodes[to];
                 if (nn->from != -1 && nn->cost <= ccost + p)
                     continue;
-                if (!can_step(w, cur, to, neighbours[k]))
+                if (!can_step(pf, w, cur, to, neighbours[k]))
                     continue;
                 nn->from = cur;
                 nn->cost = ccost + p;
@@ -267,6 +282,7 @@ static void search_for(Pathfinder *pf, const World *w, const Hero *h)
     pf->start_points = h->move_points;
     pf->max_points = max;
     pf->color = h->color;
+    pf->allies = (uint8_t)(h->color < 6 ? w->cond.friends[h->color] & ~(1u << h->color) : 0);
     pf->skill = skill;
     search_begin(pf, w);
 }

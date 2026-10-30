@@ -668,6 +668,38 @@ static void summon(int u)
     bgfx_unit_fx_off(u);
 }
 
+/* redrawActionMirrorImageSpell: the image (unseen until now) slides out of the original to its
+ * place, 5 pixels per BATTLE_SPELL_DELAY */
+static void mirror_image(int owner, int image)
+{
+    WORD ox, oy, ix, iy;
+    LONG dx, dy, d2, len = 0, steps, k = 0;
+    ULONG t0;
+    bgfx_cell_pos(bs_bt->u[owner].head, &ox, &oy);
+    bgfx_cell_pos(bs_bt->u[image].head, &ix, &iy);
+    dx = ox - ix;
+    dy = oy - iy;
+    d2 = dx * dx + dy * dy;
+    while ((len + 1) * (len + 1) <= d2)
+        len++;
+    steps = len / 5 > 0 ? len / 5 : 1;
+    bgfx_unit_hide_count(image, TRUE);
+    bgfx_unit_shift(image, (int)dx, (int)dy);
+    bgfx_unit_fx_off(image); /* SetCustomAlpha( 255 ) */
+    bs_snd(M82_MIRRORIM, SFX_PRI_HIGH);
+    t0 = bgfx_time();
+    while (k < steps) {
+        k = due(t0, D_SPELL);
+        if (k > steps)
+            k = steps;
+        bgfx_unit_shift(image, (int)(dx * (steps - k) / steps), (int)(dy * (steps - k) / steps));
+        bs_frames(1);
+    }
+    bgfx_unit_shift(image, 0, 0);
+    bgfx_unit_hide_count(image, FALSE);
+    bs_status_top("The mirror image is created.");
+}
+
 /* _redrawActionBloodLustSpell: red flushes over the unit and away */
 static void bloodlust(int u)
 {
@@ -904,7 +936,7 @@ int bs_animate_spell(const BattleEvents *ev, int i)
 {
     const BattleEvent *e = &ev->ev[i];
     int spell = e->a, dst = e->b, side = e->side, caster = e->unit, j, last = i, first = -1, nv = 0;
-    int victims[BATTLE_MAX_UNITS], tele_to = -1, summoned = -1, nquake = 0;
+    int victims[BATTLE_MAX_UNITS], tele_to = -1, summoned = -1, nquake = 0, mirrored = -1;
     const BattleEvent *quake[BGFX_SIEGE_PARTS];
     BOOL hero = caster < 0, mass = (si(spell)->flags & SPF_NOFOCUS) != 0, down = FALSE;
     const char *icn;
@@ -926,6 +958,7 @@ int bs_animate_spell(const BattleEvents *ev, int i)
             tele_to = f->a;
         } else if (f->type == BE_SUMMON) {
             summoned = f->unit;
+            mirrored = f->target; /* Mirror Image: the original */
         } else if (!(f->type == BE_RESIST || f->type == BE_SPELL_APPLY || (f->type == BE_DAMAGE && f->target < 0)))
             break;
         last = j;
@@ -1031,6 +1064,10 @@ int bs_animate_spell(const BattleEvents *ev, int i)
             case SPELL_SUMMONEELEMENT: case SPELL_SUMMONAELEMENT: case SPELL_SUMMONFELEMENT: case SPELL_SUMMONWELEMENT:
                 summon(first);
                 break;
+            case SPELL_MIRRORIMAGE:
+                if (summoned >= 0 && mirrored >= 0)
+                    mirror_image(mirrored, summoned);
+                break;
             case SPELL_TELEPORT:
                 if (tele_to >= 0)
                     teleport(first, tele_to);
@@ -1042,6 +1079,8 @@ int bs_animate_spell(const BattleEvents *ev, int i)
     } else if (first < 0 && !mass && spell != SPELL_FIREBALL && spell != SPELL_FIREBLAST && spell != SPELL_METEORSHOWER &&
                spell != SPELL_COLDRING)
         bs_snd(bs_spell_sound(spell), SFX_PRI_HIGH); /* nobody to show it on: the sound only */
+    if (spell == SPELL_MIRRORIMAGE && summoned < 0)
+        bs_status_top("Spell failed!"); /* no room for the image */
     if (hero) {
         bgfx_hero_anim(side, mass ? BGFX_HERO_CAST_MASS_RETURN : down ? BGFX_HERO_CAST_DOWN_RETURN : BGFX_HERO_CAST_UP_RETURN);
         wait_hero(side);

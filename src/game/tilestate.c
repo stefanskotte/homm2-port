@@ -675,9 +675,8 @@ static void list_remove_if(VisitList *l, int (*pred)(unsigned))
     l->n = n;
 }
 
-void visit_set(World *w, int hero, int tile, unsigned type, int global)
+static void mark(World *w, VisitList *l, int tile, unsigned type)
 {
-    VisitList *l = visits(w, hero, global);
     const MapPart *mp = main_part(w, tile);
     uint32_t uid = mp ? mp->uid : 0;
     int x0 = tile % w->map.w, y0 = tile / w->map.w, dx, dy;
@@ -697,6 +696,22 @@ void visit_set(World *w, int hero, int tile, unsigned type, int global)
             if (type_under(w, j) == type && p && p->uid == uid)
                 list_add(l, j, type);
         }
+}
+
+void visit_set(World *w, int hero, int tile, unsigned type, int global)
+{
+    mark(w, visits(w, hero, global), tile, type);
+}
+
+void visit_set_allies(World *w, int hero, int tile, unsigned type)
+{
+    TileState *s = tilestate_of(w);
+    int c;
+    if (!s || hero < 0 || hero >= w->nheroes)
+        return;
+    for (c = 0; c < 6; c++)
+        if (world_friends(w, w->heroes[hero].color, (unsigned)c))
+            mark(w, &s->kingdom_visits[c], tile, type);
 }
 
 int visit_is(const World *w, int hero, int tile, unsigned type, int global)

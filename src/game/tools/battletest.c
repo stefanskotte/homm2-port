@@ -271,6 +271,22 @@ static void setup_mages(HeroStats *a, HeroStats *d)
     d->spell_points = (uint16_t)herostats_max_spell_points(d);
 }
 
+static void setup_mirror(HeroStats *a, HeroStats *d)
+{
+    static const unsigned spa[] = { SPELL_MIRRORIMAGE, SPELL_HASTE, SPELL_ARROW, 0 };
+    static const unsigned spd[] = { SPELL_MIRRORIMAGE, SPELL_FIREBALL, SPELL_COLDRAY, SPELL_BLESS, 0 };
+    a->power = 6;
+    a->knowledge = 15;
+    d->power = 6;
+    d->knowledge = 15;
+    hero_learn(a, spa);
+    hero_learn(d, spd);
+    herostats_add_skill(a, SK_EAGLE_EYE, SKL_EXPERT);
+    herostats_add_skill(d, SK_EAGLE_EYE, SKL_EXPERT);
+    a->spell_points = (uint16_t)herostats_max_spell_points(a);
+    d->spell_points = (uint16_t)herostats_max_spell_points(d);
+}
+
 static void setup_necro(HeroStats *a, HeroStats *d)
 {
     static const unsigned sp[] = { SPELL_ANIMATEDEAD, SPELL_CURSE, SPELL_DEATHRIPPLE, 0 };
@@ -298,6 +314,8 @@ static const Matchup matchups[] = {
       HERO_MYRA, HERO_ARIE, setup_mages, G_DIRT },
     { "Necromancer hero vs 80 Peasants (necromancy)", "Skeleton:30,Zombie:10,Lich:2", "Peasant:80", HERO_SANDRO, 0, setup_necro,
       G_SWAMP },
+    { "Sorceress vs Wizard (Mirror Image, Eagle Eye)", "Archer:30,Elf:20,Druid:8,Unicorn:4", "Ranger:25,Dwarf:20,Mage:6,Roc:5",
+      HERO_ARIE, HERO_MYRA, setup_mirror, G_GRASS },
     { "Mixed big armies", "Titan:2,Archmage:5,Giant:3,Steel Golem:20,Roc:8", "Bone Dragon:2,Power Lich:6,Vampire Lord:10,Royal Mummy:15,Mutant Zombie:20",
       0, 0, NULL, G_WASTELAND },
 };
@@ -307,6 +325,37 @@ typedef struct {
     unsigned long rounds, cmds;
     unsigned long left[2];
 } Stats;
+
+static unsigned long mirror_bad, mirrors_made, spells_learned;
+
+/* Mirror Image links: an owner (alive, CAP_MIRROROWNER) and its image point at each other; an
+ * image on the board has a living owner. */
+static void check_mirrors(const Battle *b)
+{
+    int i;
+
+    for (i = 0; i < b->nunits; i++) {
+        const BattleUnit *u = &b->u[i], *m;
+        if (u->modes & BU_MIRROR_OWNER) {
+            m = u->mirror >= 0 ? &b->u[(int)u->mirror] : NULL;
+            if (!u->count || !m || m->mirror != i || !(m->modes & BU_MIRROR_IMAGE) || !m->count) {
+                if (mirror_bad++ < 5)
+                    printf("  BAD mirror owner %d (mirror %d)\n", i, u->mirror);
+            }
+        }
+        if ((u->modes & BU_MIRROR_IMAGE) && u->count) {
+            m = u->mirror >= 0 ? &b->u[(int)u->mirror] : NULL;
+            if (!m || !m->count || m->mirror != i || !(m->modes & BU_MIRROR_OWNER) || b->at[(int)u->head] != i) {
+                if (mirror_bad++ < 5)
+                    printf("  BAD mirror image %d (owner %d)\n", i, u->mirror);
+            }
+        }
+        if ((u->modes & BU_MIRROR_IMAGE) && !u->count && u->head >= 0 && b->at[(int)u->head] == i) {
+            if (mirror_bad++ < 5)
+                printf("  BAD dead mirror image %d on the board\n", i);
+        }
+    }
+}
 
 static void run_one(const Battle *proto, Battle *b, BattleResult *r, Stats *st, int log)
 {
@@ -336,9 +385,20 @@ static void run_one(const Battle *proto, Battle *b, BattleResult *r, Stats *st, 
         }
         if (log)
             print_events(b, ev);
+        {
+            int k;
+            for (k = 0; k < ev->n; k++)
+                mirrors_made += ev->ev[k].type == BE_SUMMON && ev->ev[k].target >= 0;
+        }
+        check_mirrors(b);
         n++;
     }
     battle_over(b, r);
+    {
+        int k;
+        for (k = 0; k < 96; k++)
+            spells_learned += r->learned[k / 32] >> (k % 32) & 1;
+    }
     st->wins[r->winner == 0 ? 0 : r->winner == 1 ? 1 : 2]++;
     st->rounds += b->round;
     st->cmds += n;
@@ -1100,5 +1160,6 @@ int main(int argc, char **argv)
                (unsigned long)((unsigned long long)ai_clock * 1000000u / CLOCKS_PER_SEC / ai_calls),
                (unsigned long)((unsigned long long)ai_max * 1000000u / CLOCKS_PER_SEC),
                (unsigned long)(1000000u / CLOCKS_PER_SEC));
-    return 0;
+    printf("Mirror images made %lu, link errors %lu; spells learned by Eagle Eye %lu\n", mirrors_made, mirror_bad, spells_learned);
+    return mirror_bad != 0;
 }

@@ -204,6 +204,8 @@ int spell_targets(Battle *b, int side, unsigned spell, int dst, int roll_resist,
 void spell_apply(Battle *b, int side, unsigned spell, int dst, SpellTarget *t, int n, BattleEvents *ev);
 void spell_apply_unit(Battle *b, int ui, unsigned spell, int hero_side, SpellTarget *t, BattleEvents *ev);
 int spell_summon(Battle *b, int side, unsigned spell, BattleEvents *ev);
+int spell_mirror(Battle *b, int side, int cell, BattleEvents *ev);
+void mirror_destroy(Battle *b, int image, BattleEvents *ev);
 
 /* --- arena (battle.c) --- */
 BattleEvent *ev_add(BattleEvents *ev, unsigned type, int unit);

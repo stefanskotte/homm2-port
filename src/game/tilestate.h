@@ -135,6 +135,8 @@ static inline void tilemeta_reset(TileMeta *t)
 /* Heroes::SetVisited(tile, LOCAL / GLOBAL): marks the tile and every tile within 3 of it that
  * belongs to the same object (same live type and main part uid). type: the tile's object type. */
 void visit_set(World *w, int hero, int tile, unsigned type, int global);
+/* Heroes::setVisitedForAllies: the same (GLOBAL) for the hero's kingdom and its allies. */
+void visit_set_allies(World *w, int hero, int tile, unsigned type);
 /* Heroes::isVisited(tile, type) */
 int visit_is(const World *w, int hero, int tile, unsigned type, int global);
 /* Heroes::isObjectTypeVisited(type, type) */

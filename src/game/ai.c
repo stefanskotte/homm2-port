@@ -269,7 +269,7 @@ static void arrange_for_whirlpool(Army *a)
     a->t[n].count = 1;
 }
 
-static int is_friend_color(const AiCtx *c, uint8_t color) { return color == c->color; } /* no alliances */
+static int is_friend_color(const AiCtx *c, uint8_t color) { return world_friends(c->w, c->color, color); }
 
 static int castle_index_at(const World *w, int32_t tile)
 {
@@ -974,7 +974,7 @@ static int enemy_on_tile(const AiCtx *c, int32_t tile, AiEnemy *e)
     if (type == OBJ_HERO) {
         const Hero *h = &w->heroes[w->hero_at[tile] - 1];
         int cs;
-        if (h->color == c->color || ((h->st.modes & HM_PATROL) && !h->st.patrol_radius))
+        if (is_friend_color(c, h->color) || ((h->st.modes & HM_PATROL) && !h->st.patrol_radius))
             return 0;
         e->tile = tile;
         e->hero = (int16_t)(w->hero_at[tile] - 1);
@@ -993,7 +993,7 @@ static int enemy_on_tile(const AiCtx *c, int32_t tile, AiEnemy *e)
         if (k < 0)
             return 0;
         cs = &w->castles[k];
-        if (cs->color == C_NONE || cs->color == c->color)
+        if (cs->color == C_NONE || is_friend_color(c, cs->color))
             return 0;
         if (!castle_is_castle(cs) && !castle_may_build_castle(cs))
             return 0;
@@ -1095,7 +1095,7 @@ static void castle_safety(AiCtx *c)
         if (cs->color != c->color)
             continue;
         for (j = 0; j < w->ncastles; j++)
-            if (w->castles[j].color != C_NONE && w->castles[j].color != c->color &&
+            if (w->castles[j].color != C_NONE && !is_friend_color(c, w->castles[j].color) &&
                 aipath_approx_dist(w, ct, world_index(w, w->castles[j].x, w->castles[j].y)) <= AI_REGION_TILES)
                 enemy_castles++;
         for (i = 0; i < c->nen; i++)
@@ -1656,6 +1656,8 @@ static int ai_should_visit_castle(AiCtx *c, int hero, int32_t tile, uint32_t str
     cs = &w->castles[k];
     if (cs->color == w->heroes[hero].color)
         return castle_guest(w, cs) < 0;
+    if (world_friends(w, w->heroes[hero].color, cs->color))
+        return 0; /* an ally's */
     return gt_scaled(strength, 10, garrison_strength(w, cs), is_losing(c) ? AI_ADV_DESPERATE : AI_ADV_MEDIUM);
 }
 
@@ -1851,6 +1853,8 @@ static int valid_object(AiCtx *c, int hero, int32_t tile, unsigned type)
         in_castle = oh->under == OBJ_CASTLE;
         if (oh->color == h->color)
             return !c->met[hero][o] && !in_castle;
+        if (world_friends(w, h->color, oh->color))
+            return 0; /* an ally */
         if (in_castle)
             return ai_should_visit_castle(c, hi, tile, hs);
         return gt_scaled(hs, 10, hero_strength(oh), is_losing(c) ? AI_ADV_DESPERATE : AI_ADV_SMALL);
@@ -3172,6 +3176,8 @@ static int visit(AiCtx *c, int hero, int32_t tile)
         break;
     }
     apply_result(c, hero, &r);
+    /* Scouting learned (Witch's Hut, a level-up), a Telescope found: Heroes::Scout */
+    reveal(c, hero, tile_of(w, &w->heroes[hero]), (int)fog_hero_scout_radius(&w->heroes[hero].st));
     if (owner != c->color && tile == tile_of(w, &w->heroes[hero]) && w->heroes[hero].under == OBJ_MINE && action_owner(w, tile) == c->color)
         cast_guardian(c, hero); /* AIToCaptureObject / AIToAbandonedMine */
     action_complete(c, hero, tile);

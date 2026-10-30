@@ -5,8 +5,7 @@
  * (Arena::GetTargetsForSpell, chain lightning, summoning) and battle_arena.cpp
  * (isDisableCastSpell, the graveyard).
  *
- * Earthquake (sieges only) is in battle_siege.c. TODO: Mirror Image (refused), spells from
- * spell scrolls. */
+ * Earthquake (sieges only) is in battle_siege.c. TODO: spells from spell scrolls. */
 #include "battle_int.h"
 
 #include <string.h>
@@ -467,8 +466,10 @@ int spell_disabled(const Battle *b, int side, unsigned spell)
         return 0;
     if (spell == SPELL_EARTHQUAKE)
         return !b->siege.active; /* "That spell will have no effect!" outside a siege */
-    if (spell == SPELL_MIRRORIMAGE)
-        return 1; /* TODO Mirror Image */
+    if (sp_has(spell, SPF_SUMMON) || spell == SPELL_MIRRORIMAGE) {
+        if (b->nunits >= BATTLE_MAX_UNITS)
+            return 1; /* SIMPLIFIED: fheroes2 has no limit */
+    }
     if (sp_has(spell, SPF_SUMMON)) {
         unsigned mon = summon_monster(spell);
         int i;
@@ -685,7 +686,10 @@ static void spell_modes(Battle *b, BattleUnit *u, unsigned spell, unsigned durat
         if (u->disrupt < 255)
             u->disrupt++;
         break;
-    default: break; /* SPELL_MIRRORIMAGE: TODO */
+    case SPELL_MIRRORIMAGE: /* the image comes with spell_mirror */
+        u_add_affection(u, BU_MIRROR_OWNER, duration);
+        break;
+    default: break;
     }
 }
 
@@ -786,4 +790,99 @@ int spell_summon(Battle *b, int side, unsigned spell, BattleEvents *ev)
     unit_put(b, ui);
     ev_add(ev, BE_SUMMON, ui);
     return BATTLE_OK;
+}
+
+/* Board::isValidMirrorImageIndex: where unit ui's image could stand with its head on c */
+static int mirror_pos(const Battle *b, int ui, int c, int *head, int *tail)
+{
+    const BattleUnit *u = &b->u[ui];
+
+    if (!pos_get(b, ui, c, head, tail))
+        return 0;
+    if (*head == u->head || *head == u->tail)
+        return 0;
+    return *tail < 0 || (*tail != u->head && *tail != u->tail);
+}
+
+/* Arena::_applyActionSpellMirrorImage and CreateMirrorImage: the image of the unit on cell
+ * stands on the nearest place within 4 cells (in GetDistanceIndexes order among equals); it
+ * is a new unit of the same stack (count, full health, shots), without its spells. No place:
+ * the spell fails (still cast). */
+int spell_mirror(Battle *b, int side, int cell, BattleEvents *ev)
+{
+    int8_t idx[64];
+    uint8_t dist[64];
+    int ui = b->at[cell], n, i, j, k, h = -1, t = -1, mi;
+    BattleUnit *u, *m;
+
+    if (ui < 0 || b->nunits >= BATTLE_MAX_UNITS)
+        return BATTLE_ERR_INVALID;
+    u = &b->u[ui];
+    n = bd_distance_indexes(u->head, 4, idx);
+    for (i = 0; i < n; i++)
+        dist[i] = (uint8_t)bd_distance(u->head, idx[i]);
+    for (i = 1; i < n; i++) /* std::sort by distance: insertion sort keeps equals in order */
+        for (j = i; j > 0 && dist[j - 1] > dist[j]; j--) {
+            uint8_t d = dist[j];
+            int8_t c = idx[j];
+            dist[j] = dist[j - 1];
+            idx[j] = idx[j - 1];
+            dist[j - 1] = d;
+            idx[j - 1] = c;
+        }
+    for (k = 0; k < n && !mirror_pos(b, ui, idx[k], &h, &t); k++)
+        ;
+    if (k == n)
+        return BATTLE_OK; /* "Spell failed!": no BE_SUMMON follows */
+    {
+        SpellTarget st;
+        st.unit = (int8_t)ui;
+        st.resist = 0;
+        st.damage = st.killed = 0;
+        spell_apply_unit(b, ui, SPELL_MIRRORIMAGE, side, &st, ev); /* TargetsApplySpell */
+    }
+    mi = b->nunits++;
+    m = &b->u[mi];
+    memset(m, 0, sizeof *m);
+    m->monster = u->monster;
+    m->side = u->side;
+    m->slot = NO_SLOT;
+    m->reflect = u->reflect;
+    m->count = m->initial = m->max_count = u->count;
+    m->hp = (uint32_t)u_monster_hp(m) * m->count;
+    m->shots = um(m)->shots;
+    m->modes = BU_MIRROR_IMAGE;
+    m->mirror = (int8_t)ui;
+    u->mirror = (int8_t)mi;
+    m->head = (int8_t)h;
+    m->tail = (int8_t)t;
+    unit_put(b, mi);
+    {
+        BattleEvent *e = ev_add(ev, BE_SUMMON, mi);
+        if (e)
+            e->target = (int8_t)ui;
+    }
+    return BATTLE_OK;
+}
+
+/* Unit::PostKilledAction for a mirror image (or its owner's CAP_MIRROROWNER running out):
+ * it leaves the board without a grave, and its owner can have an image again. */
+void mirror_destroy(Battle *b, int image, BattleEvents *ev)
+{
+    BattleUnit *m = &b->u[image];
+
+    if (m->mirror >= 0 && b->u[(int)m->mirror].mirror == image) {
+        BattleUnit *o = &b->u[(int)m->mirror];
+        o->mirror = -1;
+        u_remove_affection(o, BU_MIRROR_OWNER);
+    }
+    m->mirror = -1;
+    m->count = 0;
+    m->hp = 0;
+    m->aff = 0;
+    m->modes &= ~BU_MAGIC;
+    if (m->head >= 0 && b->at[m->head] == image) {
+        unit_lift(b, image);
+        ev_add(ev, BE_DIED, image);
+    }
 }

@@ -114,6 +114,10 @@ int bs_choose_spell(void);
 /* Arena::DialogBattleHero for side's hero: buttons FALSE for the right-click view (until the
  * right button is let go). Returns 0 cancel, 1 cast, 2 retreat, 3 surrender. */
 int bs_hero_dialog(int side, BOOL buttons);
+/* Dialog::ArmyInfo for battle unit u (alive or in the graveyard): buttons TRUE for the window
+ * with its Exit button (a left click on an own unit), FALSE for the right-click view (until
+ * the right button is let go). */
+void bs_army_info(int u, BOOL buttons);
 /* DialogBattleSurrender: the enemy hero's offer; TRUE if accepted. */
 BOOL bs_surrender_dialog(int side, ULONG cost);
 /* Spell::GetDescription with the hero's figures (getSpellDescription). */

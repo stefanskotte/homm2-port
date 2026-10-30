@@ -32,12 +32,18 @@ typedef struct {
     int32_t res[RS_COUNT];  /* funds */
     int16_t focus;          /* fheroes2 Player::Focus, what the player had selected at the end of
                              * its turn: hero index + 1, -(castle index + 1), 0 none (the UI's) */
+    uint8_t handicap;       /* Player::HandicapStatus (human players only): HANDICAP_* */
 } Kingdom;
+
+/* Player::HandicapStatus: the starting resources and the income are cut to 85% (mild) or 70%
+ * (severe), each rounded up (getHandicapDependentIncome). */
+enum { HANDICAP_NONE, HANDICAP_MILD, HANDICAP_SEVERE };
+void kingdom_handicap(int handicap, int32_t res[RS_COUNT]);
 
 /* Kingdom::clear + Init without the resources: playing, lost_town_days = 7 + 1. */
 void kingdom_init(Kingdom *k, int color, int race, int control);
 
-/* Kingdom::_getKingdomStartingResources (no handicap). Human: easy 10000 gold 30 wood/ore
+/* Kingdom::_getKingdomStartingResources, then k->handicap (set it before). Human: easy 10000 gold 30 wood/ore
  * 10 of the rest, normal 7500/20/5, hard 5000/10/2, expert 2500/5/0, impossible nothing.
  * AI: 7500/20/5 on easy and normal, 10000/30/10 above. Also records difficulty and control. */
 void kingdom_start_resources(Kingdom *k, int difficulty, int is_ai);
@@ -53,7 +59,8 @@ int32_t mine_income(int rs);
  * plus half the castle bonus, impossible +1500 plus the castle bonus (per castle 1000 gold, and
  * for a castle with dwelling 6 and a well a rare resource the kingdom can get and extra gold
  * for warlock and wizard top units), easy -1/4 of the gold income (truncated towards zero as
- * fheroes2's double -> int32 cast). No handicap and campaign awards. */
+ * fheroes2's double -> int32 cast), then k->handicap. No campaign awards (SIMPLIFIED: fheroes2
+ * adds them before the handicap; a campaign has none). */
 void kingdom_income(const Kingdom *k, const Castle *castles, int n, const uint8_t mines[RS_COUNT],
                     int32_t extra_gold, int32_t out[RS_COUNT]);
 

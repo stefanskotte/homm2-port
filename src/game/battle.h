@@ -22,8 +22,7 @@
  * battle_bridge.cpp, battle_board.cpp and castle/captain.cpp; see "sieges" below for what the
  * renderer gets.
  *
- * Not supported yet (TODO): Mirror Image, artifact transfer and Eagle Eye after the battle
- * (the result lists the spells used), spell scrolls. (A captain's mage guild spells are given by
+ * Not supported yet (TODO): Mirror Image, spell scrolls. (A captain's mage guild spells are given by
  * the caller: fight.c trains battle_captain_stats' captain in the castle's guild.) */
 #ifndef H2_BATTLE_H
 #define H2_BATTLE_H
@@ -36,7 +35,7 @@
 #define BATTLE_W 11      /* Board::widthInCells */
 #define BATTLE_H 9       /* Board::heightInCells */
 #define BATTLE_CELLS 99  /* Board::sizeInCells; cell = y * 11 + x, odd rows drawn 22 px further left */
-#define BATTLE_MAX_UNITS 16
+#define BATTLE_MAX_UNITS 24 /* 2 x 5 troops, elementals and mirror images */
 #define BATTLE_MAX_OBSTACLES 8
 #define BATTLE_MAX_PATH 24
 
@@ -63,8 +62,8 @@ enum {
 #define BU_MORALE_BAD      0x00000800u
 #define BU_TOWER           0x00000010u /* CAP_TOWER: a castle tower (BattleSiege.tu[], never on the board) */
 #define BU_SUMMONED        0x00002000u /* CAP_SUMMONELEM */
-#define BU_MIRROR_OWNER    0x00004000u /* CAP_MIRROROWNER (TODO) */
-#define BU_MIRROR_IMAGE    0x00008000u /* CAP_MIRRORIMAGE (TODO) */
+#define BU_MIRROR_OWNER    0x00004000u /* CAP_MIRROROWNER: has a mirror image (mirror), for the spell's duration */
+#define BU_MIRROR_IMAGE    0x00008000u /* CAP_MIRRORIMAGE: the image of unit mirror; any damage destroys it */
 #define BU_BLOODLUST       0x00020000u
 #define BU_BLESS           0x00040000u
 #define BU_HASTE           0x00080000u
@@ -145,6 +144,7 @@ typedef struct {
     uint8_t can_rehire;    /* AI retreat logic: the hero could be hired again (not the last hero
                             * without castles; see AI::BattlePlanner::planUnitTurn) */
     uint32_t gold;         /* the kingdom's gold (surrender must be affordable) */
+    uint8_t at_sea;        /* the hero fights from a boat (Heroes::SHIPMASTER): the Masthead counts */
 } BattleSide;
 
 typedef struct {
@@ -179,7 +179,7 @@ typedef struct {
     uint8_t shots;     /* left */
     uint8_t disrupt;   /* Disrupting Rays applied */
     uint8_t blind_ret; /* _blindRetaliation */
-    int8_t mirror;     /* TODO Mirror Image partner */
+    int8_t mirror;     /* the Mirror Image partner (owner <-> image), -1 none */
     uint32_t modes;    /* BU_* */
     uint32_t aff;      /* modes with a duration (ModesAffected) */
     uint8_t dur[32];   /* duration in rounds per mode bit */
@@ -335,8 +335,10 @@ enum {
     BE_SPELL_APPLY,   /* spell a affects unit (mode, cure: value = HP restored, resurrect:
                        * value2 = creatures raised) */
     BE_TELEPORT,      /* unit moved to head a, tail b by Teleport */
-    BE_SUMMON,        /* unit appears (summoned elemental) */
-    BE_DIED,          /* unit's stack is dead */
+    BE_SUMMON,        /* unit appears: a summoned elemental, or (target >= 0) the mirror image
+                       * of target (it slides out of it) */
+    BE_DIED,          /* unit's stack is dead (a mirror image vanishes: hit, its owner died, or
+                       * the spell ran out) */
     BE_SKIP,          /* unit skips its turn */
     BE_EXPIRE,        /* a spell on unit ran out: value = BU_* mode removed */
     BE_RETREAT,       /* side's hero retreats */
@@ -433,9 +435,10 @@ typedef struct {
     uint16_t raised;         /* Skeletons the winner's Necromancy raises (already in army[w]) */
     uint32_t surrender_gold; /* paid by the surrendering side to the other */
     uint8_t hero_lost[2];    /* the side's hero lost without retreating or surrendering: it is
-                              * gone from the map; its artifacts go to the winning hero (TODO).
-                              * Never set for a captain. */
-    uint32_t used_spells[3]; /* spells cast (Eagle Eye, TODO) */
+                              * gone from the map; its artifacts go to the winning hero
+                              * (fight_transfer_artifacts). Never set for a captain. */
+    uint32_t used_spells[3]; /* spells cast by either side */
+    uint32_t learned[3];     /* spells the winner's Eagle Eye learns (not yet in its book) */
 } BattleResult;
 
 /* --- API --- */
@@ -458,6 +461,8 @@ unsigned battle_unit_speed(const Battle *b, int unit);         /* Unit::GetSpeed
 unsigned battle_unit_attack(const Battle *b, int unit);        /* with hero and spells */
 unsigned battle_unit_defense(const Battle *b, int unit);
 unsigned battle_unit_top_hp(const Battle *b, int unit);        /* hit points of the top creature */
+int battle_unit_morale(const Battle *b, int unit);             /* Unit::GetMorale: -3..3 */
+int battle_unit_luck(const Battle *b, int unit);               /* Unit::GetLuck: -3..3 */
 int battle_unit_flying(const Battle *b, int unit);
 int battle_unit_can_shoot(const Battle *b, int unit);          /* archer with shots, not blocked */
 int battle_unit_at(const Battle *b, int cell);                 /* unit index on a cell, -1 */

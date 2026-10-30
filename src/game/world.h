@@ -84,6 +84,15 @@ typedef struct {
     GameCond cond;             /* gameover.h; set by world_load, fixed by the map (colors aside) */
 } World;
 
+/* Players::isFriends / ColorBase::isFriends: colour b is a or one of a's allies (World.cond.
+ * friends: alliances exist on "defeat the other side" maps and for a LOSS_HERO map's computer
+ * ally). Allies share their sight, never fight, and cannot step on each other's heroes and
+ * castle entrances. */
+static inline int world_friends(const World *w, unsigned a, unsigned b)
+{
+    return a < 6 && b < 6 && (a == b || (w->cond.friends[a] >> b & 1) != 0);
+}
+
 /* The game setup's choices (fheroes2 Players / Game::getDifficulty as the scenario info screen
  * leaves them): the human player's colour (or, hot seat, the human players' colours), each
  * colour's race where the map leaves it random, the game difficulty. */
@@ -95,6 +104,7 @@ typedef struct {
     uint8_t difficulty; /* DIFF_* */
     uint8_t force_race; /* bit per C_*: race[c] even where the map fixes the race (a campaign
                          * bonus, fheroes2 Players::SetPlayerRace) */
+    uint8_t handicap[6];/* HANDICAP_* (kingdom.h) per colour; the human players' only count */
 } WorldSetup;
 
 /* Read the map and place what is on it. expansion: a Price of Loyalty (.MX2) map, which may

@@ -229,6 +229,16 @@ void units_remove_dead(Battle *b, BattleEvents *ev)
             continue;
         u_remove_affection(u, BU_MAGIC);
         u->aff = 0;
+        if (u->mirror >= 0) { /* the owner or its image: the other forgets it */
+            BattleUnit *m = &b->u[(int)u->mirror];
+            if (m->mirror == i) {
+                m->mirror = -1;
+                m->modes &= ~BU_MIRROR_OWNER;
+                m->aff &= ~BU_MIRROR_OWNER;
+            }
+            u->mirror = -1;
+            u->modes &= ~BU_MIRROR_OWNER;
+        }
         if (!(u->modes & BU_MIRROR_IMAGE) && !u_has(u, MF_ELEMENTAL))
             u->grave = ++b->grave_seq;
         unit_lift(b, i);
@@ -315,7 +325,10 @@ static void setup_force(Battle *b, int side, const BattleSide *s)
         m = (int)herostats_skill_value(h, SK_LEADERSHIP) + s->morale_bonus + army_morale_mod(&s->army, h)
             + unique_art_sum(h, morale_arts, 4) - 2 * herostats_has_artifact(h, ART_FIZBIN_MISFORTUNE);
         l = (int)herostats_skill_value(h, SK_LUCK) + s->luck_bonus + unique_art_sum(h, luck_arts, 4);
-        /* TODO Masthead: sea battle morale and luck */
+        if (s->at_sea && herostats_has_artifact(h, ART_MASTHEAD)) { /* SEA_BATTLE_MORALE/LUCK_BOOST */
+            m++;
+            l++;
+        }
         f->morale = (int8_t)(herostats_has_artifact(h, ART_BATTLE_GARB) ? 3 : clamp3(m));
         f->luck = (int8_t)(herostats_has_artifact(h, ART_BATTLE_GARB) ? 3 : clamp3(l));
     } else {
@@ -403,11 +416,12 @@ static void new_round(Battle *b, BattleEvents *ev)
                 u->dur[k]--;
         for (k = 0; k < 32; k++)
             if ((u->aff >> k & 1) && u->dur[k] == 0) {
-                /* TODO Mirror Image: CAP_MIRROROWNER expiring removes the image */
                 u_remove_affection(u, 1u << k);
                 e = ev_add(ev, BE_EXPIRE, i);
                 if (e)
                     e->value = 1u << k;
+                if ((1u << k) == BU_MIRROR_OWNER && u->mirror >= 0)
+                    mirror_destroy(b, u->mirror, ev); /* RedrawActionRemoveMirrorImage */
             }
     }
     /* AI::BattlePlanner::isLimitOfTurnsExceeded bookkeeping */
@@ -1006,8 +1020,6 @@ static int do_cast(Battle *b, const BattleCommand *c, BattleEvents *ev)
     BattleForce *f = &b->f[side];
     BattleEvent *e;
 
-    if (spell == SPELL_MIRRORIMAGE)
-        return BATTLE_ERR_UNSUPPORTED;
     if (!battle_can_cast(b, spell, sp_has(spell, SPF_NOFOCUS) ? -1 : c->cell))
         return BATTLE_ERR_INVALID;
     if (!sp_has(spell, SPF_NOFOCUS) && !bd_valid(c->cell))
@@ -1039,6 +1051,9 @@ static int do_cast(Battle *b, const BattleCommand *c, BattleEvents *ev)
             siege_earthquake(b, side, ev); /* _applyActionSpellEarthquake */
         } else if (sp_has(spell, SPF_SUMMON)) {
             if (spell_summon(b, side, spell, ev) != BATTLE_OK)
+                return BATTLE_ERR_INVALID;
+        } else if (spell == SPELL_MIRRORIMAGE) {
+            if (spell_mirror(b, side, c->cell, ev) != BATTLE_OK)
                 return BATTLE_ERR_INVALID;
         } else {
             SpellTarget t[BATTLE_MAX_UNITS];
@@ -1380,7 +1395,18 @@ int battle_over(const Battle *b, BattleResult *r)
     }
     r->surrender_gold = b->surrender_gold;
     memcpy(r->used_spells, b->used_spells, sizeof r->used_spells);
-    /* TODO Eagle Eye (learn the spells used) and artifact transfer to the winner */
+    /* eagleEyeSkillAction: a hero beating a hero (not a captain) may learn the spells either side
+     * cast, up to level 2 / 3 / 4 by skill level, each with the skill's chance (20 / 30 / 40%).
+     * SIMPLIFIED: in spell id order, not casting order (the rolls fall on other spells); a copy
+     * of the battle's generator, so the result is the same each time it is asked for. */
+    if (w >= 0 && b->f[w].has_hero && b->f[!w].has_hero && !b->f[!w].captain && herostats_has_spell_book(&b->f[w].hero)) {
+        unsigned lvl = herostats_skill_level(&b->f[w].hero, SK_EAGLE_EYE), sp;
+        uint32_t rng = b->rng, chance = herostats_skill_value(&b->f[w].hero, SK_EAGLE_EYE);
+        for (sp = 0; lvl && sp < 32 * HERO_SPELL_WORDS; sp++)
+            if ((b->used_spells[sp / 32] >> (sp % 32) & 1) && !(b->f[w].hero.spells[sp / 32] >> (sp % 32) & 1)
+                && spell_info(sp)->level < lvl + 2 && chance >= rnd_range(&rng, 1, 100))
+                r->learned[sp / 32] |= 1u << (sp % 32);
+    }
     return 1;
 }
 

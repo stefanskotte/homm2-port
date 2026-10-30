@@ -62,6 +62,7 @@ typedef struct {
     UBYTE reflect; /* facing left (fheroes2 isReflect) */
     UBYTE side;    /* 0 attacker, 1 defender: its facing after a move (Unit::UpdateDirection) */
     UBYTE dead;    /* already a corpse */
+    UBYTE mirror;  /* a mirror image (see bgfx_unit_mirror) */
     ULONG count;
 } BgfxUnitDesc;
 
@@ -249,7 +250,7 @@ void bgfx_shake(WORD dx, WORD dy);
 
 /* Unit effects (the _spriteInsteadCurrentUnit sprites): the unit stands on its current frame
  * meanwhile. */
-enum { BGFX_TINT_RED, BGFX_TINT_GRAY };
+enum { BGFX_TINT_RED, BGFX_TINT_GRAY, BGFX_TINT_MIRROR };
 void bgfx_unit_tint(int u, int tint, int level); /* Bloodlust, Petrify: tinted copy over it at 0..16 */
 void bgfx_unit_fade(int u, int level);           /* the unit seen at 0..16 (summoning) */
 /* createRippleEffect (Teleport, Disrupting Ray): rows shifted by amp * (sin + 1), phase in
@@ -259,6 +260,11 @@ void bgfx_unit_ripple(int u, int amp, int phase, int cut);
 void bgfx_unit_fx_off(int u);
 void bgfx_unit_hide_count(int u, BOOL hide);
 void bgfx_unit_stone(int u, BOOL on); /* petrified: drawn grey (RedrawTroopSprite SP_STONE) */
+/* A mirror image (CAP_MIRRORIMAGE): drawn in PAL::MIRROR_IMAGE; it leaves no corpse, its death
+ * sequence ends in a fade-out. */
+void bgfx_unit_mirror(int u, BOOL on);
+void bgfx_unit_vanish(int u); /* RedrawActionRemoveMirrorImage: fades out and is gone (busy meanwhile) */
+void bgfx_unit_shift(int u, int dx, int dy); /* drawn (dx, dy) off its cell: the image sliding out */
 /* The troop count bar's colour (GetIndexIndicator): 0 none, 1 good magic, 2 bad, 3 both. */
 void bgfx_unit_magic(int u, int kind);
 /* Play sequence bseq backwards, then stand (the resurrection: KILL reversed). */

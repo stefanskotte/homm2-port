@@ -475,6 +475,7 @@ int menu_game_type(BOOL load)
 #define SET_ROI_W 388
 #define SET_OPP_Y (SET_ROI_Y + 181) /* pointOpponentInfo */
 #define SET_CLASS_Y (SET_ROI_Y + 265) /* pointClassInfo */
+#define SET_HCAP_Y (SET_CLASS_Y + 69)  /* PlayersInfo handicapRoi */
 #define SET_INFO_X (SET_ROI_X + 8)
 #define SET_DIFF_Y (SET_ROI_Y + 78)
 
@@ -534,6 +535,20 @@ unsigned menu_rating(const MapInfo *mi, unsigned d)
 static WORD step4player(int i, int w, int n)
 {
     return (WORD)(i * w * 6 / n + w * (6 - n) / (2 * n));
+}
+
+/* the handicap icon of player i (NGEXTRA 0..2, 78 for a computer player): Game::GetStep4Player
+ * by the icon's own width */
+static WORD hcap_x(int i)
+{
+    const SpriteRec *r = fs_sprite("NGEXTRA", 0);
+    return (WORD)(SET_INFO_X + step4player(i, r ? r->w : 62, set_nplayers));
+}
+
+static WORD hcap_w(void)
+{
+    const SpriteRec *r = fs_sprite("NGEXTRA", 0);
+    return (WORD)(r ? r->w : 62);
 }
 
 static void setup_players(void)
@@ -606,6 +621,8 @@ static void setup_draw(void)
         put("NGEXTRA", class_icon(c), x, SET_CLASS_Y, FALSE);
         rn = race_name(mapinfo_race_choosable(set_mi, (unsigned)c) ? set_st->race[c] : mapinfo_race(set_mi, (unsigned)c));
         fs_text_centre(C, (WORD)(x - 31), 124, (WORD)(SET_CLASS_Y + 45 + 4), rn, UI_FONT_SMALL, UI_TEXT_WHITE);
+        put("NGEXTRA", 59, (WORD)(hcap_x(i) - 5), (WORD)(SET_HCAP_Y + 3), FALSE);
+        put("NGEXTRA", is_human(c) && set_st->handicap[c] <= HANDICAP_SEVERE ? set_st->handicap[c] : 78, hcap_x(i), SET_HCAP_Y, FALSE);
     }
     /* RedrawRatingInfo */
     strcpy(s, "Rating ");
@@ -625,6 +642,11 @@ static BOOL swap_players(int a, int b)
         if (!(both & (1u << a)) || !(both & (1u << b)))
             return FALSE;
         set_st->humans ^= (uint8_t)((1u << a) | (1u << b));
+    }
+    {
+        uint8_t h = set_st->handicap[a];
+        set_st->handicap[a] = set_st->handicap[b];
+        set_st->handicap[b] = h;
     }
     if (mapinfo_race_choosable(set_mi, (unsigned)a) && mapinfo_race_choosable(set_mi, (unsigned)b)) {
         uint8_t r = set_st->race[a];
@@ -707,6 +729,10 @@ BOOL menu_setup(const MapListEntry *maps, int nmaps, int *map, int players, Worl
                             tip("Class", "This lets you change the class of a player. Classes are not always changeable. "
                                          "Depending on the scenario, a player may receive additional towns and/or heroes not "
                                          "of their primary alignment.");
+                        else if (in_box(in.x, in.y, hcap_x(i), SET_HCAP_Y, hcap_w(), 31))
+                            tip("Handicap", "This lets you change the handicap of a particular player. Only human players may "
+                                            "have a handicap. Handicapped players start with fewer resources and earn 15 or 30% "
+                                            "fewer resources per turn for mild and severe handicaps, respectively.");
                     }
                 }
                 continue;
@@ -728,7 +754,14 @@ BOOL menu_setup(const MapListEntry *maps, int nmaps, int *map, int players, Worl
                         set_selected = -1;
                     redraw = TRUE;
                 } else if (in_box(in.x, in.y, x, SET_OPP_Y, 62, 45) && (set_mi->humans & (1u << c)) && st->human != c) {
+                    if (st->human < 6) { /* the handicap goes with the human player */
+                        st->handicap[c] = st->handicap[st->human];
+                        st->handicap[st->human] = HANDICAP_NONE;
+                    }
                     st->human = (uint8_t)c; /* single player: the clicked colour becomes the human */
+                    redraw = TRUE;
+                } else if (in_box(in.x, in.y, hcap_x(i), SET_HCAP_Y, hcap_w(), 31) && is_human(c)) {
+                    st->handicap[c] = (uint8_t)(st->handicap[c] >= HANDICAP_SEVERE ? HANDICAP_NONE : st->handicap[c] + 1);
                     redraw = TRUE;
                 } else if (in_box(in.x, in.y, x, SET_CLASS_Y, 62, 45) && mapinfo_race_choosable(set_mi, (unsigned)c)) {
                     /* Race::getNextRace: Knight .. Necromancer, Random */

@@ -644,6 +644,7 @@ static void desc_of(int i, BgfxUnitDesc *d)
     d->reflect = u->reflect;
     d->side = u->side;
     d->dead = u->count == 0;
+    d->mirror = (u->modes & BU_MIRROR_IMAGE) != 0;
     d->count = u->count;
 }
 
@@ -750,7 +751,7 @@ static int animate_attack(const BattleEvents *ev, int i)
     BgfxHit hits[8];
     int nh = 0, j, last = i, ai = a->unit, ranged = (a->flags & BEF_RANGED) != 0;
     ULONG damage = 0, killed = 0, attackers = vis[ai].count ? vis[ai].count : bt->u[ai].count;
-    int victim = -1;
+    int victim = -1, images = 0;
     char msg[96];
 
     for (j = i + 1; j < ev->n; j++) {
@@ -769,6 +770,10 @@ static int animate_attack(const BattleEvents *ev, int i)
         }
         if (e->unit >= 0)
             blow_add((e->flags & BEF_DIED) ? mon_sound(e->unit, SND_KILL) : e->value ? mon_sound(e->unit, SND_WNCE) : M82_RSBRYFZL);
+        if (e->unit >= 0 && (bt->u[e->unit].modes & BU_MIRROR_IMAGE)) {
+            images++; /* not in the damage line */
+            continue;
+        }
         if (victim < 0)
             victim = e->unit;
         damage += e->value;
@@ -811,7 +816,7 @@ static int animate_attack(const BattleEvents *ev, int i)
             bgfx_unit_count(u, vis[u].count);
         }
     }
-    if (nh) {
+    if (nh && !(nh == 1 && images == 1)) { /* (isMirror: the image's end is the message) */
         /* "%{attacker} do %{damage} damage. %{count} %{defender} perish." */
         if (nh > 1) {
             if (killed)
@@ -911,6 +916,16 @@ static void animate(const BattleEvents *ev)
                 i = animate_spell_damage(ev, i, spell);
             break;
         case BE_DIED:
+            if (u >= 0 && u < nvis && (bt->u[u].modes & BU_MIRROR_IMAGE)) {
+                /* hit (its death sequence fades it), its owner died or the spell ran out */
+                if (vis[u].present && !vis[u].dead) {
+                    bgfx_unit_vanish(u);
+                    vis[u].dead = 1;
+                }
+                wait_idle();
+                status_top("The mirror image is destroyed!");
+                break;
+            }
             if (u >= 0 && u < nvis && vis[u].present && !vis[u].dead) {
                 snd(mon_sound(u, SND_KILL), SFX_PRI_HIGH);
                 bgfx_unit_kill(u);
@@ -1298,6 +1313,14 @@ static BOOL human_turn(BattleCommand *cmd)
                 evaluate(in.x, in.y, &c);
                 if (c.kind == ACT_HERO)
                     bs_hero_dialog(c.side, FALSE);
+                else if (c.cell >= 0) {
+                    /* MouseRightClickBoardAction: the unit there, else the graveyard's last */
+                    int u = bt->at[c.cell] >= 0 ? bt->at[c.cell] : grave_unit(c.cell);
+                    if (u >= 0) {
+                        bs_army_info(u, FALSE);
+                        last_cursor = -2;
+                    }
+                }
                 continue;
             }
             if (in.kind == BS_IN_KEY) {
@@ -1367,6 +1390,10 @@ static BOOL human_turn(BattleCommand *cmd)
                         done = hero_result(bs_hero_dialog(c.side, TRUE), cmd);
                     else
                         bs_hero_dialog(c.side, TRUE); /* the enemy's: to look at */
+                    break;
+                case ACT_INFO: /* Cursor::WAR_INFO: Dialog::ArmyInfo( unit, BUTTONS ) */
+                    bs_army_info(bt->at[c.cell] >= 0 ? bt->at[c.cell] : cur, TRUE);
+                    last_cursor = -2;
                     break;
                 default:
                     break;
@@ -1478,6 +1505,16 @@ static void result_dialog(const BattleResult *r)
             (ULONG)r->raised);
         s.title = "Necromancy!";
         run_dialog(&s, BS_PHASE_RESULT);
+    }
+    if (r->winner == hs && bt->f[hs].has_hero) { /* eagleEyeSkillAction */
+        unsigned sp;
+        for (sp = 0; sp < 32 * 3; sp++)
+            if (r->learned[sp / 32] >> (sp % 32) & 1) {
+                fmt(body, sizeof body, "Through eagle-eyed observation, %s is able to learn the magic spell %s.",
+                    (ULONG)bt->f[hs].hero.name, (ULONG)spell_info(sp)->name);
+                s.title = "";
+                run_dialog(&s, BS_PHASE_RESULT);
+            }
     }
 }
 

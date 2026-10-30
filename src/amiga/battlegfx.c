@@ -91,7 +91,7 @@ typedef struct {
     const Bank *missile;
 } Mon;
 
-enum { A_NONE, A_SEQ, A_MOVE, A_FLY, A_ATTACK, A_DEAD, A_GONE };
+enum { A_NONE, A_SEQ, A_MOVE, A_FLY, A_ATTACK, A_DEAD, A_GONE, A_VANISH };
 enum { END_STATIC, END_DEAD, END_STEP };
 enum { P_FLY_UP, P_FLY, P_FLY_LAND, P_FLY_STAND, P_ATK1, P_SHOOT, P_MISSILE, P_ATK2 };
 
@@ -129,11 +129,16 @@ typedef struct {
     UBYTE *ufx_mem;
     ULONG ufx_len;
     UBYTE stone, stone_flip; /* petrified: drawn grey */
+    UBYTE mirror;            /* a mirror image: drawn in its palette (stone_view), no corpse */
+    UBYTE stone_tint;        /* the tint of stone_img */
+    UBYTE vanish;            /* A_VANISH: fade frames left */
+    WORD shift_x, shift_y;   /* bgfx_unit_shift */
     Img *stone_src, stone_img;
     UBYTE *stone_mem;
 } BUnit;
 enum { UFX_NONE, UFX_TINT, UFX_FADE, UFX_RIPPLE };
 static Img *stone_view(BUnit *u, Img *im);
+static void ufx_release(BUnit *u);
 
 typedef struct {
     BOOL on;
@@ -1333,6 +1338,17 @@ static void move_step_done(BUnit *u, ULONG t);
 static void fly_next(BUnit *u, ULONG t);
 static void attack_next(BUnit *u, ULONG t);
 
+#define VANISH_FRAMES 10 /* RedrawActionRemoveMirrorImage: 10 frames, alpha 250 down by 25 */
+
+static void vanish_start(BUnit *u, ULONG t)
+{
+    u->act = A_VANISH;
+    u->nocount = 1;
+    u->vanish = VANISH_FRAMES;
+    u->t_next = t + D_FRAME;
+    bgfx_unit_fade((int)(u - units), 16);
+}
+
 /* The current sequence has shown its last frame for its delay. */
 static void seq_done(BUnit *u, ULONG t)
 {
@@ -1341,7 +1357,10 @@ static void seq_done(BUnit *u, ULONG t)
     case A_FLY: fly_next(u, t); break;
     case A_ATTACK: attack_next(u, t); break;
     default:
-        if (u->end == END_DEAD) {
+        if (u->end == END_DEAD && u->mirror) { /* the image's death ends in the fade-out */
+            u->moving = FALSE;
+            vanish_start(u, t);
+        } else if (u->end == END_DEAD) {
             u->act = A_DEAD;
             u->moving = FALSE;
         } else
@@ -1352,6 +1371,15 @@ static void seq_done(BUnit *u, ULONG t)
 
 static void unit_tick(BUnit *u, ULONG t)
 {
+    while (u->act == A_VANISH && t >= u->t_next) {
+        u->t_next += D_FRAME;
+        if (--u->vanish == 0) {
+            ufx_release(u);
+            u->act = A_GONE;
+            u->head = -1;
+        } else
+            bgfx_unit_fade((int)(u - units), u->vanish * 16 / VANISH_FRAMES);
+    }
     while (u->act != A_NONE && u->act != A_DEAD && u->act != A_GONE && t >= u->t_next) {
         ULONG due = u->t_next;
         UWORD n = seq_len(u, u->seq);
@@ -1767,6 +1795,7 @@ BOOL bgfx_unit_add(int ui, const BgfxUnitDesc *d)
     u->side = d->side;
     u->count = d->count;
     u->mon = &mons[d->monster];
+    u->mirror = d->mirror;
     stand(u, now_ms());
     if (ui == nunits)
         nunits++;
@@ -1780,7 +1809,8 @@ BOOL bgfx_busy(void)
 {
     int i;
     for (i = 0; i < nunits; i++)
-        if (units[i].act == A_SEQ || units[i].act == A_MOVE || units[i].act == A_FLY || units[i].act == A_ATTACK)
+        if (units[i].act == A_SEQ || units[i].act == A_MOVE || units[i].act == A_FLY || units[i].act == A_ATTACK ||
+            units[i].act == A_VANISH)
             return TRUE;
     return FALSE;
 }
@@ -1929,8 +1959,8 @@ static BOOL unit_draw_pos(const BUnit *u, Img *im, WORD *ox, WORD *oy)
             y += my * (2 * u->fi + 1) / (2 * len);
         }
     }
-    *ox = (WORD)x;
-    *oy = (WORD)y;
+    *ox = (WORD)(x + u->shift_x);
+    *oy = (WORD)(y + u->shift_y);
     return TRUE;
 }
 
@@ -1961,10 +1991,12 @@ static void add_unit(int i)
     Item *it;
     if (u->ufx != UFX_NONE && u->ufx_base)
         im = u->ufx_base;
+    if (u->mirror && u->act == A_DEAD) /* (an image leaves no corpse) */
+        return;
     if (!im || !im->w || !unit_draw_pos(u, im, &x, &y))
         return;
     if ((it = add_item(items, &nitems, u->act == A_DEAD ? K_DEAD : K_UNIT, i))) {
-        if (u->stone && u->ufx == UFX_NONE && u->act != A_DEAD)
+        if ((u->stone || u->mirror) && u->ufx == UFX_NONE && u->act != A_DEAD)
             item_img(it, stone_view(u, im), x, y, u->reflect, -1);
         else
             item_img(it, im, x, y, u->ufx != UFX_NONE ? u->ufx_flip : u->reflect, -1);
@@ -3279,6 +3311,7 @@ BOOL bgfx_set_scene(const BgfxScene *s, const BgfxUnitDesc *ud, int n)
         u->reflect = ud[i].reflect;
         u->side = ud[i].side;
         u->count = ud[i].count;
+        u->mirror = ud[i].mirror;
         u->mon = ud[i].monster < BATTLE_MONSTERS && mons[ud[i].monster].loaded ? &mons[ud[i].monster] : NULL;
         stand(u, t);
         if (ud[i].dead && u->mon) {
@@ -3971,8 +4004,8 @@ static BYTE wave_curve[WAVE_LEN];
 static WORD wave_x, wave_strength;
 
 static BYTE sin_q[256]; /* sin * 127, by 1/256 turns */
-static UBYTE tint_map[2][256]; /* (AGA: the first 128 entries) */
-static UBYTE tint_ready[2];
+static UBYTE tint_map[3][256]; /* (AGA: the first 128 entries) */
+static UBYTE tint_ready[3];
 
 static const UBYTE bayer[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
 
@@ -4347,6 +4380,21 @@ static void make_tint_map(int tint)
     if (tint_ready[tint])
         return;
 #ifdef H2_RTG
+    if (tint == BGFX_TINT_MIRROR) { /* PAL::MIRROR_IMAGE (fheroes2 engine/pal.cpp), on the original palette */
+        static const UBYTE mirror_image[256] = {
+            0,   1,   2,   3,   4,   5,   6,   7,   8,   9,   10,  10,  10,  10,  10,  11,  12,  13,  14,  15,  16,  17,  18,  19,  20,  21,  22,  23,  24,
+            25,  26,  27,  28,  29,  30,  31,  32,  37,  37,  37,  37,  37,  38,  39,  40,  41,  42,  43,  44,  45,  46,  47,  48,  49,  50,  51,  52,  53,
+            54,  55,  56,  57,  58,  63,  63,  63,  63,  63,  64,  65,  66,  67,  68,  69,  70,  71,  72,  73,  74,  75,  76,  77,  78,  79,  80,  85,  85,
+            85,  85,  85,  86,  87,  88,  89,  90,  91,  92,  93,  94,  95,  96,  97,  98,  99,  100, 101, 102, 103, 108, 108, 108, 108, 108, 109, 110, 111,
+            112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 131, 131, 131, 131, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140,
+            141, 142, 143, 144, 145, 146, 147, 152, 152, 152, 152, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169,
+            170, 175, 175, 175, 175, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 198, 198, 198, 198, 198,
+            199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 214, 215, 216, 217, 218, 219, 220, 221, 222, 222, 223, 224, 225, 226, 227, 228, 229, 231,
+            232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 242, 243, 244, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255 };
+        CopyMem((APTR)mirror_image, tint_map[tint], 256);
+        tint_ready[tint] = 1;
+        return;
+    }
     for (i = 128; i < 256; i++) /* (the original palette: all 256 tinted, below) */
         tint_map[tint][i] = (UBYTE)i;
     for (i = 0; i < 256; i++) {
@@ -4360,6 +4408,12 @@ static void make_tint_map(int tint)
             r = 72 + l * 3 / 4;
             g = l > 100 ? (l - 100) * 4 / 5 : 0;
             b = g * 4 / 5;
+        } else if (tint == BGFX_TINT_MIRROR) {
+            /* PAL::MIRROR_IMAGE moves each colour about 5 steps up its ramp (about a fifth of
+             * the way to its lightest shade); on the reduced palette: a quarter towards white */
+            r = c[0] + (255 - c[0]) / 4;
+            g = c[1] + (255 - c[1]) / 4;
+            b = c[2] + (255 - c[2]) / 4;
         } else
             r = g = b = l * 9 / 8; /* PAL::GRAY */
         if (r > 255) r = 255;
@@ -4413,7 +4467,7 @@ void bgfx_unit_tint(int ui, int tint, int level)
 {
     BUnit *u;
     const UBYTE *img, *mask, *shadow;
-    if (ui < 0 || ui >= nunits || tint < 0 || tint > 1)
+    if (ui < 0 || ui >= nunits || tint < 0 || tint > BGFX_TINT_MIRROR)
         return;
     u = &units[ui];
 #ifdef H2_RTG /* drawn through the map where the dither lets the level through (draw_unit_fx) */
@@ -4452,22 +4506,24 @@ void bgfx_unit_tint(int ui, int tint, int level)
  * shown, made again when the frame changes. */
 static Img *stone_view(BUnit *u, Img *im)
 {
-#ifdef H2_RTG /* the same runs through the grey map */
-    make_tint_map(BGFX_TINT_GRAY);
+    int tint = u->stone ? BGFX_TINT_GRAY : BGFX_TINT_MIRROR; /* (a mirror image may be petrified) */
+#ifdef H2_RTG /* the same runs through the map */
+    make_tint_map(tint);
     u->stone_img = *im;
-    u->stone_img.map = tint_map[BGFX_TINT_GRAY];
+    u->stone_img.map = tint_map[tint];
     return &u->stone_img;
 #endif
-    if (u->stone_src != im || u->stone_flip != u->reflect) {
+    if (u->stone_src != im || u->stone_flip != u->reflect || u->stone_tint != tint) {
         if (u->stone_mem)
             FreeVec(u->stone_mem);
         u->stone_mem = NULL;
         u->stone_src = NULL;
-        make_tint_map(BGFX_TINT_GRAY);
-        if (!recolour(im, u->reflect, tint_map[BGFX_TINT_GRAY], &u->stone_mem, &u->stone_img))
+        make_tint_map(tint);
+        if (!recolour(im, u->reflect, tint_map[tint], &u->stone_mem, &u->stone_img))
             return im;
         u->stone_src = im;
         u->stone_flip = u->reflect;
+        u->stone_tint = (UBYTE)tint;
         u->stone_img.shadow = NULL;
     }
     return &u->stone_img;
@@ -4487,6 +4543,26 @@ void bgfx_unit_stone(int ui, BOOL on)
     }
 }
 
+void bgfx_unit_mirror(int ui, BOOL on)
+{
+    if (ui >= 0 && ui < BGFX_MAX_UNITS)
+        units[ui].mirror = (UBYTE)(on ? 1 : 0);
+}
+
+void bgfx_unit_vanish(int ui)
+{
+    if (ui >= 0 && ui < nunits && units[ui].head >= 0 && units[ui].act != A_GONE && units[ui].act != A_VANISH)
+        vanish_start(&units[ui], now_ms());
+}
+
+void bgfx_unit_shift(int ui, int dx, int dy)
+{
+    if (ui >= 0 && ui < BGFX_MAX_UNITS) {
+        units[ui].shift_x = (WORD)dx;
+        units[ui].shift_y = (WORD)dy;
+    }
+}
+
 void bgfx_unit_fade(int ui, int level)
 {
     BUnit *u;
@@ -4499,6 +4575,8 @@ void bgfx_unit_fade(int ui, int level)
         Img *im = unit_img(u);
         if (!im || !im->img || !ufx_start(ui, UFX_FADE, 0))
             return;
+        if (u->stone || u->mirror) /* faded in its colours */
+            u->ufx_base = stone_view(u, u->ufx_base);
     }
     if (level < 0) level = 0;
     if (level > 16) level = 16;
@@ -4510,6 +4588,8 @@ void bgfx_unit_fade(int ui, int level)
         Img *im = unit_img(u);
         if (!im || !im->img || !ufx_start(ui, UFX_FADE, (ULONG)im->srow * im->h))
             return;
+        if (u->stone || u->mirror) /* faded in its colours */
+            u->ufx_base = stone_view(u, u->ufx_base);
         img_view(u->ufx_base, u->ufx_flip, &img, &mask, &shadow);
         u->ufx_img = *u->ufx_base;
         u->ufx_img.img = (UBYTE *)img;

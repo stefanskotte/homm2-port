@@ -1108,6 +1108,10 @@ static bval effect_value(const Ai *ai, unsigned spell, int ti, const int8_t *ene
             ratio = ratio * 3 / 2;
         if (t->modes & BU_BAD_MAGIC)
             ratio *= 2;
+    } else if (spell == SPELL_MIRRORIMAGE) {
+        ratio = u_archer(t) ? 1000 : u_flying(t) ? 550 : 330;
+        if ((bval)u_speed(t) * BV_ONE < ai->enemy_speed) /* it might be destroyed before it acts */
+            ratio /= 5;
     } else if (spell == SPELL_BERSERKER && !u_archer(t)) {
         ratio /= (bval)bd_edge_distance(t->head, t->reflect);
     } else if (spell == SPELL_SHIELD || spell == SPELL_MASSSHIELD) {
@@ -1199,8 +1203,12 @@ static bval damage_heuristic(const Ai *ai, unsigned spell, uint32_t sdmg, int ui
         return u_monster_strength(b, u) * (bval)u_how_many_killed(u, dmg);
     }
     hp = (u->modes & BU_MIRROR_IMAGE) ? 1 : u->hp;
-    if (dmg >= hp) /* the whole stack: its strength plus a bonus (TODO mirror images) */
-        return u_strength(b, u) + army_str * (((bval)u_speed(u) * BV_ONE > army_speed) ? 70 : 35) / BV_ONE;
+    if (dmg >= hp) { /* the whole stack: its strength (and its mirror image's) plus a bonus */
+        bval str = u_strength(b, u);
+        if ((u->modes & BU_MIRROR_OWNER) && u->mirror >= 0)
+            str += u_strength(b, &b->u[(int)u->mirror]);
+        return str + army_str * (((bval)u_speed(u) * BV_ONE > army_speed) ? 70 : 35) / BV_ONE;
+    }
     {
         bval pct = (bval)dmg * BV_ONE / hp;
         if (pct > BV_ONE)

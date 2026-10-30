@@ -11,10 +11,9 @@
  * Players::FriendColors()), updated around every clearing exactly as
  * updateFogDirectionsInArea does, so the renderer reads it for free.
  *
- * TODO alliances: fheroes2 clears fog for Players::GetPlayerFriends(colour) (the colour and
- * its allies share vision). Without alliances that is the colour alone; fog_clear_radius
- * takes the colour and clears only its bit. When alliances exist, pass the friends mask
- * (FOG_BIT of each) through fog_clear_mask instead.
+ * Alliances: fheroes2 clears fog for Players::GetPlayerFriends(colour), the colour and its
+ * allies share their sight. fog_clear_radius and fog_clear_water clear the bits of the
+ * colour's friends (Fog.friends, from World.cond by fog_set_friends / fog_game_start).
  *
  * Plain C99, no Amiga calls. */
 #ifndef H2_FOG_H
@@ -42,12 +41,15 @@ typedef struct {
     uint16_t *dir;  /* per tile: fog direction for the view colours (D_* bits of pass.h,
                      * D_CENTER = this tile is fogged; 0 = Direction::UNKNOWN = no fog) */
     uint8_t view;   /* FOG_BIT mask the dir[] cache is kept for (human + allies) */
+    uint8_t friends[6]; /* per colour: the FOG_BIT mask cleared for it (itself and its allies) */
 } Fog;
 
 /* All tiles fogged for all colours, every direction DIRECTION_ALL (fheroes2's Tile
  * defaults). view: the colour whose fog is drawn (World.human). 0 on success, -1 if out of
  * memory. */
 int fog_init(Fog *f, int w, int h, uint8_t view_colour);
+/* Players::GetPlayerFriends for the clearings: World.cond.friends (fog_init: each colour alone). */
+void fog_set_friends(Fog *f, const World *w);
 void fog_free(Fog *f);
 
 /* Tile::isFog(colour): the tile is fogged for this colour. */
@@ -93,12 +95,12 @@ void fog_set_view_mask(Fog *f, uint8_t mask);
  * Telescope (the bonus is not cumulative: several Telescopes still give 1). */
 unsigned fog_hero_scout_radius(const HeroStats *s);
 
-/* World::ClearFog(colour) for every playing kingdom at the start of a new game
+/* (fog_set_friends, then) World::ClearFog(colour) for every playing kingdom at the start of a new game
  * (Interface::AdventureMap::StartGame): around each castle/town of the colour (radius 5),
- * each of its heroes (scouting radius, at the hero's tile), then fog_update_all_dirs.
- * TODO: CapturedObjects::ClearFog - mines, sawmills, alchemist labs and lighthouses the
- * colour owns at the start clear radius FOG_DIST_CAPTURED around their tile; World has no
- * captured-object table yet, call fog_clear_radius(.., FOG_DIST_CAPTURED, ..) for them. */
+ * each of its heroes (scouting radius, at the hero's tile), the mines, sawmills, alchemist
+ * labs and lighthouses it owns (CapturedObjects::ClearFog, radius FOG_DIST_CAPTURED; the maps
+ * give none an owner, so this matters only for games set up otherwise), then
+ * fog_update_all_dirs. */
 void fog_game_start(Fog *f, const World *w);
 
 /* Interface::Radar::RedrawObjects: a tile fogged for colour is not drawn on the radar; it

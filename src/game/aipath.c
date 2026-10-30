@@ -540,8 +540,8 @@ static int walk_through_rule(AiPath *p, const World *w, int32_t i, int from_wate
         if (from_water != is_water(w, i) || other < 0)
             return 0;
         o = &w->heroes[other];
-        if (o->color == p->color || o->under == OBJ_CASTLE)
-            return 0;
+        if (world_friends(w, p->color, o->color) || o->under == OBJ_CASTLE)
+            return 0; /* friendly heroes cannot be passed through */
         return beats(army_strength_bonus(&o->st.army, (unsigned)herostats_attack(&o->st), (unsigned)herostats_defense(&o->st)), p->adv10,
                      p->strength);
     }

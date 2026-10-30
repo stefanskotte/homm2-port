@@ -4,7 +4,8 @@
  *   'G'  u32 seed, u32 world_seed, u8 race[6], u8 human, u8 difficulty, u32 day,
  *        u8 week name, u8 week monster, u8 HERO_COUNT, u8 taken[HERO_COUNT]
  *   'K'  6 x kingdom: u8 color race control difficulty playing lost_town_days, visited_tents
- *        (u16 from version 7, u8 before), (version 2:) u8 recruit[2], u32 res[7], (version 3:) i16 focus
+ *        (u16 from version 7, u8 before), (version 2:) u8 recruit[2], u32 res[7], (version 3:) i16 focus,
+ *        (version 8:) u8 handicap
  *   'C'  u8 ncastles, per castle: i16 x y, u8 color race flags, u32 buildings disabled,
  *        u32 dwelling[6], army, 14 name bytes
  *   'H'  u8 nheroes, per hero: i16 x y, u8 color race portrait dir sprite moving gone,
@@ -276,6 +277,7 @@ static void w_kingdom(Wr *o, const Kingdom *k)
     for (i = 0; i < RS_COUNT; i++)
         w32(o, (uint32_t)k->res[i]);
     w16(o, (uint16_t)k->focus);
+    w8(o, k->handicap);
 }
 
 static void r_kingdom(Rd *r, Kingdom *k)
@@ -291,6 +293,7 @@ static void r_kingdom(Rd *r, Kingdom *k)
     for (i = 0; i < RS_COUNT; i++)
         k->res[i] = (int32_t)r32(r);
     k->focus = r->version >= 3 ? (int16_t)r16(r) : 0; /* before: the first hero or castle */
+    k->handicap = (uint8_t)(r->version >= 8 ? r8(r) : HANDICAP_NONE);
 }
 
 static void w_castle(Wr *o, const Castle *c)
@@ -796,6 +799,7 @@ static int r_fog(Rd *r, Fog *f, const World *w)
     }
     if (fog_init(f, (int)fw, (int)fh, C_NONE) != 0)
         return SAVE_ERR_MEM;
+    fog_set_friends(f, w); /* (the map's alliances) */
     f->view = (uint8_t)view;
     n = fw * fh;
     while (i < n) {

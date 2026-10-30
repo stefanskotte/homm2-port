@@ -1319,8 +1319,12 @@ static void map_click(LONG tx, LONG ty)
             sel = i;
             sel_castle = -1;
             set_marks(sel);
+            return;
         }
-        return;
+        /* another player's hero: an ally's is left alone (Cursor::POINTER), an enemy's is the
+         * route's end (CURSOR_HERO_FIGHT) */
+        if (i == sel || world_friends(&world, world.human, world.heroes[i].color))
+            return;
     }
     if (sel < 0 || (h = &world.heroes[sel])->moving)
         return;
@@ -2041,6 +2045,8 @@ static BOOL visit(int i, LONG tile)
     apply_changes(&r);
     update_hero(i);
     set_marks(i);
+    if (!world.heroes[i].gone) /* Scouting learned (Witch's Hut, a level-up), a Telescope: Heroes::Scout */
+        reveal(world.heroes[i].x, world.heroes[i].y, fog_hero_scout_radius(&world.heroes[i].st), world.heroes[i].color);
     return TRUE;
 }
 
@@ -4357,6 +4363,8 @@ static void ai_battle(World *w, int hero, const ActBattle *b, AiBattleOutcome *o
            ai_bsc.commands, ai_bsc.frames, ai_bsc.late, chip / 1024, AvailMem(MEMF_CHIP) / 1024);
     if (br && !ai_bsc.shown)
         ai_battle_message(br, name, enemy >= 0);
+    if (enemy >= 0 && !w->heroes[enemy].gone) /* the defender's level-up may have been Scouting */
+        reveal(w->heroes[enemy].x, w->heroes[enemy].y, fog_hero_scout_radius(&w->heroes[enemy].st), w->heroes[enemy].color);
     /* AIBattleLose: the losing hero fades with the KILLFADE sound (SIMPLIFIED: no fading) */
     if (!out->won || enemy >= 0)
         sfx_play(M82_KILLFADE, SFX_ANY, SFX_PRI_NORMAL);

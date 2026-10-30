@@ -39,8 +39,8 @@
  * 4: the adventure map state of advmap.h ('A': puzzles, boats, the Ultimate Artifact, mine
  * guardians); 5: the monsters under the Visions spell ('A'); 6: campaign games (flag 8 and the
  * campaign's state after the header); 7: the kingdoms' visited tents as u16 (the eighth barrier
- * colour). Versions 1 to 6 are read too. */
-#define SAVE_VERSION 7
+ * colour); 8: the kingdoms' handicaps. Versions 1 to 7 are read too. */
+#define SAVE_VERSION 8
 
 enum {
     SAVE_OK = 0,

@@ -2,15 +2,18 @@
  *   1. "ai":      both sides played by the AI;
  *   2. "human":   the attacker is human, its clicks scripted from the AI's choices through the
  *                 test hook (mouse moves, presses, releases on the cells / the SKIP button),
- *                 so the cursor, status texts and click handling are exercised;
+ *                 so the cursor, status texts and click handling are exercised; on its second
+ *                 turn the troop info window of the current unit (click) and of an enemy
+ *                 (right-click held), with screenshots;
  *   3. "retreat": the human retreats with R and answers the question with Return.
  *   4. "spells":  (ONLY 4) a Wizard with a full spell book against a Warlock that casts too: the
  *                 hero dialog (and Cast from it), the spell book (its pages, a right-click
  *                 spell description), a spell per round from a list (damage, area, buffs,
  *                 Teleport, mass spells, summoning) with screenshots of the animations, the
  *                 morale and luck animations (+3 / -3 bonuses), the surrender offer (declined).
- *   7.    "spells2": (ONLY 7) the same, from the 10th spell of the list on (one spell a round: a
- *                 battle is too short for the whole list).
+ *   7.    "spells2": (ONLY 7) the same, from the 9th spell of the list on (one spell a round: a
+ *                 battle is too short for the whole list): Mirror Image (Death Ripple next destroys
+ *                 the image), on a graveyard (its own obstacles).
  *   8.    "options": (ONLY 8) the human battle of 2 with the battle options dialog (O) on the second
  *                 turn: the speed, grid, shadow movement and shadow cursor clicked, a right-click
  *                 tip, Okay; screenshots of the dialog and of the battlefield after it.
@@ -105,6 +108,7 @@ typedef struct {
     char seen[16][16];
     int nseen;
     int ostep, oframes, after_shot; /* options */
+    int istep;                      /* human: the troop info window */
 } Script;
 
 /* Mode 8: the battle options dialog by script: screenshot, speed, grid, shadow movement, shadow
@@ -230,6 +234,62 @@ static int plan_click(const Battle *b, WORD *x, WORD *y, UWORD *key, int *what)
 
 static int hook_spells(Script *s, const Battle *b, int phase, BsInput *in);
 
+/* Mode 2, the second human turn: a click on the current unit opens its info window
+ * (screenshot "info", Return), then a right-click on an enemy holds the view ("info-right",
+ * the button let go). Mode 7 from the eighth turn: the same, the right-click on a unit with
+ * spells on it (their icons). -1: the normal script. */
+static int hook_info(Script *s, const Battle *b, int phase, BsInput *in)
+{
+    int i, from = s->mode == 7 ? 8 : 2;
+    if (phase == BS_PHASE_INFO) {
+        if (s->turn_frames == 8)
+            shot(s->istep == 3 ? "info" : "info-right");
+        if (s->turn_frames == 12) {
+            if (s->istep == 3)
+                in->kind = BS_IN_KEY, in->code = 0x44; /* Return: Exit */
+            else
+                in->kind = BS_IN_RIGHT_UP, in->x = s->tx, in->y = s->ty;
+            s->istep++;
+            return 1;
+        }
+        return 0;
+    }
+    if (phase != BS_PHASE_TURN || s->turns < from || s->istep >= 6)
+        return -1;
+    if (s->turn_frames < 4)
+        return 0;
+    s->turn_frames = 0;
+    switch (s->istep) {
+    case 0:
+        cell_point(b->u[b->cur].head, BA_CENTER, &s->tx, &s->ty);
+        in->kind = BS_IN_MOVE;
+        break;
+    case 1:
+        in->kind = BS_IN_DOWN;
+        break;
+    case 2:
+        in->kind = BS_IN_UP;
+        break;
+    case 4:
+        for (i = 0; i < b->nunits; i++)
+            if (b->u[i].count && b->u[i].head >= 0 &&
+                (s->mode == 7 ? (b->u[i].modes & (BU_GOOD_MAGIC | BU_BAD_MAGIC)) != 0 : b->u[i].side == 1))
+                break;
+        if (i == b->nunits) {
+            s->istep = 6;
+            return -1;
+        }
+        cell_point(b->u[i].head, BA_CENTER, &s->tx, &s->ty);
+        in->kind = BS_IN_RIGHT;
+        break;
+    default:
+        return 0;
+    }
+    in->x = s->tx, in->y = s->ty;
+    s->istep++;
+    return 1;
+}
+
 static int hook(void *user, const Battle *b, int phase, BsInput *in)
 {
     Script *s = (Script *)user;
@@ -258,7 +318,14 @@ static int hook(void *user, const Battle *b, int phase, BsInput *in)
             shot("after"); /* no grid, no shading */
         }
     } else if (s->mode >= 4 && s->mode != 8) {
-        int r = hook_spells(s, b, phase, in);
+        int r = s->mode == 7 ? hook_info(s, b, phase, in) : -1;
+        if (r >= 0)
+            return r;
+        r = hook_spells(s, b, phase, in);
+        if (r >= 0)
+            return r;
+    } else if (s->mode == 2) {
+        int r = hook_info(s, b, phase, in);
         if (r >= 0)
             return r;
     }
@@ -354,7 +421,7 @@ static int hook(void *user, const Battle *b, int phase, BsInput *in)
 
 static const int spell_plan[] = {
     SPELL_LIGHTNINGBOLT, SPELL_BLESS, SPELL_FIREBALL, SPELL_CHAINLIGHTNING, SPELL_COLDRAY, SPELL_HASTE,
-    SPELL_DISRUPTINGRAY, SPELL_TELEPORT, SPELL_DEATHRIPPLE, SPELL_COLDRING, SPELL_METEORSHOWER, SPELL_HOLYWORD,
+    SPELL_DISRUPTINGRAY, SPELL_TELEPORT, SPELL_MIRRORIMAGE, SPELL_DEATHRIPPLE, SPELL_COLDRING, SPELL_METEORSHOWER, SPELL_HOLYWORD,
     SPELL_BLOODLUST, SPELL_ELEMENTALSTORM, SPELL_ARROW, SPELL_SHIELD, SPELL_SUMMONEELEMENT, SPELL_MASSHASTE,
     SPELL_ARMAGEDDON, SPELL_STONESKIN, SPELL_CURSE, SPELL_SLOW, SPELL_RESURRECT, SPELL_FIREBLAST,
 };
@@ -766,6 +833,7 @@ static int run(int mode, const char *dir)
         setup.ground = G_BEACH; /* the A4000D's battle: CBKGBEAC */
     setup.difficulty = 1;
     setup.obstacle_seed = 777u + (uint32_t)mode;
+    setup.graveyard = mode == 7; /* COBJ0000, 0001, 0025 */
     if ((rc = battle_init(&battle, &setup, &seed, NULL)) != BATTLE_OK) {
         Printf("battle_init: %ld\n", (LONG)rc);
         return 0;
@@ -802,7 +870,7 @@ static int run(int mode, const char *dir)
     }
     c.castle_race = (BYTE)(mode == 5 || mode == 6 ? setup.castle_race : -1);
     if (mode == 7) {
-        sc.plan = 9;
+        sc.plan = 8; /* Mirror Image on */
         sc.hero_done = 1, sc.popup_done = 2, sc.page_done = 3, sc.surrender_done = 2, sc.target_done = 1;
     }
     if (mode == 5 || mode == 6) {

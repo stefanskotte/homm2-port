@@ -4,11 +4,13 @@
 
 #include <string.h>
 
+#include "advmap.h"
 #include "castle.h"
 #include "ground.h"
 #include "heroinfo.h"
 #include "mageguild.h"
 #include "monster.h"
+#include "objinfo.h"
 
 static Battle battle;      /* 4.6 KB: not on the stack */
 static BattleEvents events;
@@ -32,6 +34,7 @@ static void side_from_hero(const World *w, int i, BattleSide *s)
     s->luck_bonus = (int8_t)action_luck_bonus(w, i);
     s->gold = h->color < 6 ? (uint32_t)w->kingdoms[h->color].res[RS_GOLD] : 0;
     s->can_rehire = 1; /* TODO: AI::BattlePlanner's last-hero rule */
+    s->at_sea = (uint8_t)hero_on_boat(w, h);
 }
 
 /* Troop::GetStrength. SIMPLIFIED: without the commander's attack and defense (fheroes2's
@@ -225,7 +228,8 @@ void fight_setup(World *w, int hero, const ActBattle *ab, BattleSetup *s)
     s->town = cs != NULL;
     s->difficulty = w->difficulty;
     s->obstacle_seed = w->world_seed + (uint32_t)tile;
-    /* TODO: the graveyard obstacle set. */
+    /* Board::SetCobjObjects: tile.getMainObjectType( false ), the object under a hero too */
+    s->graveyard = (w->hero_at[tile] ? w->heroes[w->hero_at[tile] - 1].under : w->types[tile]) == OBJ_GRAVEYARD;
 }
 
 static int is_ultimate(unsigned art) /* Artifact::isUltimate */
@@ -295,6 +299,12 @@ int fight(World *w, int hero, const ActionResult *r, BattleResult *out, FightFn 
             fight_transfer_artifacts(a, d);
         else
             fight_transfer_artifacts(d, a);
+    }
+    if (out->winner <= 1 && (out->winner == 0 || ab->enemy_hero >= 0)) { /* Eagle Eye */
+        HeroStats *st = &w->heroes[out->winner == 0 ? hero : ab->enemy_hero].st;
+        int k;
+        for (k = 0; k < HERO_SPELL_WORDS; k++)
+            st->spells[k] |= out->learned[k];
     }
     apply_to_hero(w, hero, out, 0);
     if (ab->enemy_hero >= 0)

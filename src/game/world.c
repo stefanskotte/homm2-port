@@ -74,6 +74,8 @@ static void setup_kingdoms(World *w, const WorldSetup *setup)
         int present = w->map.info[8 + c] != 0, human = (humans >> c) & 1;
         kingdom_init(k, c, w->race[c], !present ? CONTROL_NONE : human ? CONTROL_HUMAN : CONTROL_AI);
         k->playing = (uint8_t)present; /* Players::GetPlayerInGame: the map's players only */
+        if (human && setup && setup->handicap[c] <= HANDICAP_SEVERE)
+            k->handicap = setup->handicap[c];
         if (present)
             kingdom_start_resources(k, w->difficulty, !human);
     }

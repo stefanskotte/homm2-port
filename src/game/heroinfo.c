@@ -5,6 +5,7 @@
 
 #include "acttext.h"
 #include "action.h"
+#include "advmap.h"
 #include "battle.h"
 #include "castle.h"
 #include "monster.h"
@@ -426,6 +427,15 @@ static void trim(char *mods)
         mods[l - 1] = 0;
 }
 
+/* SEA_BATTLE_MORALE_BOOST / SEA_BATTLE_LUCK_BOOST: the Masthead counts while the hero is on a boat */
+static int masthead(const World *w, int hero, char *mods, int n)
+{
+    if (!hero_on_boat(w, &w->heroes[hero]) || !herostats_has_artifact(&w->heroes[hero].st, ART_MASTHEAD))
+        return 0;
+    mod_line(mods, n, artifact_string(ART_MASTHEAD), 1);
+    return 1;
+}
+
 int hero_morale_mods(const World *w, int hero, char *mods, int n)
 {
     static const uint8_t medals[4] = { ART_MEDAL_VALOR, ART_MEDAL_COURAGE, ART_MEDAL_HONOR, ART_MEDAL_DISTINCTION };
@@ -446,7 +456,7 @@ int hero_morale_mods(const World *w, int hero, char *mods, int n)
         mod_line(mods, n, artifact_string(ART_FIZBIN_MISFORTUNE), -2);
         r -= 2;
     }
-    /* TODO the Masthead's sea battle bonus (Heroes::SHIPMASTER) */
+    r += masthead(w, hero, mods, n);
     if (herostats_has_artifact(s, ART_BATTLE_GARB)) {
         if (mods) {
             scat(mods, n, artifact_string(ART_BATTLE_GARB));
@@ -477,6 +487,7 @@ int hero_luck_mods(const World *w, int hero, char *mods, int n)
         r += 2;
     }
     r += arts_sum(s, charms, 4, 1, mods, n);
+    r += masthead(w, hero, mods, n);
     if (herostats_has_artifact(s, ART_BATTLE_GARB)) {
         if (mods) {
             scat(mods, n, artifact_string(ART_BATTLE_GARB));

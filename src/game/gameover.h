@@ -23,8 +23,10 @@
  * the second half of checkGameOver: a human player who loses is out and the others play on.
  * Plain C, no Amiga calls.
  *
- * Alliances: the rules elsewhere know none yet (TODO: fog, AI); WINS_SIDE and the computer
- * ally of a LOSS_HERO map use World.cond.friends here only. */
+ * Alliances (World.cond.friends, set here; world_friends): WINS_SIDE and the computer ally of a
+ * LOSS_HERO map. Allies share their fog (fog.h), do not fight or capture each other's mines,
+ * cannot step on each other's heroes and castle entrances (path.c, aipath.c) and share some
+ * kingdom visits (visit_set_allies). */
 #ifndef H2_GAMEOVER_H
 #define H2_GAMEOVER_H
 

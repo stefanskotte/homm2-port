@@ -29,7 +29,8 @@
  *  - no two heroes on one tile; hero_at has no stale entries;
  *  - move points are not "negative" (no unsigned wrap-around: at most the day's maximum +
  *    the bonuses of the day);
- *  - the funds are not negative; armies are not empty.
+ *  - the funds are not negative; armies are not empty;
+ *  - alliances: allies' fog is the same (they share their sight), no battle between allies.
  *
  * Build (from the project root):
  *   cc -std=c99 -Wall -Wextra -O2 -o build/host/aitest src/game/tools/aitest.c \
@@ -63,11 +64,29 @@ static const char *const spell_kinds[AI_SPELL_KINDS] = { "View All", "Dimension 
 /* sieges fought by the battle engine (-b): count, attacker wins, time */
 static unsigned long sieges, siege_wins, siege_us, siege_worst_us, town_battles;
 
+static void fail(const char *what, int a, int b);
+
+/* No battle between allies (Players::isFriends). */
+static void check_allies(const World *w, int hero, const ActBattle *b)
+{
+    uint8_t a = w->heroes[hero].color, d = b->enemy_hero >= 0 ? w->heroes[b->enemy_hero].color
+                                         : b->castle >= 0 ? w->castles[b->castle].color : (uint8_t)C_NONE;
+    if (d != a && world_friends(w, a, d))
+        fail("a battle between allies", a, d);
+}
+
+static void ally_hook(World *w, int hero, const ActBattle *b, AiBattleOutcome *out, void *user)
+{
+    check_allies(w, hero, b);
+    ai_battle_engine(w, hero, b, out, user);
+}
+
 static void engine_hook(World *w, int hero, const ActBattle *b, AiBattleOutcome *out, void *user)
 {
     int siege = b->castle >= 0 && castle_is_castle(&w->castles[b->castle]);
     clock_t t0 = clock();
     unsigned long us;
+    check_allies(w, hero, b);
     ai_battle_engine(w, hero, b, out, user);
     us = (unsigned long)(clock() - t0) * (1000000ul / (unsigned long)CLOCKS_PER_SEC);
     if (siege) {
@@ -131,10 +150,20 @@ static void fail(const char *what, int a, int b)
     printf("FAIL: %s (%d, %d)\n", what, a, b);
 }
 
-static void check(const World *w)
+static void check(const World *w, const Fog *fog)
 {
     int i, j;
     int32_t n = w->map.w * w->map.h, t;
+    for (i = 0; i < 6 && fog->bits; i++) {
+        uint8_t m = fog->friends[i];
+        if (!w->kingdoms[i].playing || m == FOG_BIT(i))
+            continue;
+        for (t = 0; t < n; t++)
+            if ((fog->bits[t] & m) != 0 && (fog->bits[t] & m) != m) {
+                fail("allies see differently", i, t);
+                break;
+            }
+    }
     for (i = 0; i < w->nheroes; i++) {
         const Hero *h = &w->heroes[i];
         uint32_t max;
@@ -280,8 +309,7 @@ static int run(const char *path, uint32_t seed, unsigned days, unsigned cap_days
     hk.fog = &fog;
     hk.log = log_line;
     hk.search_days = (uint8_t)cap_days;
-    if (engine)
-        hk.battle = engine_hook;
+    hk.battle = engine ? engine_hook : ally_hook;
     printf("== %s: %dx%d, %d heroes, %d castles, seed %lu\n", path, w->map.w, w->map.h, w->nheroes, w->ncastles, (unsigned long)seed);
     for (day = 1; day <= days; day++) {
         log_day = day;
@@ -346,10 +374,10 @@ static int run(const char *path, uint32_t seed, unsigned days, unsigned cap_days
             sum.boarded += st.boarded, sum.disembarked += st.disembarked, sum.boats_bought += st.boats_bought;
             for (k = 0; k < AI_SPELL_KINDS; k++)
                 sum.spells[k] += st.spells[k];
-            check(w);
+            check(w, &fog);
         }
         world_new_day(w);
-        check(w);
+        check(w, &fog);
         if (hashes) {
             unsigned long hsh = 0;
             int i;

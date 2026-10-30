@@ -55,7 +55,7 @@ mkdir -p "$out"
     echo 'Copy HOMM2:release/HoMM2-Install/files/HoMM2-Prefs HOMM2:release/HoMM2-Install/files/HoMM2-Prefs.info Games:HoMM2/ CLONE >>HOMM2:out/card/copied.txt'
     # data files whose format grew since the card was installed (made from the same game files
     # by the host converter: build/hd/data)
-    echo 'Copy HOMM2:data/pointer.bin Games:HoMM2/data/ CLONE >>HOMM2:out/card/copied.txt'
+    echo 'Copy HOMM2:data/pointer.bin HOMM2:data/SPELLINL.obj Games:HoMM2/data/ CLONE >>HOMM2:out/card/copied.txt'
     echo 'Copy HOMM2:release/HoMM2-Install Work:HoMM2-Install ALL CLONE >>HOMM2:out/card/copied.txt'
     echo 'Copy HOMM2:release/HoMM2-Install.info Work: CLONE >>HOMM2:out/card/copied.txt'
   fi
@@ -74,6 +74,11 @@ mkdir -p "$out"
   echo '  Delete Games:HoMM2-RTG Games:HoMM2-RTG.info ALL FORCE QUIET'
   echo '  Echo "moved Games:HoMM2-RTG into Games:HoMM2" >>HOMM2:out/card/copied.txt'
   echo 'EndIf'
+  if [ "$game" != 0 ]; then # (the troop info window's spell icons, 2026-10-30)
+    echo 'If EXISTS Games:HoMM2/data-rtg'
+    echo '  Copy HOMM2:data-rtg/SPELLINL.obj Games:HoMM2/data-rtg/ CLONE >>HOMM2:out/card/copied.txt'
+    echo 'EndIf'
+  fi
   if [ "$rtg" != 0 ]; then
     echo 'Copy HOMM2:rtg-sys System: ALL CLONE >>HOMM2:out/card/copied.txt'
     echo 'Copy HOMM2:rtg-game/HoMM2 Games:HoMM2 ALL CLONE >>HOMM2:out/card/copied.txt'

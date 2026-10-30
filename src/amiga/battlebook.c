@@ -14,8 +14,11 @@
 #include <string.h>
 
 #include "../common/layout.h"
+#include "../conv/battledef.h"
 #include "../common/xform.h"
 #include "../game/herodata.h"
+#include "../game/heroinfo.h"
+#include "../game/monster.h"
 #include "assets.h"
 #include "battlegfx.h"
 #include "bscreen_int.h"
@@ -36,7 +39,7 @@ typedef struct {
     SpriteRec *img;
 } UBank;
 
-#define MAX_UBANKS 8
+#define MAX_UBANKS 10
 static UBank ubanks[MAX_UBANKS];
 static int nubanks;
 static SpriteRec page_left;  /* BOOK 0 mirrored: the left page */
@@ -1329,4 +1332,326 @@ BOOL bs_options_dialog(BattleOpts *o)
     bs_frame();
     bgfx_freeze(FALSE);
     return changed;
+}
+
+/* ---------------------------------------------------------------- the troop info */
+/* Dialog::ArmyInfo for a Battle::Unit (dialog/dialog_armyinfo.cpp: DrawMonsterStats with the
+ * unit's own values, DrawBattleStats' spell icons with the rounds left, DrawMonsterInfo,
+ * DrawMonster, facing as the unit does; SIMPLIFIED: the monster stands still, and a mirror
+ * image is drawn in its own colours). The window of the hero screen (heroscreen.c ai_draw)
+ * on the battle screen's canvas. */
+
+#define AI_W 551
+#define AI_H 283
+#define AI_X ((BGFX_W - AI_W) / 2)
+#define AI_Y ((BGFX_H - AI_H) / 2)
+#define AI_EXIT_X (AI_X + AI_W - 58 - 96 + 18)
+#define AI_EXIT_Y (AI_Y + 221)
+
+static UBYTE *ai_mon_file, *ai_mirror_mem;
+
+/* The static frame of the monster's battle sprites (BSEQ_STATIC of <ICN>.mon, battledef.h). */
+static const SpriteRec *ai_mon_static(unsigned monster, SpriteRec *out)
+{
+    const char *icn = battle_monster_icn(monster);
+    char fn[24];
+    ULONG len, ob, n, first, k;
+    const UBYTE *b;
+    memset(out, 0, sizeof *out);
+    if (!icn)
+        return NULL;
+    strcpy(fn, icn);
+    strcat(fn, ".mon");
+    if (!(ai_mon_file = file_get(bs_ctx->dir, fn, &len)))
+        return NULL;
+    if (len < 82 + 4 * BSEQ_COUNT || memcmp(ai_mon_file, "H2MN", 4) || (ob = be32(ai_mon_file + 8)) + 12 > len)
+        return NULL;
+    first = be16(ai_mon_file + 78 + 4 * BSEQ_STATIC);
+    if (!be16(ai_mon_file + 80 + 4 * BSEQ_STATIC))
+        return NULL;
+    k = ai_mon_file[78 + 4 * BSEQ_COUNT + 2 + first];
+    b = ai_mon_file + ob;
+    if (memcmp(b, "H2OB", 4) || k >= (n = be16(b + 4)))
+        return NULL;
+    sprite_rec(out, b + 8 + k * 24, (UBYTE *)b + 8 + n * 24 + 4);
+    return out->w ? out : NULL;
+}
+
+/* GetModesSprite (SPELLINL) in DrawBattleStats' order, and the spell of each (modeToSpell) */
+static const struct {
+    ULONG mode;
+    UBYTE icon, spell;
+} ai_modes[15] = {
+    { BU_BLOODLUST, 9, SPELL_BLOODLUST }, { BU_BLESS, 3, SPELL_BLESS },         { BU_HASTE, 0, SPELL_HASTE },
+    { BU_SHIELD, 10, SPELL_SHIELD },      { BU_STONESKIN, 13, SPELL_STONESKIN }, { BU_DRAGONSLAYER, 8, SPELL_DRAGONSLAYER },
+    { BU_STEELSKIN, 14, SPELL_STEELSKIN }, { BU_ANTIMAGIC, 12, SPELL_ANTIMAGIC }, { BU_CURSE, 4, SPELL_CURSE },
+    { BU_SLOW, 1, SPELL_SLOW },           { BU_BERSERKER, 5, SPELL_BERSERKER }, { BU_HYPNOTIZE, 7, SPELL_HYPNOTIZE },
+    { BU_BLIND, 2, SPELL_BLIND },         { BU_PARALYZE, 6, SPELL_PARALYZE },   { BU_STONE, 11, SPELL_PETRIFY },
+};
+
+typedef struct {
+    WORD x, y, w, h;
+    UBYTE spell;
+} AiIcon;
+
+typedef struct {
+    Canvas cv;
+    WORD cx, cy;
+    int unit;
+    BOOL buttons, pressed;
+    AiIcon icon[15];
+    int nicons;
+    SpriteRec mon, mon_mirrored; /* the monster's static frame (ai_mon_static), as it faces */
+    const SpriteRec *m;
+} InfoDlg;
+
+static InfoDlg idl;
+
+static void ai_text(InfoDlg *d, WORD x, WORD y, const char *s, int font, int colour)
+{
+    text_draw(d->cv.plane, d->cv.bpr, (WORD)(x - d->cx), (WORD)(y - d->cy), s, font, colour);
+}
+
+/* DrawMonsterStats: "label : value", the colons at x - 3 */
+static void ai_row(InfoDlg *d, WORD x, WORD *y, const char *label, const char *value)
+{
+    WORD lx = (WORD)(x - 3 - (WORD)text_width(label, UI_FONT_NORMAL));
+    if (lx < x - 123)
+        lx = (WORD)(x - 123);
+    ai_text(d, (WORD)(x - 3), *y, ":", UI_FONT_NORMAL, UI_TEXT_WHITE);
+    ai_text(d, lx, *y, label, UI_FONT_NORMAL, UI_TEXT_WHITE);
+    ai_text(d, (WORD)(x + 6), *y, value, UI_FONT_NORMAL, UI_TEXT_WHITE);
+    *y = (WORD)(*y + 16);
+}
+
+/* "4 (7)": the monster's value, then the unit's where it differs (Unit::GetAttackString...) */
+static void ai_pair(char *s, int n, ULONG base, ULONG now)
+{
+    if (base == now)
+        bs_fmt(s, n, "%ld", base);
+    else
+        bs_fmt(s, n, "%ld (%ld)", base, now);
+}
+
+static int mode_bitno(ULONG m)
+{
+    int i = 0;
+    while (i < 31 && !(m & (1ul << i)))
+        i++;
+    return i;
+}
+
+/* DrawBattleStats around (dx, dy): the spells on the unit, with the rounds left */
+static void ai_spells(InfoDlg *d, const BattleUnit *u, WORD dx, WORD dy)
+{
+    struct {
+        int k, duration, offset, space;
+    } in[15], t;
+    int n = 0, i, j, ow = 0, sprites = 0;
+    for (i = 0; i < 15; i++) {
+        const SpriteRec *r;
+        int dur, off = 0;
+        if (!(u->modes & ai_modes[i].mode) || !(r = spr("SPELLINL", ai_modes[i].icon)))
+            continue;
+        dur = (u->aff & ai_modes[i].mode) ? u->dur[mode_bitno(ai_modes[i].mode)] : 0;
+        if (dur > 0) {
+            off = dur >= 10 ? 12 : 7;
+            if (ai_modes[i].mode >= BU_BLESS && ai_modes[i].mode <= BU_DRAGONSLAYER)
+                off -= 5;
+        }
+        in[n].k = i, in[n].duration = dur, in[n].offset = off, in[n].space = off == 2 ? 10 : 5;
+        ow += r->w + off + in[n].space;
+        sprites += r->w;
+        n++;
+    }
+    d->nicons = 0;
+    if (!n)
+        return;
+    for (i = 1; i < n; i++) /* the sort's comparison: first.duration > 0 && first.duration < second.duration */
+        for (j = i; j > 0 && in[j].duration > 0 && in[j].duration < in[j - 1].duration; j--)
+            t = in[j], in[j] = in[j - 1], in[j - 1] = t;
+    ow -= in[n - 1].space;
+    if (ow <= 212) {
+        ow = dx - ow / 2;
+        for (i = 0; i < n; i++) {
+            const SpriteRec *r = spr("SPELLINL", ai_modes[in[i].k].icon);
+            AiIcon *ic = &d->icon[d->nicons++];
+            ic->x = (WORD)ow, ic->y = (WORD)(dy + 32 - r->h), ic->w = (WORD)r->w, ic->h = (WORD)r->h;
+            ic->spell = ai_modes[in[i].k].spell;
+            put(&d->cv, r, (WORD)(ic->x - d->cx), (WORD)(ic->y - d->cy), FALSE);
+            if (in[i].duration > 0) {
+                char s[8];
+                bs_fmt(s, sizeof s, "%ld", (ULONG)in[i].duration);
+                ow += r->w + in[i].offset;
+                ai_text(d, (WORD)(ow - (WORD)text_width(s, UI_FONT_SMALL)), (WORD)(dy + 32 - SMALL_LINE + 3), s, UI_FONT_SMALL,
+                        UI_TEXT_WHITE);
+            }
+            ow += in[i].space;
+        }
+    } else { /* too many: closer together, right to left */
+        int space = n > 1 ? (212 - sprites) / (n - 1) : 0;
+        if (212 - sprites > 0) {
+            if (space > 10)
+                space = 10;
+            ow = dx + (sprites + space * (n - 1)) / 2;
+        } else
+            ow = dx + 212 / 2;
+        for (i = n - 1; i >= 0; i--) {
+            const SpriteRec *r = spr("SPELLINL", ai_modes[in[i].k].icon);
+            AiIcon *ic = &d->icon[d->nicons++];
+            ic->x = (WORD)(ow - r->w), ic->y = (WORD)(dy + 32 - r->h), ic->w = (WORD)r->w, ic->h = (WORD)r->h;
+            ic->spell = ai_modes[in[i].k].spell;
+            put(&d->cv, r, (WORD)(ic->x - d->cx), (WORD)(ic->y - d->cy), FALSE);
+            if (in[i].duration > 0) {
+                char s[8];
+                bs_fmt(s, sizeof s, "%ld", (ULONG)in[i].duration);
+                ai_text(d, (WORD)(ow - (WORD)text_width(s, UI_FONT_SMALL)), (WORD)(dy + 32 - SMALL_LINE + 3), s, UI_FONT_SMALL,
+                        UI_TEXT_WHITE);
+            }
+            ow -= r->w + space;
+        }
+    }
+}
+
+static void ai_draw(InfoDlg *d)
+{
+    const BattleUnit *u = &bs_bt->u[d->unit];
+    const MonsterInfo *mi = monster_info(u->monster);
+    const SpriteRec *bg = spr("VIEWARMY", 0), *shadow = spr("VIEWARMY", 7);
+    char v[48], props[300], lines[3][48];
+    WORD y = AI_Y + 37 + 2;
+    int n, k;
+    cv_under(&d->cv);
+    if (shadow && bg)
+        put(&d->cv, shadow, (WORD)(AI_X + shadow->ox - bg->ox - d->cx), (WORD)(AI_Y + shadow->oy - bg->oy - d->cy), FALSE);
+    put(&d->cv, bg, (WORD)(AI_X - d->cx), (WORD)(AI_Y - d->cy), FALSE);
+    /* DrawMonsterStats with the unit's values */
+    ai_pair(v, sizeof v, mi->attack, battle_unit_attack(bs_bt, d->unit));
+    ai_row(d, AI_X + 400, &y, "Attack Skill", v);
+    ai_pair(v, sizeof v, mi->defense, battle_unit_defense(bs_bt, d->unit));
+    ai_row(d, AI_X + 400, &y, "Defense Skill", v);
+    if (mi->shots) {
+        ai_pair(v, sizeof v, mi->shots, u->shots);
+        ai_row(d, AI_X + 400, &y, "Shots Left", v);
+    }
+    if (mi->dmg_min != mi->dmg_max)
+        bs_fmt(v, sizeof v, "%ld-%ld", (ULONG)mi->dmg_min, (ULONG)mi->dmg_max);
+    else
+        bs_fmt(v, sizeof v, "%ld", (ULONG)mi->dmg_min);
+    ai_row(d, AI_X + 400, &y, "Damage", v);
+    bs_fmt(v, sizeof v, "%ld", (ULONG)mi->hp);
+    ai_row(d, AI_X + 400, &y, "Hit Points", v);
+    if (u->count) {
+        bs_fmt(v, sizeof v, "%ld", (ULONG)battle_unit_top_hp(bs_bt, d->unit));
+        ai_row(d, AI_X + 400, &y, "Hit Points Left", v);
+    }
+    speed_text(battle_unit_speed(bs_bt, d->unit), v, sizeof v);
+    ai_row(d, AI_X + 400, &y, "Speed", v);
+    ai_row(d, AI_X + 400, &y, "Morale", morale_name(battle_unit_morale(bs_bt, d->unit)));
+    ai_row(d, AI_X + 400, &y, "Luck", luck_name(battle_unit_luck(bs_bt, d->unit)));
+    ai_spells(d, u, AI_X + 395, AI_Y + 184);
+    /* DrawMonsterInfo: the name, the properties (up to 3 rows, ending at the third), the count */
+    text_c(&d->cv, (WORD)(AI_X + 29 - d->cx), 227, (WORD)(AI_Y + 37 + 2 - d->cy), mi->name, UI_FONT_NORMAL, UI_TEXT_YELLOW);
+    monster_properties(u->monster, props, sizeof props);
+    n = wrap(props, 210, UI_FONT_SMALL, lines, 3);
+    for (k = 0; k < n; k++)
+        text_c(&d->cv, (WORD)(AI_X + 37 - d->cx), 210, (WORD)(AI_Y + 185 + (3 - n + k) * SMALL_LINE - d->cy), lines[k], UI_FONT_SMALL,
+               UI_TEXT_WHITE);
+    if (u->count) {
+        bs_fmt(v, sizeof v, "%ld", (ULONG)u->count);
+        text_c(&d->cv, (WORD)(AI_X + 80 - d->cx), 125, (WORD)(AI_Y + 223 + (23 - 13) / 2 - d->cy), v, UI_FONT_NORMAL, UI_TEXT_WHITE);
+    }
+    /* DrawMonster: the static frame, its feet at the window's (520 / 4 + 16, 175), as it faces */
+    if (d->m) {
+        const SpriteRec *m = d->m;
+        WORD wide = (WORD)(mi->flags & MF_DOUBLE_HEX_SIZE ? BATTLE_CELL_W / 2 : 0), x = AI_X + 520 / 4 + 16;
+        if (u->reflect && mirror(m, &d->mon_mirrored, &ai_mirror_mem))
+            x = (WORD)(x - (m->ox - wide + (WORD)m->w)), m = &d->mon_mirrored;
+        else
+            x = (WORD)(x + m->ox - wide);
+        put(&d->cv, m, (WORD)(x - d->cx), (WORD)(AI_Y + 175 + m->oy - d->cy), FALSE);
+    }
+    if (d->buttons)
+        put(&d->cv, spr("VIEWARMY", d->pressed ? 4 : 3), (WORD)(AI_EXIT_X - d->cx), (WORD)(AI_EXIT_Y - d->cy), FALSE);
+    cv_show(&d->cv, d->cx, d->cy);
+}
+
+static BOOL ai_on_exit(WORD x, WORD y)
+{
+    const SpriteRec *r = spr("VIEWARMY", 3);
+    return r && in(x, y, AI_EXIT_X, AI_EXIT_Y, (WORD)r->w, (WORD)r->h);
+}
+
+void bs_army_info(int unit, BOOL buttons)
+{
+    InfoDlg *d = &idl;
+    BsInput inp;
+    BOOL done = FALSE;
+    int was, i;
+    if (unit < 0 || unit >= bs_bt->nunits || !spr("VIEWARMY", 0))
+        return;
+    memset(d, 0, sizeof *d);
+    d->unit = unit;
+    d->buttons = buttons;
+    d->cx = (WORD)((AI_X - 24) & ~7);
+    d->cy = AI_Y;
+    if (!cv_alloc(&d->cv, (UWORD)(AI_X + AI_W - d->cx), AI_H + 24))
+        return;
+    d->m = ai_mon_static(bs_bt->u[unit].monster, &d->mon);
+    bgfx_freeze(TRUE);
+    bgfx_cursor(-1);
+    was = bs_set_phase(BS_PHASE_INFO);
+    cv_grab(&d->cv, d->cx, d->cy);
+    ai_draw(d);
+    bs_flush();
+    if (!buttons && !bs_rmb())
+        done = TRUE;
+    while (!done) {
+        bs_frame();
+        if (!buttons && !bs_rmb())
+            break;
+        if (buttons)
+            bs_status_bottom(ai_on_exit(bs_mouse_x(), bs_mouse_y()) ? "Exit" : "");
+        while (!done && bs_pop(&inp)) {
+            if (!buttons) {
+                if (inp.kind == BS_IN_RIGHT_UP || inp.kind == BS_IN_UP || inp.kind == BS_IN_KEY)
+                    done = TRUE;
+                continue;
+            }
+            if (inp.kind == BS_IN_KEY) {
+                UWORD k = inp.code & 0x7F;
+                if (k == BS_K_ESC || k == BS_K_RETURN || k == BS_K_ENTER)
+                    done = TRUE;
+            } else if (inp.kind == BS_IN_DOWN && ai_on_exit(inp.x, inp.y)) {
+                d->pressed = TRUE;
+                ai_draw(d);
+            } else if (inp.kind == BS_IN_UP && d->pressed) {
+                d->pressed = FALSE;
+                if (ai_on_exit(inp.x, inp.y))
+                    done = TRUE;
+                else
+                    ai_draw(d);
+            } else if (inp.kind == BS_IN_RIGHT) {
+                if (ai_on_exit(inp.x, inp.y))
+                    bs_ask("Exit", "Exit this menu.", DLG_NO_BUTTONS);
+                for (i = 0; i < d->nicons; i++)
+                    if (in(inp.x, inp.y, d->icon[i].x, d->icon[i].y, d->icon[i].w, d->icon[i].h)) {
+                        static char body[400];
+                        bs_spell_description(d->icon[i].spell, bs_bt->u[unit].side, body, sizeof body);
+                        bs_ask(spell_info(d->icon[i].spell)->name, body, DLG_NO_BUTTONS);
+                    }
+            }
+        }
+    }
+    bs_overlay_off();
+    cv_free(&d->cv);
+    file_put(ai_mon_file);
+    ai_mon_file = NULL;
+    FreeVec(ai_mirror_mem);
+    ai_mirror_mem = NULL;
+    bs_set_phase(was);
+    bs_status_bottom("");
+    bs_status_reset();
+    bs_frame();
+    bgfx_freeze(FALSE);
 }

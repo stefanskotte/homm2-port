@@ -6,6 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "action.h"
+#include "objinfo.h"
 #include "pass.h"
 
 int fog_init(Fog *f, int w, int h, uint8_t view_colour)
@@ -25,7 +27,16 @@ int fog_init(Fog *f, int w, int h, uint8_t view_colour)
     memset(f->bits, FOG_ALL_COLOURS, n);
     for (i = 0; i < n; i++)
         f->dir[i] = DIRECTION_ALL;
+    for (i = 0; i < 6; i++)
+        f->friends[i] = FOG_BIT(i);
     return 0;
+}
+
+void fog_set_friends(Fog *f, const World *w)
+{
+    int c;
+    for (c = 0; c < 6; c++)
+        f->friends[c] = (uint8_t)((w->cond.friends[c] | FOG_BIT(c)) & FOG_ALL_COLOURS);
 }
 
 void fog_free(Fog *f)
@@ -93,13 +104,14 @@ int fog_clear_mask(Fog *f, int x, int y, int radius, uint8_t mask)
 int fog_clear_water(Fog *f, const Map *m, uint8_t colour)
 {
     int i, n = f->w * f->h, revealed = 0;
-    uint8_t bit = FOG_BIT(colour);
+    uint8_t bit;
     if (colour >= 6 || m->w != f->w || m->h != f->h)
         return 0;
+    bit = f->friends[colour]; /* Tile::ClearFog( alliedColors ) */
     for (i = 0; i < n; i++)
         if ((f->bits[i] & bit) && tile_is_water(m, i)) {
+            revealed += (f->bits[i] & FOG_BIT(colour)) != 0;
             f->bits[i] &= (uint8_t)~bit;
-            revealed++;
         }
     /* Interface::GameArea::updateMapFogDirections */
     if (revealed && (bit & f->view))
@@ -111,7 +123,7 @@ int fog_clear_radius(Fog *f, int x, int y, int radius, uint8_t colour)
 {
     if (colour >= 6)
         return 0; /* fheroes2 asserts: no scouting for the NONE colour */
-    return fog_clear_mask(f, x, y, radius, FOG_BIT(colour));
+    return fog_clear_mask(f, x, y, radius, f->friends[colour]); /* GetPlayerFriends */
 }
 
 int fog_count_to_reveal(const Fog *f, int x, int y, int radius, uint8_t colour)
@@ -225,6 +237,7 @@ unsigned fog_hero_scout_radius(const HeroStats *s)
 void fog_game_start(Fog *f, const World *w)
 {
     int c, i;
+    fog_set_friends(f, w);
     /* Players are sorted by colour (SortPlayers); the result does not depend on the order. */
     for (c = 0; c < 6; c++) {
         if (!w->kingdoms[c].playing)
@@ -235,8 +248,15 @@ void fog_game_start(Fog *f, const World *w)
         for (i = 0; i < w->nheroes; i++) /* AllHeroes::Scout */
             if (w->heroes[i].color == c)
                 fog_clear_radius(f, w->heroes[i].x, w->heroes[i].y, (int)fog_hero_scout_radius(&w->heroes[i].st), (uint8_t)c);
-        /* TODO CapturedObjects::ClearFog: owned mines / sawmills / alchemist labs /
-         * lighthouses, radius FOG_DIST_CAPTURED (see fog.h). */
+    }
+    for (i = 0; i < w->map.w * w->map.h; i++) { /* CapturedObjects::ClearFog */
+        unsigned t = w->hero_at[i] ? w->heroes[w->hero_at[i] - 1].under : w->types[i];
+        uint8_t o;
+        if (t != OBJ_MINE && t != OBJ_ALCHEMIST_LAB && t != OBJ_SAWMILL && t != OBJ_LIGHTHOUSE)
+            continue;
+        o = action_owner(w, i);
+        if (o < 6 && w->kingdoms[o].playing)
+            fog_clear_radius(f, i % w->map.w, i / w->map.w, FOG_DIST_CAPTURED, o);
     }
     fog_update_all_dirs(f);
 }

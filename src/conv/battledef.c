@@ -111,6 +111,9 @@ static const char *const fx_icn[] = {
     "PARALYZE", "HYPNOTIZ", "DRAGSLAY", "BERZERK",  "SPARKS",   "COLDRAY",  "ICECLOUD", "DISRRAY",  "YINYANG",
     "MORALEG",  "MORALEB",  "CLOUDLUK", "EXPMRL",   "LICHCLOD", "BOOK",     "SPELLS",   "VGENBKG",  "VIEWGEN",
     "SURDRBKG", "SURRENDR",
+    /* the troop info window's spell icons (dialog_armyinfo.cpp GetModesSprite; VIEWARMY is the
+     * hero screen's) */
+    "SPELLINL",
     /* sieges (RedrawCastle, RedrawCastleMainTower, _redrawBattleGround, the catapult) */
     "CASTLEK",  "CASTLEB",  "CASTLES",  "CASTLEW",  "CASTLEZ",  "CASTLEN",  "CASTBKGK", "CASTBKGB", "CASTBKGS",
     "CASTBKGW", "CASTBKGZ", "CASTBKGN", "MOATWHOL", "CATAPULT", "BOULDER",  "SMALCLOD", NULL
