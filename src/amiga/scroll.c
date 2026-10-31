@@ -1309,7 +1309,7 @@ static void map_click(LONG tx, LONG ty)
                     return;
                 }
                 static Path meet; /* 1 KB: not on the stack */
-                path_update(&pf, &world, h);
+                path_update_to(&pf, &world, h, (int32_t)ti);
                 if (path_build(&pf, &world, (int32_t)ti, &meet) > 0) {
                     h->path = meet;
                     set_marks(sel);
@@ -1336,10 +1336,11 @@ static void map_click(LONG tx, LONG ty)
     {
         /* (the tiles the spare time explored already, prefetch_route: when the search is this one) */
         ULONG t0 = now(), us, ahead = pf.start == world_index(&world, h->x, h->y) && pf.start_points == h->move_points ? pf.qdone : 0;
-        path_update(&pf, &world, h);
+        path_update_to(&pf, &world, h, (int32_t)ti);
         if ((us = us_since(t0)) >= 50000)
-            Printf("route: the search from (%ld,%ld) took %ld ms (%ld of its %ld tiles explored ahead, %ld ms after the hero stopped)\n",
-                   (LONG)h->x, (LONG)h->y, us / 1000, ahead, (ULONG)pf.qn, us_since(stopped_at) / 1000);
+            Printf("route: the search from (%ld,%ld) took %ld ms (%s %ld tiles, %ld of them explored ahead, %ld ms after the hero stopped)\n",
+                   (LONG)h->x, (LONG)h->y, us / 1000, pf.use_day ? "today's" : "the whole map's", (ULONG)(pf.use_day ? pf.day_n : pf.qn),
+                   pf.use_day ? 0 : ahead, us_since(stopped_at) / 1000);
     }
     path_build(&pf, &world, (int32_t)ti, &h->path);
     set_marks(sel);
@@ -3852,6 +3853,28 @@ static void adv_test(const char *kind)
             t0 = now();
             path_update(&pf, &world, h);
             Printf("adv test: the search from the water in the spare time of %ld frames, then %ld ms\n", (LONG)f, us_since(t0) / 1000);
+            /* a click half a day and a day off before the spare time did any of it: today's search
+             * (path_update_to), the same cost as the whole one's */
+            for (f = 2; f >= 1; f--) {
+                LONG best = -1;
+                ULONG c, cw;
+                for (t = 0; t < (LONG)map_w * map_h; t++)
+                    if ((c = path_cost(&pf, (int32_t)t)) && c <= h->move_points / f && pf.nodes[t].from >= 0 &&
+                        (best < 0 || c > path_cost(&pf, (int32_t)best)))
+                        best = t;
+                if (best < 0)
+                    continue;
+                cw = path_cost(&pf, (int32_t)best);
+                path_reset(&pf);
+                t0 = now();
+                path_update_to(&pf, &world, h, (int32_t)best);
+                c = path_cost(&pf, (int32_t)best);
+                Printf("adv test: a click %s off at sea: %ld ms, today's search %ld tiles, cost %ld (the whole search's %ld)%s\n",
+                       f == 2 ? "half a day" : "a day", us_since(t0) / 1000, (LONG)pf.day_n, (LONG)c, (LONG)cw,
+                       pf.use_day && c == cw && path_build(&pf, &world, (int32_t)best, &p) > 0 ? "" : " FAIL");
+                path_reset(&pf);
+                path_update(&pf, &world, h);
+            }
         }
         for (t = 0, b = -1; t < (LONG)map_w * map_h && b < 0; t++)
             if (world.types[t] == OBJ_NONE && tile_is_water(&world.map, (int)t) && path_build(&pf, &world, (int32_t)t, &p) >= 5 && p.len <= 8 &&

@@ -185,6 +185,7 @@ static void search_begin(Pathfinder *pf, const World *w)
     pf->qn = pf->qdone = 0;
     push(pf, &pf->qn, pf->start);
     pf->pending = 1;
+    pf->day_begun = pf->use_day = 0;
 }
 
 /* Explores up to limit more tiles of the queue (0: all); returns whether some are left. */
@@ -250,6 +251,141 @@ static int search_run(Pathfinder *pf, const World *w, size_t limit)
     return pf->pending;
 }
 
+/* Today's search (path_update_to): the tiles the hero reaches with the points it has, cheapest
+ * first (Dijkstra), in the same tables. Within the turn the points left are the start's less the
+ * cost, so the cheapest way to a tile is also the cheapest on from it, and both searches find the
+ * same costs (where several ways cost the same, the one taken may differ). Past the turn they do
+ * not: a step that does not fit starts a new turn and wastes what was left, so the order the
+ * tiles come in decides, and only fheroes2's whole search gives its routes. A tile's route is
+ * final once every tile left to explore costs at least as much (a step costs something), so a
+ * click near the hero explores the few tiles cheaper than its target, not the whole sea.
+ * The heap holds tiles to explore, ties by tile index; a tile whose cost went down since it was
+ * pushed is in it twice (the dearer entry is skipped). Out of line: the loops must fit the
+ * 68020/030's 256-byte instruction cache. */
+static int heap_less(const PathEntry *a, const PathEntry *b)
+{
+    return a->cost < b->cost || (a->cost == b->cost && a->tile < b->tile);
+}
+
+static __attribute__((noinline)) void heap_push(Pathfinder *pf, int32_t i, uint32_t cost)
+{
+    PathEntry e, *h;
+    size_t k;
+    if (pf->heap_n == pf->heap_cap) {
+        size_t cap = pf->heap_cap * 2;
+        PathEntry *q = realloc(pf->heap, cap * sizeof *q);
+        if (!q)
+            return; /* out of memory: the search ends early */
+        pf->heap = q;
+        pf->heap_cap = cap;
+    }
+    e.cost = cost, e.tile = i;
+    h = pf->heap;
+    for (k = pf->heap_n++; k > 0 && heap_less(&e, &h[(k - 1) / 2]); k = (k - 1) / 2)
+        h[k] = h[(k - 1) / 2];
+    h[k] = e;
+}
+
+static __attribute__((noinline)) int32_t heap_pop(Pathfinder *pf)
+{
+    PathEntry *h = pf->heap, last = h[--pf->heap_n];
+    int32_t top = h[0].tile;
+    size_t k = 0, n = pf->heap_n, c;
+    while ((c = 2 * k + 1) < n) {
+        if (c + 1 < n && heap_less(&h[c + 1], &h[c]))
+            c++;
+        if (!heap_less(&h[c], &last))
+            break;
+        h[k] = h[c];
+        k = c;
+    }
+    h[k] = last;
+    return top;
+}
+
+static void day_begin(Pathfinder *pf, const World *w)
+{
+    size_t size = (size_t)w->map.w * w->map.h, i;
+    for (i = 0; i < size; i++)
+        pf->day[i].from = DAY_NONE;
+    pf->day[pf->start].cost = 0;
+    pf->heap_n = 0;
+    heap_push(pf, pf->start, 0);
+    pf->day_n = 1;
+    pf->day_begun = 1;
+}
+
+/* Is target's route final? */
+static int day_settled(const Pathfinder *pf, int32_t target)
+{
+    return pf->day[target].from != DAY_NONE && (!pf->heap_n || pf->heap[0].cost >= pf->day[target].cost);
+}
+
+/* Explores until target's route is final or nothing is left; returns whether target is reached
+ * today. */
+static int day_run(Pathfinder *pf, const World *w, int32_t target)
+{
+    int from_water = tile_is_water(&w->map, pf->start), mw = w->map.w, mh = w->map.h, k;
+    uint32_t points = pf->start_points, max = pf->max_points;
+    int32_t off[8];
+
+    for (k = 0; k < 8; k++)
+        off[k] = ndy[k] * mw + ndx[k];
+    while (pf->heap_n && !day_settled(pf, target)) {
+        uint32_t ecost = pf->heap[0].cost;
+        int32_t cur = heap_pop(pf), monsters[9];
+        uint8_t mdir[9];
+        int first = cur == pf->start, nm, x, y, edge;
+        if (!first && ecost != pf->day[cur].cost)
+            continue; /* it got cheaper since: explored then */
+        if (!first && !walk_through(w, cur, from_water))
+            continue;
+        x = cur % mw, y = cur / mw, edge = x == 0 || y == 0 || x == mw - 1 || y == mh - 1;
+        nm = first ? 0 : protecting_monsters(w, cur, x, y, off, monsters, mdir);
+        {
+            /* as search_run (move_penalty), but only the steps that fit in the turn */
+            unsigned fi = tile_info(pf, w, cur);
+            uint32_t straight = fi & ~TILE_ROAD, last = fi & TILE_ROAD ? ROAD_PENALTY : straight, left = points - ecost;
+            for (k = 0; k < (nm ? nm : 8); k++) {
+                int32_t to;
+                unsigned d;
+                uint32_t p;
+                PathDay *nn;
+                if (nm) {
+                    /* a guarded tile: the only way on is to attack one of the monsters */
+                    to = monsters[k], d = mdir[k];
+                    if (!d)
+                        continue;
+                } else {
+                    to = cur + off[k], d = neighbours[k];
+                    if (edge && (x + ndx[k] < 0 || y + ndy[k] < 0 || x + ndx[k] >= mw || y + ndy[k] >= mh))
+                        continue;
+                    if (to == pf->start)
+                        continue;
+                }
+                p = (fi & TILE_ROAD) && (tile_info(pf, w, to) & TILE_ROAD) ? ROAD_PENALTY : straight;
+                if (is_diagonal(d))
+                    p = p * 3 / 2;
+                if (max && left >= last && left < p)
+                    p = left; /* the last move of the turn */
+                if (p > left)
+                    continue; /* tomorrow's */
+                nn = &pf->day[to];
+                if (nn->from != DAY_NONE && nn->cost <= ecost + p)
+                    continue;
+                if (nm ? !pass_can_move_to(&w->map, w->pass, w->types, cur, to, d) : !can_step(pf, w, cur, to, d))
+                    continue;
+                nn->from = (uint16_t)cur;
+                nn->cost = (uint16_t)(ecost + p);
+                if (!nm) /* (a monster's tile is not explored on) */
+                    heap_push(pf, to, ecost + p);
+                pf->day_n++;
+            }
+        }
+    }
+    return pf->day[target].from != DAY_NONE;
+}
+
 int path_init(Pathfinder *pf, const World *w)
 {
     memset(pf, 0, sizeof *pf);
@@ -258,7 +394,10 @@ int path_init(Pathfinder *pf, const World *w)
     pf->tile = malloc((size_t)w->map.w * w->map.h * sizeof *pf->tile);
     pf->queue_cap = (size_t)w->map.w * w->map.h;
     pf->queue = malloc(pf->queue_cap * sizeof *pf->queue);
-    return pf->nodes && pf->tile && pf->queue ? 0 : -1;
+    pf->heap_cap = 256;
+    pf->heap = malloc(pf->heap_cap * sizeof *pf->heap);
+    pf->day = malloc((size_t)w->map.w * w->map.h * sizeof *pf->day);
+    return pf->nodes && pf->tile && pf->queue && pf->heap && pf->day ? 0 : -1;
 }
 
 void path_free(Pathfinder *pf)
@@ -266,6 +405,8 @@ void path_free(Pathfinder *pf)
     free(pf->nodes);
     free(pf->tile);
     free(pf->queue);
+    free(pf->heap);
+    free(pf->day);
     memset(pf, 0, sizeof *pf);
 }
 
@@ -290,19 +431,48 @@ static void search_for(Pathfinder *pf, const World *w, const Hero *h)
 void path_update(Pathfinder *pf, const World *w, const Hero *h)
 {
     search_for(pf, w, h);
+    pf->use_day = 0;
     if (pf->pending)
         search_run(pf, w, 0);
+}
+
+void path_update_to(Pathfinder *pf, const World *w, const Hero *h, int32_t target)
+{
+    search_for(pf, w, h);
+    pf->use_day = 0;
+    if (!pf->pending || target < 0 || target == pf->start)
+        return; /* the whole search is done */
+    if (pf->start_points <= 0xFFFF && (size_t)w->map.w * w->map.h < DAY_NONE) { /* (PathDay's sizes) */
+        if (!pf->day_begun)
+            day_begin(pf, w);
+        if (day_run(pf, w, target)) {
+            pf->use_day = 1;
+            return;
+        }
+    }
+    search_run(pf, w, 0); /* not today: fheroes2's search decides */
 }
 
 int path_update_step(Pathfinder *pf, const World *w, const Hero *h, unsigned tiles)
 {
     search_for(pf, w, h);
+    pf->use_day = 0;
     return pf->pending && search_run(pf, w, tiles ? tiles : 1);
 }
 
 uint32_t path_cost(const Pathfinder *pf, int32_t target)
 {
+    if (pf->use_day)
+        return pf->day[target].from != DAY_NONE ? pf->day[target].cost : 0;
     return pf->nodes[target].cost;
+}
+
+/* The tile a route to i comes from (-1: none). */
+static int32_t from_of(const Pathfinder *pf, int32_t i)
+{
+    if (pf->use_day)
+        return pf->day[i].from != DAY_NONE ? pf->day[i].from : -1;
+    return pf->nodes[i].from;
 }
 
 int path_build(const Pathfinder *pf, const World *w, int32_t target, Path *out)
@@ -312,18 +482,18 @@ int path_build(const Pathfinder *pf, const World *w, int32_t target, Path *out)
 
     out->len = out->done = 0;
     out->dest = -1;
-    if (target < 0 || pf->start < 0 || pf->nodes[target].cost == 0)
+    if (target < 0 || pf->start < 0 || path_cost(pf, target) == 0)
         return 0;
     while (cur != pf->start) {
         if (cur < 0 || n == MAX_PATH)
             return 0; /* broken chain, or longer than a Path holds */
         chain[n++] = cur;
-        cur = pf->nodes[cur].from;
+        cur = from_of(pf, cur);
     }
     for (i = 0; i < n; i++) {
-        int32_t to = chain[n - 1 - i], from = pf->nodes[to].from;
+        int32_t to = chain[n - 1 - i], from = from_of(pf, to);
         out->steps[i].dir = (uint8_t)dir_between(w, from, to);
-        out->steps[i].penalty = (uint16_t)(pf->nodes[to].cost - pf->nodes[from].cost);
+        out->steps[i].penalty = (uint16_t)(path_cost(pf, to) - (from == pf->start ? 0 : path_cost(pf, from)));
     }
     out->len = (int16_t)n;
     out->dest = target;
