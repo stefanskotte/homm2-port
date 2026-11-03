@@ -109,6 +109,7 @@ void display_close(void);
  * chip RAM and calls display_close() last, so the system's view (rebuilt by display_close)
  * is allocated in one free area instead of between the caller's buffers. */
 void display_blank(void);
+void display_clear(UBYTE pen); /* RTG: the whole screen, a bigger mode's surround too, in that pen */
 /* graphics.library's View away again (another program's screen closing brings one back). */
 /* Whether Intuition sends the mouse here: this screen in front, this window active (the log). */
 const char *display_input_state(void);

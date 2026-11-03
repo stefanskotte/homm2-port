@@ -177,6 +177,26 @@ static AGA_ONLY void build_list(UWORD *mem, const UBYTE *planes, UWORD h, const 
 }
 
 #ifdef H2_RTG
+/* Everything outside the picture is pen 0 once the screen is cleared (a bigger mode's surround,
+ * the rows above and below), but a video's own palette may have any colour there (H2XINTRO's is
+ * near white). So the screen is cleared to the frame's darkest pen instead, when that pen changes:
+ * no frame's pixels are touched. rtg_surround: the pen it is cleared to now. */
+static UWORD rtg_surround;
+static void rtg_dark_surround(const UBYTE *rgb)
+{
+    UWORD i, pen = 0, best = (UWORD)rgb[0] + rgb[1] + rgb[2];
+    for (i = 1; best && i < 256; i++) {
+        const UBYTE *q = rgb + i * 3;
+        UWORD l = (UWORD)q[0] + q[1] + q[2];
+        if (l < best)
+            best = l, pen = i;
+    }
+    if (pen != rtg_surround) {
+        display_clear((UBYTE)pen);
+        rtg_surround = pen;
+    }
+}
+
 /* RTG: a frame (chunky, VW x h) shown: its palette, then its pixels doubled to 640 x 2h in the
  * middle of the screen (the rows the video leaves black once, at the start). */
 static UBYTE *dbl_row; /* two rows of 640 */
@@ -186,6 +206,7 @@ static void rtg_present(const UBYTE *pix, UWORD h, const UBYTE *rgb)
     WORD top = (WORD)((480 - 2 * h) / 2);
     if (!dbl_row && !(dbl_row = AllocVec(2 * 640, MEMF_ANY)))
         return;
+    rtg_dark_surround(rgb);
     display_palette(rgb);
     for (y = 0; y < h; y++) {
         const UBYTE *s = pix + (ULONG)y * VW;
@@ -594,6 +615,7 @@ int video_play(const char *dir, const char *name, int flags, const VideoSub *sub
 #ifdef H2_RTG
     display_claim();
     display_blank();
+    rtg_surround = 0;
 #else
     if (!blank_get())
         goto nomem;
@@ -798,6 +820,10 @@ out:
     audio_stream_stop();
     sound = FALSE;
 #ifdef H2_RTG
+    { /* black before the clear: the video's pen 0 may be any colour */
+        static const UBYTE black[256 * 3];
+        display_palette(black);
+    }
     display_blank();
     FreeVec(dbl_row);
     dbl_row = NULL;

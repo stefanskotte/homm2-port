@@ -138,12 +138,14 @@ void display_retake(void)
         ScreenToFront(scr);
 }
 
-void display_blank(void)
+void display_clear(UBYTE pen)
 {
     if (scr)
-        SetRast(&scr->RastPort, 0);
+        SetRast(&scr->RastPort, pen);
     ptr_shown_lost();
 }
+
+void display_blank(void) { display_clear(0); }
 
 static void ptr_release(void);
 
